@@ -879,13 +879,19 @@ canary exposes neither a mock mode nor a native-core switch.
 
 ### Artifact identity and startup
 
-`KONA_ZKVM_CANARY_PRESTATES_URL` is the direct URL of a gzip-compressed `super-range` ELF. Startup
-downloads and decompresses it in memory, computes the decompressed ELF's SHA-256 digest, and
-derives its SP1 verification-key hash. Each scheduler cycle refetches the same URL. Unchanged bytes
-reuse the existing SP1 identity; changed bytes derive a new identity and produce a new attempt
-fingerprint. The URL may therefore name either an immutable release or a moving artifact such as
-`develop.bin.gz`. The aggregation ELF is not downloaded. The service image contains only the host
-binary, not a locally generated guest ELF.
+`KONA_ZKVM_CANARY_PRESTATES_URL` is the direct URL of a gzip-compressed `super-range` ELF, and its
+name must end in `.range.bin.gz`. Startup downloads and decompresses it in memory, computes the
+decompressed ELF's SHA-256 digest, and derives its SP1 verification-key hash. It also downloads the
+`log-commitment` ELF published beside it, the same URL with `.log.bin.gz` in place of
+`.range.bin.gz`. Each scheduler cycle refetches the range URL. Unchanged bytes reuse the existing
+SP1 identity and log-commitment ELF; changed bytes derive a new identity, refetch the
+log-commitment ELF, and produce a new attempt fingerprint. CI uploads the log-commitment ELF
+before the range ELF, so a new range ELF finds its own log-commitment ELF beside it. Two
+overlapping publishes can leave a mismatched pair until the next publish, which can fail the log
+stage or change its PGU but never produce a correctness outcome. The URL may
+therefore name either an immutable release or a moving artifact such as `develop.range.bin.gz`.
+The canary downloads only these two ELFs, not the aggregation ELF. The service image contains only
+the host binary, not a locally generated guest ELF.
 
 Startup is fail-fast and ordered: parse and validate all configuration, load the artifact and
 derive its identity, bind the host-utils metrics server, register canary metrics, then emit the
@@ -908,7 +914,7 @@ Required configuration:
 | `KONA_ZKVM_CANARY_L1_RPC` | L1 execution JSON-RPC endpoint used to pin and canonicalize block identities |
 | `KONA_ZKVM_CANARY_L1_BEACON_RPC` | L1 beacon API endpoint used for blob sidecars during witness collection |
 | `KONA_ZKVM_CANARY_L2_RPCS` | Comma-separated `<chain-id>=<http(s)-url>` L2 execution endpoints; decimal and `0x` chain IDs are accepted and duplicates are rejected |
-| `KONA_ZKVM_CANARY_PRESTATES_URL` | Direct gzip-compressed `super-range` ELF URL; `file://` is diagnostic and `--once` only |
+| `KONA_ZKVM_CANARY_PRESTATES_URL` | Direct gzip-compressed `super-range` ELF URL ending in `.range.bin.gz`, with the `.log.bin.gz` `log-commitment` ELF beside it; `file://` is diagnostic and `--once` only |
 | `KONA_ZKVM_CANARY_GUEST_CYCLE_LIMIT` | Non-zero maximum cycles for each range or consolidation guest execution; no default |
 
 Optional execution, scheduling, and input limits:
@@ -937,7 +943,7 @@ Optional structured logging configuration:
 
 The logger also observes `RUST_LOG` and `NO_COLOR`. TLS and HTTP clients may observe the standard
 certificate and proxy variables. `KONA_SP1_ELF_DIR` is not a canary input: the canary uses only its
-downloaded in-memory artifact. `TRACE_FILE` must be unset; startup rejects it because SP1's
+two downloaded in-memory ELFs. `TRACE_FILE` must be unset; startup rejects it because SP1's
 cycle-tracker feature can otherwise persist a profile, while the canary has a no-file-output
 contract.
 
@@ -1003,10 +1009,10 @@ exported as Prometheus series.
 terminal outcome and both bounded range/consolidation report summaries as structured fields, then
 exits `0` for `valid`, `1` for `guest_rejected` or `output_mismatch`, and `2` for every other
 outcome. It accepts no result path and writes no artifact, witness, report, or result file. For a
-local artifact:
+local artifact, with `develop.log.bin.gz` in the same directory:
 
 ```bash
-KONA_ZKVM_CANARY_PRESTATES_URL="file:///absolute/path/to/develop.bin.gz" \
+KONA_ZKVM_CANARY_PRESTATES_URL="file:///absolute/path/to/develop.range.bin.gz" \
 KONA_ZKVM_CANARY_GUEST_CYCLE_LIMIT="..." \
 KONA_ZKVM_CANARY_SUPERROOT_RPC="http://127.0.0.1:9545" \
 KONA_ZKVM_CANARY_L1_RPC="http://127.0.0.1:8545" \

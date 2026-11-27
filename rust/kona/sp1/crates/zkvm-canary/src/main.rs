@@ -73,6 +73,7 @@ async fn run_service(cli: Cli) -> Result<u8> {
         service_version = env!("CARGO_PKG_VERSION"),
         range_vkey = %identity.range_vkey,
         elf_sha256 = %identity.elf_sha256,
+        log_commitment_elf_sha256 = %artifact.log_commitment_sha256(),
         sp1_version = sp1_sdk::SP1_CIRCUIT_VERSION.trim(),
         metrics_addr = ?metrics_addr,
         once = cli.once,
@@ -372,13 +373,11 @@ mod tests {
     #[tokio::test]
     async fn artifact_load_failure_exits_before_metrics_bind() {
         let directory = tempdir().unwrap();
-        let path = directory.path().join("develop.bin.gz");
+        let path = directory.path().join("develop.range.bin.gz");
         std::fs::write(&path, b"not gzip").unwrap();
-        let config = ArtifactConfig {
-            url: Url::from_file_path(path).unwrap(),
-            fetch_timeout: Duration::from_secs(1),
-            allow_file: true,
-        };
+        let config =
+            ArtifactConfig::new(Url::from_file_path(path).unwrap(), Duration::from_secs(1), true)
+                .unwrap();
         let metrics_bound = Cell::new(false);
 
         let error = load_before_metrics(&config, |_| async {

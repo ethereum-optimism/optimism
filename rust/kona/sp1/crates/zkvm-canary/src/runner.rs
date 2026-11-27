@@ -248,6 +248,7 @@ impl AttemptStages for InProcessStages {
                 tracing::info!(
                     range_vkey = %artifact.identity().range_vkey,
                     elf_sha256 = %artifact.identity().elf_sha256,
+                    log_commitment_elf_sha256 = %artifact.log_commitment_sha256(),
                     "range artifact changed"
                 );
             }
