@@ -592,8 +592,9 @@ fn execution_detail(execution: &ExecutionResult) -> Option<String> {
         ExecutionOutcome::TimedOut => StageOutcome::TimedOut,
         ExecutionOutcome::InfrastructureFailure => StageOutcome::InfrastructureFailure,
     };
-    [&execution.range, &execution.consolidation]
+    [Some(&execution.range), execution.log_commitment.as_ref(), Some(&execution.consolidation)]
         .into_iter()
+        .flatten()
         .find(|stage| stage.outcome == determining_outcome)
         .and_then(|stage| stage.error.as_deref())
         .map(bounded_detail)
@@ -795,6 +796,7 @@ mod tests {
         ExecutionResult {
             outcome: ExecutionOutcome::Valid,
             range: stage(ExecutionMode::Range),
+            log_commitment: None,
             consolidation: stage(ExecutionMode::Consolidation),
         }
     }
@@ -819,6 +821,7 @@ mod tests {
         ExecutionResult {
             outcome,
             range: stage(ExecutionMode::Range),
+            log_commitment: None,
             consolidation: if outcome == ExecutionOutcome::InfrastructureFailure {
                 StageResult {
                     mode: ExecutionMode::Consolidation,
@@ -877,6 +880,22 @@ mod tests {
         execution.consolidation.error = Some("consolidation output mismatch".to_string());
 
         assert_eq!(execution_detail(&execution).as_deref(), Some("consolidation output mismatch"),);
+    }
+
+    #[test]
+    fn execution_detail_reports_the_log_stage_error() {
+        let mut execution = execution_with_outcome(ExecutionOutcome::InfrastructureFailure);
+        execution.range.outcome = StageOutcome::Valid;
+        execution.log_commitment = Some(StageResult {
+            mode: ExecutionMode::LogCommitment,
+            outcome: StageOutcome::InfrastructureFailure,
+            report: None,
+            witness_seconds: 0.0,
+            execute_seconds: None,
+            error: Some("x".to_string()),
+        });
+
+        assert_eq!(execution_detail(&execution).as_deref(), Some("x"));
     }
 
     #[tokio::test(start_paused = true)]

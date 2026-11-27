@@ -460,6 +460,9 @@ jobs:
             KONA_SP1_ELF_DIR="$PWD/kona/sp1/elf" \
               cargo nextest run --package kona-sp1-super-range-executor --lib --test log_commitment \
               --test-threads 1
+            KONA_SP1_ELF_DIR="$PWD/kona/sp1/elf" \
+              cargo nextest run --package kona-zkvm-canary --lib \
+              -E 'test(log_stage_executes_the_log_commitment_elf)' --test-threads 1
       - go-save-cache:
           namespace: sp1-super-range-elf-smoke
       - store_test_results:

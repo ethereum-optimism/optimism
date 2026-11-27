@@ -1,6 +1,6 @@
 //! Witness collection and SP1 CPU execution for one validated snapshot.
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use kona_sp1_client_utils::{
@@ -11,12 +11,16 @@ use kona_sp1_client_utils::{
     },
 };
 use kona_sp1_super_range_executor::{
-    HostInputs, SynthesizedExecution, build_interop_host, build_super_consolidation_stdin,
-    build_super_range_stdin, deployment_chain_configs,
+    HostInputs, MissingLogCommitment, SynthesizedExecution, build_interop_host,
+    build_super_consolidation_stdin, build_super_range_stdin, deployment_chain_configs,
+    expected_batch_public_values, log_commitment_stdin_for_missing,
 };
 use sp1_core_executor::{ExecutionError, SP1CoreOpts};
-use sp1_sdk::{Elf, ExecutionReport, Prover, ProverClient, SP1PublicValues};
-use tokio::{sync::watch, time::Instant};
+use sp1_sdk::{CpuProver, Elf, ExecutionReport, Prover, ProverClient, SP1PublicValues, SP1Stdin};
+use tokio::{
+    sync::watch,
+    time::{Instant, error::Elapsed},
+};
 
 use crate::artifact::ValidatedRangeArtifact;
 
@@ -57,11 +61,14 @@ impl Drop for ExecutionActivityGuard {
     }
 }
 
-/// Guest mode represented by a completed stage.
+/// Program and mode of a stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExecutionMode {
     /// Optimistic per-chain range execution.
     Range,
+    /// The `log-commitment` program over the blocks below the local safe heads that the
+    /// consolidation reads.
+    LogCommitment,
     /// Canonical super-root consolidation.
     Consolidation,
 }
@@ -71,6 +78,7 @@ impl ExecutionMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Range => "range",
+            Self::LogCommitment => "log_commitment",
             Self::Consolidation => "consolidation",
         }
     }
@@ -235,12 +243,38 @@ impl StageResult {
             error: None,
         }
     }
+
+    fn infrastructure_failure(
+        mode: ExecutionMode,
+        witness_seconds: f64,
+        error: &impl std::fmt::Display,
+    ) -> Self {
+        Self {
+            mode,
+            outcome: StageOutcome::InfrastructureFailure,
+            report: None,
+            witness_seconds,
+            execute_seconds: None,
+            error: Some(bounded_error(error)),
+        }
+    }
+
+    fn timed_out(mode: ExecutionMode, witness_seconds: f64) -> Self {
+        Self {
+            mode,
+            outcome: StageOutcome::TimedOut,
+            report: None,
+            witness_seconds,
+            execute_seconds: None,
+            error: Some("attempt deadline elapsed during witness collection".to_string()),
+        }
+    }
 }
 
-/// Overall result from attempting both guest modes.
+/// Overall result from attempting every stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionOutcome {
-    /// Both modes accepted the canonical inputs.
+    /// Every stage accepted its inputs.
     Valid,
     /// At least one mode rejected its validated witness.
     GuestRejected,
@@ -261,11 +295,25 @@ pub struct ExecutionResult {
     pub outcome: ExecutionOutcome,
     /// Range-mode result.
     pub range: StageResult,
+    /// Log-commitment result, present only when the consolidation read blocks below the local
+    /// safe heads that had no entry.
+    pub log_commitment: Option<StageResult>,
     /// Consolidation-mode result.
     pub consolidation: StageResult,
 }
 
-/// Executes range and consolidation against a synthesized canonical snapshot.
+impl ExecutionResult {
+    /// 1 after a valid log-commitment stage, and 0 otherwise.
+    pub fn log_commitment_batches(&self) -> usize {
+        usize::from(
+            self.log_commitment.as_ref().is_some_and(|stage| stage.outcome == StageOutcome::Valid),
+        )
+    }
+}
+
+/// Executes range and consolidation against a synthesized canonical snapshot. When the
+/// consolidation reads blocks below the local safe heads that have no entry, the log-commitment
+/// stage commits them in one batch, and the consolidation runs with that batch.
 pub(crate) async fn execute_snapshot(
     host_inputs: &HostInputs,
     synthesized: &SynthesizedExecution,
@@ -286,11 +334,7 @@ pub(crate) async fn execute_snapshot(
     ) {
         Ok(host) => host,
         Err(error) => {
-            return infrastructure_result(
-                ExecutionMode::Range,
-                range_witness_started.elapsed().as_secs_f64(),
-                error,
-            );
+            return range_failure(range_witness_started.elapsed().as_secs_f64(), error);
         }
     };
     let configs = match deployment_chain_configs(
@@ -299,11 +343,7 @@ pub(crate) async fn execute_snapshot(
     ) {
         Ok(configs) => configs,
         Err(error) => {
-            return infrastructure_result(
-                ExecutionMode::Range,
-                range_witness_started.elapsed().as_secs_f64(),
-                error,
-            );
+            return range_failure(range_witness_started.elapsed().as_secs_f64(), error);
         }
     };
     let range_witness = tokio::time::timeout_at(
@@ -314,18 +354,9 @@ pub(crate) async fn execute_snapshot(
     let (range_witness, native_range) = match range_witness {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
-            return infrastructure_result(
-                ExecutionMode::Range,
-                range_witness_started.elapsed().as_secs_f64(),
-                error,
-            );
+            return range_failure(range_witness_started.elapsed().as_secs_f64(), error);
         }
-        Err(_) => {
-            return timeout_result(
-                ExecutionMode::Range,
-                range_witness_started.elapsed().as_secs_f64(),
-            );
-        }
+        Err(_) => return range_timeout(range_witness_started.elapsed().as_secs_f64()),
     };
     let range_witness_seconds = range_witness_started.elapsed().as_secs_f64();
 
@@ -369,67 +400,87 @@ pub(crate) async fn execute_snapshot(
                 ),
             }
         }
-        Err(error) => StageResult {
-            mode: ExecutionMode::Range,
-            outcome: StageOutcome::InfrastructureFailure,
-            report: None,
-            witness_seconds: range_witness_seconds,
-            execute_seconds: None,
-            error: Some(bounded_error(&error)),
-        },
+        Err(error) => {
+            StageResult::infrastructure_failure(ExecutionMode::Range, range_witness_seconds, &error)
+        }
     };
 
-    let consolidation_witness_started = Instant::now();
-    let consolidation_host = match build_interop_host(
-        host_inputs,
-        synthesized.range_inputs.l1_head,
-        &synthesized.previous_super_root_proof_bytes,
-        synthesized.current_super_root,
-        synthesized.range_inputs.span.end,
-        None,
-    ) {
-        Ok(host) => host,
-        Err(error) => {
-            return finish_with_consolidation_failure(
-                range,
-                consolidation_witness_started.elapsed().as_secs_f64(),
-                error,
-            );
-        }
+    let collect_consolidation = async |batches: &[Vec<u8>], prior_seconds: f64| {
+        let started = Instant::now();
+        let collected = tokio::time::timeout_at(deadline, async {
+            let host = build_interop_host(
+                host_inputs,
+                synthesized.range_inputs.l1_head,
+                &synthesized.previous_super_root_proof_bytes,
+                synthesized.current_super_root,
+                synthesized.range_inputs.span.end,
+                None,
+            )?;
+            synthesized.collect_consolidation_witness(host, Some(&configs), batches, None).await
+        })
+        .await;
+        let seconds = prior_seconds + started.elapsed().as_secs_f64();
+        witness_output(ExecutionMode::Consolidation, seconds, collected)
+            .map(|collected| (collected, seconds))
     };
-    let consolidation_witness = tokio::time::timeout_at(
-        deadline,
-        synthesized.collect_consolidation_witness(
-            consolidation_host,
-            Some(&configs),
-            // TODO(proofs-team#30): take the table path for a below-head reference.
-            &[],
-            None,
-        ),
-    )
-    .await;
-    let (consolidation_witness, native_consolidation) = match consolidation_witness {
-        Ok(Ok(collected)) => (collected.witness, collected.outputs),
-        Ok(Err(error)) => {
-            return finish_with_consolidation_failure(
-                range,
-                consolidation_witness_started.elapsed().as_secs_f64(),
-                error,
-            );
-        }
-        Err(_) => {
-            return finish_with_consolidation_timeout(
-                range,
-                consolidation_witness_started.elapsed().as_secs_f64(),
-            );
-        }
+    let (mut collected, witness_seconds) = match collect_consolidation(&[], 0.0).await {
+        Ok(collected) => collected,
+        Err(consolidation) => return finish(range, None, consolidation),
     };
-    let consolidation_witness_seconds = consolidation_witness_started.elapsed().as_secs_f64();
+
+    let (log_commitment, batches, collected, witness_seconds) = if collected.missing.is_empty() {
+        (None, Vec::new(), collected, witness_seconds)
+    } else {
+        // Free the receipts-path witness before the log stage and the second collection.
+        let missing = std::mem::take(&mut collected.missing);
+        drop(collected);
+        let log_batch = log_commitment_stage(
+            &host_inputs.l2_node_addresses,
+            &missing,
+            &client,
+            artifact.log_commitment_bytes(),
+            cycle_limit,
+            deadline,
+            execution_activity,
+        )
+        .await;
+        let LogBatch { stage: log_commitment, public_values } = match log_batch {
+            Ok(log_batch) => log_batch,
+            Err(log_commitment) => {
+                let consolidation = StageResult::not_run(ExecutionMode::Consolidation);
+                return finish(range, Some(log_commitment), consolidation);
+            }
+        };
+        let batches = vec![public_values];
+        let (recollected, witness_seconds) =
+            match collect_consolidation(&batches, witness_seconds).await {
+                Ok(recollected) => recollected,
+                Err(consolidation) => return finish(range, Some(log_commitment), consolidation),
+            };
+        if !recollected.missing.is_empty() {
+            let error = format!(
+                "blocks below the local safe heads have no entry after the log stage: {:?}",
+                recollected.missing,
+            );
+            let consolidation = StageResult::infrastructure_failure(
+                ExecutionMode::Consolidation,
+                witness_seconds,
+                &error,
+            );
+            return finish(range, Some(log_commitment), consolidation);
+        }
+        (Some(log_commitment), batches, recollected, witness_seconds)
+    };
+    let native_consolidation = collected.outputs;
+    let log_commitments = LogCommitmentInputs { batches, openings: collected.openings };
+
     let consolidation_execute_started = Instant::now();
     let consolidation = match build_super_consolidation_stdin(
         &synthesized.consolidation_inputs,
-        consolidation_witness,
-        &LogCommitmentInputs::default(),
+        collected.witness,
+        &log_commitments,
+        // No batch proof: SP1 execution treats the guest's `verify_sp1_proof` calls as no-ops, and
+        // only proving checks them.
         None,
     ) {
         Ok(stdin) => {
@@ -455,7 +506,7 @@ pub(crate) async fn execute_snapshot(
                         ExecutionMode::Consolidation,
                         classified,
                         summary,
-                        consolidation_witness_seconds,
+                        witness_seconds,
                         consolidation_execute_started.elapsed().as_secs_f64(),
                     )
                 }
@@ -463,22 +514,141 @@ pub(crate) async fn execute_snapshot(
                     ExecutionMode::Consolidation,
                     &error,
                     cycle_limit,
-                    consolidation_witness_seconds,
+                    witness_seconds,
                     consolidation_execute_started.elapsed().as_secs_f64(),
                 ),
             }
         }
-        Err(error) => StageResult {
-            mode: ExecutionMode::Consolidation,
-            outcome: StageOutcome::InfrastructureFailure,
-            report: None,
-            witness_seconds: consolidation_witness_seconds,
-            execute_seconds: None,
-            error: Some(bounded_error(&error)),
-        },
+        Err(error) => StageResult::infrastructure_failure(
+            ExecutionMode::Consolidation,
+            witness_seconds,
+            &error,
+        ),
     };
 
-    finish(range, consolidation)
+    finish(range, log_commitment, consolidation)
+}
+
+/// A valid log-commitment stage and the batch it committed.
+#[derive(Debug)]
+struct LogBatch {
+    stage: StageResult,
+    public_values: Vec<u8>,
+}
+
+/// Runs the `log-commitment` ELF over every block of `missing` as one batch. A deadline during
+/// the receipts fetch is a timeout.
+async fn log_commitment_stage(
+    l2_node_addresses: &[String],
+    missing: &[MissingLogCommitment],
+    client: &CpuProver,
+    elf: Arc<[u8]>,
+    cycle_limit: NonZeroU64,
+    deadline: Instant,
+    execution_activity: &ExecutionActivity,
+) -> Result<LogBatch, StageResult> {
+    let witness_started = Instant::now();
+    let stdin = tokio::time::timeout_at(
+        deadline,
+        log_commitment_stdin_for_missing(l2_node_addresses, missing),
+    )
+    .await;
+    let stdin = witness_output(
+        ExecutionMode::LogCommitment,
+        witness_started.elapsed().as_secs_f64(),
+        stdin,
+    )?;
+    let expected = expected_batch_public_values(&stdin);
+    let witness_seconds = witness_started.elapsed().as_secs_f64();
+    execute_log_commitment(
+        client,
+        elf,
+        stdin,
+        &expected,
+        cycle_limit,
+        witness_seconds,
+        execution_activity,
+    )
+    .await
+}
+
+/// Executes the `log-commitment` ELF on `stdin`, whose entries computed natively are `expected`;
+/// see [`log_commitment_result`].
+async fn execute_log_commitment(
+    client: &CpuProver,
+    elf: Arc<[u8]>,
+    stdin: SP1Stdin,
+    expected: &[u8],
+    cycle_limit: NonZeroU64,
+    witness_seconds: f64,
+    execution_activity: &ExecutionActivity,
+) -> Result<LogBatch, StageResult> {
+    let execute_started = Instant::now();
+    let execution = {
+        let _active = execution_activity.enter();
+        client.execute(Elf::Dynamic(elf), stdin).cycle_limit(cycle_limit.get()).await
+    };
+    log_commitment_result(
+        execution,
+        expected,
+        witness_seconds,
+        execute_started.elapsed().as_secs_f64(),
+    )
+}
+
+/// The log-commitment stage of `execution`, valid when the guest exited 0 and committed
+/// `expected`, the entries computed natively from the same stdin. Every failure, the cycle limit
+/// included, is an infrastructure failure: the batch is the canary's input, not a program under
+/// test.
+fn log_commitment_result(
+    execution: Result<(SP1PublicValues, ExecutionReport), ExecutionError>,
+    expected: &[u8],
+    witness_seconds: f64,
+    execute_seconds: f64,
+) -> Result<LogBatch, StageResult> {
+    let (report, batch) = match execution {
+        Ok((public_values, report)) => {
+            let batch = if report.exit_code != 0 {
+                Err(format!("log-commitment guest exited with code {}", report.exit_code))
+            } else if public_values.as_slice() != expected {
+                Err("log-commitment guest committed public values that differ from the native \
+                     entries"
+                    .to_string())
+            } else {
+                Ok(public_values.to_vec())
+            };
+            (Some(ReportSummary::from_report(ExecutionMode::LogCommitment, &report)), batch)
+        }
+        Err(error) => (None, Err(error.to_string())),
+    };
+    let stage = |outcome, error| StageResult {
+        mode: ExecutionMode::LogCommitment,
+        outcome,
+        report,
+        witness_seconds,
+        execute_seconds: Some(execute_seconds),
+        error,
+    };
+    match batch {
+        Ok(public_values) => {
+            Ok(LogBatch { stage: stage(StageOutcome::Valid, None), public_values })
+        }
+        Err(error) => Err(stage(StageOutcome::InfrastructureFailure, Some(bounded_error(&error)))),
+    }
+}
+
+/// The output of a witness stage of `mode` that ran for `seconds` under the attempt deadline, or
+/// the failed stage: a timeout when the deadline elapsed, and an infrastructure failure otherwise.
+fn witness_output<T>(
+    mode: ExecutionMode,
+    seconds: f64,
+    output: Result<Result<T>, Elapsed>,
+) -> Result<T, StageResult> {
+    match output {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(error)) => Err(StageResult::infrastructure_failure(mode, seconds, &error)),
+        Err(_) => Err(StageResult::timed_out(mode, seconds)),
+    }
 }
 
 fn decode_super_range_public_values(public_values: &SP1PublicValues) -> Result<SuperRangeOutputs> {
@@ -628,90 +798,47 @@ fn classify_execution_error(error: &ExecutionError, cycle_limit: NonZeroU64) -> 
     }
 }
 
-fn infrastructure_result(
-    mode: ExecutionMode,
-    witness_seconds: f64,
-    error: anyhow::Error,
-) -> ExecutionResult {
-    let failed = StageResult {
-        mode,
-        outcome: StageOutcome::InfrastructureFailure,
-        report: None,
-        witness_seconds,
-        execute_seconds: None,
-        error: Some(bounded_error(&error)),
-    };
-    match mode {
-        ExecutionMode::Range => finish(failed, StageResult::not_run(ExecutionMode::Consolidation)),
-        ExecutionMode::Consolidation => finish(StageResult::not_run(ExecutionMode::Range), failed),
-    }
+fn range_failure(witness_seconds: f64, error: anyhow::Error) -> ExecutionResult {
+    finish(
+        StageResult::infrastructure_failure(ExecutionMode::Range, witness_seconds, &error),
+        None,
+        StageResult::not_run(ExecutionMode::Consolidation),
+    )
 }
 
-fn timeout_result(mode: ExecutionMode, witness_seconds: f64) -> ExecutionResult {
-    let timed_out = StageResult {
-        mode,
-        outcome: StageOutcome::TimedOut,
-        report: None,
-        witness_seconds,
-        execute_seconds: None,
-        error: Some("attempt deadline elapsed during witness collection".to_string()),
-    };
-    match mode {
-        ExecutionMode::Range => {
-            finish(timed_out, StageResult::not_run(ExecutionMode::Consolidation))
-        }
-        ExecutionMode::Consolidation => {
-            finish(StageResult::not_run(ExecutionMode::Range), timed_out)
-        }
-    }
+fn range_timeout(witness_seconds: f64) -> ExecutionResult {
+    finish(
+        StageResult::timed_out(ExecutionMode::Range, witness_seconds),
+        None,
+        StageResult::not_run(ExecutionMode::Consolidation),
+    )
 }
 
-fn finish_with_consolidation_failure(
+fn finish(
     range: StageResult,
-    witness_seconds: f64,
-    error: anyhow::Error,
+    log_commitment: Option<StageResult>,
+    consolidation: StageResult,
 ) -> ExecutionResult {
-    let consolidation = StageResult {
-        mode: ExecutionMode::Consolidation,
-        outcome: StageOutcome::InfrastructureFailure,
-        report: None,
-        witness_seconds,
-        execute_seconds: None,
-        error: Some(bounded_error(&error)),
-    };
-    finish(range, consolidation)
-}
-
-fn finish_with_consolidation_timeout(range: StageResult, witness_seconds: f64) -> ExecutionResult {
-    let consolidation = StageResult {
-        mode: ExecutionMode::Consolidation,
-        outcome: StageOutcome::TimedOut,
-        report: None,
-        witness_seconds,
-        execute_seconds: None,
-        error: Some("attempt deadline elapsed during witness collection".to_string()),
-    };
-    finish(range, consolidation)
-}
-
-fn finish(range: StageResult, consolidation: StageResult) -> ExecutionResult {
-    let outcomes = [range.outcome, consolidation.outcome];
-    let outcome = if outcomes.contains(&StageOutcome::OutputMismatch) {
+    let outcomes = [
+        Some(range.outcome),
+        log_commitment.as_ref().map(|stage| stage.outcome),
+        Some(consolidation.outcome),
+    ];
+    let any = |outcome| outcomes.contains(&Some(outcome));
+    let outcome = if any(StageOutcome::OutputMismatch) {
         ExecutionOutcome::OutputMismatch
-    } else if outcomes.contains(&StageOutcome::GuestRejected) {
+    } else if any(StageOutcome::GuestRejected) {
         ExecutionOutcome::GuestRejected
-    } else if outcomes.contains(&StageOutcome::CycleLimitExceeded) {
+    } else if any(StageOutcome::CycleLimitExceeded) {
         ExecutionOutcome::CycleLimitExceeded
-    } else if outcomes.contains(&StageOutcome::TimedOut) {
+    } else if any(StageOutcome::TimedOut) {
         ExecutionOutcome::TimedOut
-    } else if outcomes.contains(&StageOutcome::InfrastructureFailure) ||
-        outcomes.contains(&StageOutcome::NotRun)
-    {
+    } else if any(StageOutcome::InfrastructureFailure) || any(StageOutcome::NotRun) {
         ExecutionOutcome::InfrastructureFailure
     } else {
         ExecutionOutcome::Valid
     };
-    ExecutionResult { outcome, range, consolidation }
+    ExecutionResult { outcome, range, log_commitment, consolidation }
 }
 
 fn bounded_error(error: &impl std::fmt::Display) -> String {
@@ -735,11 +862,18 @@ fn bounded_text(value: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use alloy_primitives::{B256, U256};
-    use kona_sp1_client_utils::super_root::{
-        SuperConsolidationTransition, SuperConsolidationTransitionInput, SuperOptimisticBlock,
-        SuperOutputRoot, SuperRangeTransition, SuperRootProof, TimestampSpan,
+    use kona_sp1_client_utils::{
+        log_commitment::test_utils::mixed_blocks,
+        super_root::{
+            SuperConsolidationTransition, SuperConsolidationTransitionInput, SuperOptimisticBlock,
+            SuperOutputRoot, SuperRangeTransition, SuperRootProof, TimestampSpan,
+        },
     };
+    use kona_sp1_elfs::{ELF_DIR_ENV, load_elf_from};
+    use kona_sp1_super_range_executor::build_log_commitment_stdin_from_receipts;
     use serde_json::json;
 
     use super::*;
@@ -864,15 +998,143 @@ mod tests {
     fn completed_correctness_failure_is_not_masked_by_later_failure() {
         let mismatch = finish(
             stage(ExecutionMode::Range, StageOutcome::OutputMismatch),
+            None,
             stage(ExecutionMode::Consolidation, StageOutcome::InfrastructureFailure),
         );
         assert_eq!(mismatch.outcome, ExecutionOutcome::OutputMismatch);
 
         let rejection = finish(
             stage(ExecutionMode::Range, StageOutcome::GuestRejected),
+            None,
             stage(ExecutionMode::Consolidation, StageOutcome::CycleLimitExceeded),
         );
         assert_eq!(rejection.outcome, ExecutionOutcome::GuestRejected);
+    }
+
+    #[test]
+    fn log_stage_execution_errors_are_infrastructure_failures() {
+        for error in [
+            ExecutionError::ExceededCycleLimit(10),
+            ExecutionError::Other("Execution: exceeded cycle limit of 10".to_string()),
+            ExecutionError::TooMuchMemory(),
+            ExecutionError::Other("guest fault".to_string()),
+        ] {
+            let stage = log_commitment_result(Err(error), &[1], 1.0, 2.0).unwrap_err();
+            assert_eq!(stage.mode, ExecutionMode::LogCommitment);
+            assert_eq!(stage.outcome, StageOutcome::InfrastructureFailure);
+            assert!(stage.error.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn witness_deadline_is_a_timeout_and_other_failures_are_infrastructure() {
+        let elapsed: Result<Result<()>, Elapsed> =
+            tokio::time::timeout(std::time::Duration::ZERO, std::future::pending()).await;
+        let stage = witness_output(ExecutionMode::LogCommitment, 1.0, elapsed).unwrap_err();
+        assert_eq!(stage.outcome, StageOutcome::TimedOut);
+
+        let failed: Result<Result<()>, Elapsed> = Ok(Err(anyhow::anyhow!("receipts unavailable")));
+        let stage = witness_output(ExecutionMode::LogCommitment, 1.0, failed).unwrap_err();
+        assert_eq!(stage.outcome, StageOutcome::InfrastructureFailure);
+        assert_eq!(stage.error.as_deref(), Some("receipts unavailable"));
+    }
+
+    #[test]
+    fn log_stage_failure_is_never_a_correctness_outcome() {
+        let not_run = || StageResult::not_run(ExecutionMode::Consolidation);
+        let failed = finish(
+            stage(ExecutionMode::Range, StageOutcome::Valid),
+            Some(stage(ExecutionMode::LogCommitment, StageOutcome::InfrastructureFailure)),
+            not_run(),
+        );
+        assert_eq!(failed.outcome, ExecutionOutcome::InfrastructureFailure);
+
+        let timed_out = finish(
+            stage(ExecutionMode::Range, StageOutcome::Valid),
+            Some(stage(ExecutionMode::LogCommitment, StageOutcome::TimedOut)),
+            not_run(),
+        );
+        assert_eq!(timed_out.outcome, ExecutionOutcome::TimedOut);
+
+        let rejected = finish(
+            stage(ExecutionMode::Range, StageOutcome::GuestRejected),
+            Some(stage(ExecutionMode::LogCommitment, StageOutcome::InfrastructureFailure)),
+            not_run(),
+        );
+        assert_eq!(rejected.outcome, ExecutionOutcome::GuestRejected);
+    }
+
+    #[test]
+    fn log_batch_must_exit_zero_and_match_native_entries() {
+        let expected = [1, 2, 3];
+        let executed = |exit_code, public_values: &[u8]| {
+            let mut report = report_with_stats(true);
+            report.exit_code = exit_code;
+            Ok((SP1PublicValues::from(public_values), report))
+        };
+
+        let stage = log_commitment_result(executed(1, &expected), &expected, 1.0, 2.0).unwrap_err();
+        assert_eq!(stage.outcome, StageOutcome::InfrastructureFailure);
+        assert_eq!(stage.report.unwrap().exit_code, 1);
+
+        let stage = log_commitment_result(executed(0, &[9]), &expected, 1.0, 2.0).unwrap_err();
+        assert_eq!(stage.outcome, StageOutcome::InfrastructureFailure);
+        assert!(stage.report.is_some());
+
+        let LogBatch { stage, public_values } =
+            log_commitment_result(executed(0, &expected), &expected, 1.0, 2.0).unwrap();
+        assert_eq!(stage.outcome, StageOutcome::Valid);
+        assert_eq!(stage.report.unwrap().pgu, Some(100));
+        assert_eq!(public_values, expected);
+    }
+
+    #[test]
+    fn log_commitment_batches_counts_only_a_valid_log_stage() {
+        let result = |log_commitment| {
+            finish(
+                stage(ExecutionMode::Range, StageOutcome::Valid),
+                log_commitment,
+                stage(ExecutionMode::Consolidation, StageOutcome::Valid),
+            )
+        };
+        assert_eq!(result(None).log_commitment_batches(), 0);
+        assert_eq!(
+            result(Some(stage(ExecutionMode::LogCommitment, StageOutcome::Valid)))
+                .log_commitment_batches(),
+            1,
+        );
+        assert_eq!(
+            result(Some(stage(ExecutionMode::LogCommitment, StageOutcome::InfrastructureFailure)))
+                .log_commitment_batches(),
+            0,
+        );
+    }
+
+    /// Runs the `log-commitment` ELF through the stage when `KONA_SP1_ELF_DIR` holds it; build it
+    /// with `just build-elfs-native` in `rust/kona/sp1`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn log_stage_executes_the_log_commitment_elf() {
+        let Some(dir) = std::env::var_os(ELF_DIR_ENV) else { return };
+        let elf = load_elf_from(Path::new(&dir), "log-commitment-elf").unwrap();
+        let stdin = build_log_commitment_stdin_from_receipts(&mixed_blocks()).unwrap();
+        let expected = expected_batch_public_values(&stdin);
+        let client = ProverClient::builder().cpu().build().await;
+
+        let LogBatch { stage, public_values } = execute_log_commitment(
+            &client,
+            elf.into(),
+            stdin,
+            &expected,
+            NonZeroU64::new(1_000_000_000).unwrap(),
+            0.0,
+            &ExecutionActivity::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stage.outcome, StageOutcome::Valid);
+        assert_eq!(public_values, expected);
+        assert!(stage.report.unwrap().pgu > Some(0));
     }
 
     fn range_fixture() -> (SuperRangeInputs, SuperRangeOutputs) {
@@ -975,21 +1237,5 @@ mod tests {
         }))
         .expect("malformed consolidation output must not panic");
         assert_eq!(consolidation.outcome, StageOutcome::OutputMismatch);
-    }
-
-    #[test]
-    fn consolidation_failure_preserves_range_report() {
-        let summary = ReportSummary::from_report(ExecutionMode::Range, &report_with_stats(true));
-        let range = StageResult {
-            mode: ExecutionMode::Range,
-            outcome: StageOutcome::Valid,
-            report: Some(summary.clone()),
-            witness_seconds: 1.0,
-            execute_seconds: Some(2.0),
-            error: None,
-        };
-        let result = finish_with_consolidation_failure(range, 3.0, anyhow::anyhow!("failure"));
-        assert_eq!(result.range.report, Some(summary));
-        assert_eq!(result.consolidation.outcome, StageOutcome::InfrastructureFailure);
     }
 }

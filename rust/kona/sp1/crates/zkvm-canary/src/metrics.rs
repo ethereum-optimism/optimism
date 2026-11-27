@@ -37,6 +37,7 @@ const RANGE_PAYLOAD_DERIVATION_CYCLES: &str = "kona_zkvm_canary_range_payload_de
 const RANGE_BLOCK_EXECUTION_CYCLES: &str = "kona_zkvm_canary_range_block_execution_cycles";
 const RANGE_BLOB_VERIFICATION_CYCLES: &str = "kona_zkvm_canary_range_blob_verification_cycles";
 const RANGE_ORACLE_VERIFICATION_CYCLES: &str = "kona_zkvm_canary_range_oracle_verification_cycles";
+const LOG_COMMITMENT_BATCHES: &str = "kona_zkvm_canary_log_commitment_batches";
 
 const PHASE_PAYLOAD_DERIVATION: &str = "payload-derivation";
 const PHASE_BLOCK_EXECUTION: &str = "block-execution";
@@ -44,6 +45,7 @@ const PHASE_BLOB_VERIFICATION: &str = "blob-verification";
 const PHASE_ORACLE_VERIFICATION: &str = "oracle-verify";
 
 const MODE_RANGE: &str = "range";
+const MODE_LOG_COMMITMENT: &str = "log_commitment";
 const MODE_CONSOLIDATION: &str = "consolidation";
 
 const OUTCOMES: [RunOutcome; 6] = [
@@ -76,7 +78,9 @@ pub struct CanaryMetrics {
     range_block_execution_cycles: Gauge,
     range_blob_verification_cycles: Gauge,
     range_oracle_verification_cycles: Gauge,
+    log_commitment_batches: Gauge,
     range: ModeMetrics,
+    log_commitment: ModeMetrics,
     consolidation: ModeMetrics,
     consecutive_failure_count: u64,
 }
@@ -119,7 +123,9 @@ impl CanaryMetrics {
             range_block_execution_cycles: gauge!(RANGE_BLOCK_EXECUTION_CYCLES),
             range_blob_verification_cycles: gauge!(RANGE_BLOB_VERIFICATION_CYCLES),
             range_oracle_verification_cycles: gauge!(RANGE_ORACLE_VERIFICATION_CYCLES),
+            log_commitment_batches: gauge!(LOG_COMMITMENT_BATCHES),
             range: ModeMetrics::register(MODE_RANGE),
+            log_commitment: ModeMetrics::register(MODE_LOG_COMMITMENT),
             consolidation: ModeMetrics::register(MODE_CONSOLIDATION),
             consecutive_failure_count: 0,
         };
@@ -160,7 +166,9 @@ impl CanaryMetrics {
         self.range_block_execution_cycles.set(0.0);
         self.range_blob_verification_cycles.set(0.0);
         self.range_oracle_verification_cycles.set(0.0);
+        self.log_commitment_batches.set(0.0);
         self.range.initialize();
+        self.log_commitment.initialize();
         self.consolidation.initialize();
     }
 
@@ -206,6 +214,9 @@ impl CanaryMetrics {
 
         let Some(execution) = &result.execution else { return };
         self.range.observe_stage_durations(&execution.range);
+        if let Some(log_commitment) = &execution.log_commitment {
+            self.log_commitment.observe_stage_durations(log_commitment);
+        }
         self.consolidation.observe_stage_durations(&execution.consolidation);
         let target = result.target_timestamp.unwrap_or_default();
         self.range.observe_stage_report(&execution.range, target);
@@ -218,6 +229,17 @@ impl CanaryMetrics {
             self.executed_l2_gas.set(executed_l2_gas as f64);
         }
         self.consolidation.observe_stage_report(&execution.consolidation, target);
+        // The log-commitment report and batch count follow the consolidation report, so that one
+        // attempt supplies the consolidation's whole cost.
+        if execution.consolidation.report.is_some() {
+            self.log_commitment_batches.set(execution.log_commitment_batches() as f64);
+            match &execution.log_commitment {
+                Some(log_commitment) => {
+                    self.log_commitment.observe_stage_report(log_commitment, target);
+                }
+                None => self.log_commitment.observe_absent_report(target),
+            }
+        }
     }
 
     fn observe_range_cycles(&self, report: &ReportSummary) {
@@ -310,6 +332,12 @@ impl ModeMetrics {
         self.record_bytes.set(report.record_bytes as f64);
         self.exit_code.set(report.exit_code as f64);
     }
+
+    /// Zeroes the report and durations of a stage that the attempt for `target` did not need.
+    fn observe_absent_report(&self, target: u64) {
+        self.initialize();
+        self.report_target.set(target as f64);
+    }
 }
 
 const fn outcome_label(outcome: RunOutcome) -> &'static str {
@@ -395,6 +423,11 @@ fn describe_all() {
         RANGE_ORACLE_VERIFICATION_CYCLES,
         "Latest total oracle-verification guest cycles in a complete SP1 range report."
     );
+    describe_gauge!(
+        LOG_COMMITMENT_BATCHES,
+        "Log-commitment batches carried by the latest consolidation report; each adds about 1.1M \
+         PGU-equivalent of recursion work that PGU does not count."
+    );
 }
 
 #[cfg(test)]
@@ -476,7 +509,12 @@ mod tests {
     }
 
     fn execution(range: StageResult, consolidation: StageResult) -> ExecutionResult {
-        ExecutionResult { outcome: ExecutionOutcome::Valid, range, consolidation }
+        ExecutionResult {
+            outcome: ExecutionOutcome::Valid,
+            range,
+            log_commitment: None,
+            consolidation,
+        }
     }
 
     fn samples(snapshot: Snapshot) -> BTreeMap<SampleKey, Sample> {
@@ -724,6 +762,7 @@ mod tests {
             let timed_out = ExecutionResult {
                 outcome: ExecutionOutcome::TimedOut,
                 range: stage(report(ExecutionMode::Range, Some(30), 300, &[]), 9.0, 10.0),
+                log_commitment: None,
                 consolidation: StageResult {
                     mode: ExecutionMode::Consolidation,
                     outcome: StageOutcome::TimedOut,
@@ -763,6 +802,77 @@ mod tests {
         assert_eq!(
             sample(&samples, LAST_STAGE_EXECUTE_DURATION, &[("mode", MODE_CONSOLIDATION)]),
             &Sample::Gauge(4.0),
+        );
+    }
+
+    /// The samples after observing one valid attempt per `(target, log_commitment, consolidation)`
+    /// on a fresh recorder. A debugging snapshot zeroes every gauge, so take one per sequence.
+    fn samples_after(
+        attempts: Vec<(u64, Option<StageResult>, StageResult)>,
+    ) -> BTreeMap<SampleKey, Sample> {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let mut metrics = metrics::with_local_recorder(&recorder, CanaryMetrics::register);
+        for (target, log_commitment, consolidation) in attempts {
+            let mut execution = execution(
+                stage(report(ExecutionMode::Range, Some(10), 100, &[]), 1.0, 2.0),
+                consolidation,
+            );
+            execution.log_commitment = log_commitment;
+            metrics.observe_at(
+                &RunnerEvent::Attempt(attempt(RunOutcome::Valid, target, Some(execution))),
+                target + 10,
+            );
+        }
+        samples(snapshotter.snapshot())
+    }
+
+    #[test]
+    fn log_commitment_metrics_follow_the_consolidation_report() {
+        let log_commitment =
+            |pgu| stage(report(ExecutionMode::LogCommitment, Some(pgu), 70, &[]), 5.0, 6.0);
+        let consolidation =
+            || stage(report(ExecutionMode::Consolidation, Some(20), 200, &[]), 3.0, 4.0);
+        let log_mode = [("mode", MODE_LOG_COMMITMENT)];
+
+        let with_batch = samples_after(vec![(100, Some(log_commitment(7)), consolidation())]);
+        assert_eq!(sample(&with_batch, REPORT_PGU, &log_mode), &Sample::Gauge(7.0));
+        assert_eq!(sample(&with_batch, REPORT_TARGET, &log_mode), &Sample::Gauge(100.0));
+        assert_eq!(
+            sample(&with_batch, LAST_STAGE_WITNESS_DURATION, &log_mode),
+            &Sample::Gauge(5.0)
+        );
+        assert_eq!(sample(&with_batch, LOG_COMMITMENT_BATCHES, &[]), &Sample::Gauge(1.0));
+
+        // A consolidation report without a log stage zeroes the earlier log-commitment report.
+        let without_batch = samples_after(vec![
+            (100, Some(log_commitment(7)), consolidation()),
+            (200, None, consolidation()),
+        ]);
+        assert_eq!(sample(&without_batch, REPORT_PGU, &log_mode), &Sample::Gauge(0.0));
+        assert_eq!(sample(&without_batch, REPORT_TARGET, &log_mode), &Sample::Gauge(200.0));
+        assert_eq!(
+            sample(&without_batch, LAST_STAGE_WITNESS_DURATION, &log_mode),
+            &Sample::Gauge(0.0),
+        );
+        assert_eq!(
+            sample(&without_batch, LAST_STAGE_EXECUTE_DURATION, &log_mode),
+            &Sample::Gauge(0.0),
+        );
+        assert_eq!(sample(&without_batch, LOG_COMMITMENT_BATCHES, &[]), &Sample::Gauge(0.0));
+
+        // A log stage without a consolidation report leaves the earlier report and batch count.
+        let mut timed_out = consolidation();
+        timed_out.outcome = StageOutcome::TimedOut;
+        timed_out.report = None;
+        let without_consolidation = samples_after(vec![
+            (100, Some(log_commitment(7)), consolidation()),
+            (200, Some(log_commitment(9)), timed_out),
+        ]);
+        assert_eq!(sample(&without_consolidation, REPORT_PGU, &log_mode), &Sample::Gauge(7.0));
+        assert_eq!(
+            sample(&without_consolidation, LOG_COMMITMENT_BATCHES, &[]),
+            &Sample::Gauge(1.0),
         );
     }
 }

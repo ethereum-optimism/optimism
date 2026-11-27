@@ -14,7 +14,7 @@ use kona_sp1_super_range_executor::{EXIT_INFRA, EXIT_INVALID, EXIT_VALID};
 use kona_zkvm_canary::{
     artifact::{ArtifactConfig, ValidatedRangeArtifact, load_range_artifact},
     config::{CanaryConfig, ServiceMode},
-    execution::ReportSummary,
+    execution::ExecutionResult,
     metrics::CanaryMetrics,
     runner::{AttemptResult, RunOutcome, Runner, RunnerEvent},
 };
@@ -256,10 +256,8 @@ fn log_runner_event(event: &RunnerEvent) {
 }
 
 fn log_attempt(result: &AttemptResult) {
-    let (range_report, consolidation_report) = report_summaries(result);
-    let range_outcome = result.execution.as_ref().map(|execution| execution.range.outcome);
-    let consolidation_outcome =
-        result.execution.as_ref().map(|execution| execution.consolidation.outcome);
+    let execution = result.execution.as_ref();
+    let log_commitment = execution.and_then(|execution| execution.log_commitment.as_ref());
     let detail = result.detail.as_deref();
     tracing::info!(
         outcome = outcome_label(result.outcome),
@@ -271,20 +269,17 @@ fn log_attempt(result: &AttemptResult) {
         confirmation = result.confirmation,
         input_selection_seconds = result.input_selection_seconds,
         total_seconds = result.total_seconds,
-        range_outcome = ?range_outcome,
-        range_report = ?range_report,
-        consolidation_outcome = ?consolidation_outcome,
-        consolidation_report = ?consolidation_report,
+        range_outcome = ?execution.map(|execution| execution.range.outcome),
+        range_report = ?execution.and_then(|execution| execution.range.report.as_ref()),
+        log_commitment_outcome = ?log_commitment.map(|stage| stage.outcome),
+        log_commitment_batches = ?execution.map(ExecutionResult::log_commitment_batches),
+        log_commitment_report = ?log_commitment.and_then(|stage| stage.report.as_ref()),
+        consolidation_outcome = ?execution.map(|execution| execution.consolidation.outcome),
+        consolidation_report =
+            ?execution.and_then(|execution| execution.consolidation.report.as_ref()),
         detail = ?detail,
         "kona-zkvm-canary attempt completed"
     );
-}
-
-const fn report_summaries(
-    result: &AttemptResult,
-) -> (Option<&ReportSummary>, Option<&ReportSummary>) {
-    let Some(execution) = &result.execution else { return (None, None) };
-    (execution.range.report.as_ref(), execution.consolidation.report.as_ref())
 }
 
 fn once_exit_code(event: &RunnerEvent) -> Result<u8> {
@@ -396,6 +391,7 @@ mod tests {
         let execution = ExecutionResult {
             outcome: ExecutionOutcome::GuestRejected,
             range: stage(ExecutionMode::Range),
+            log_commitment: Some(stage(ExecutionMode::LogCommitment)),
             consolidation: stage(ExecutionMode::Consolidation),
         };
         let result = attempt(RunOutcome::GuestRejected, Some(execution));
@@ -413,10 +409,11 @@ mod tests {
         assert!(
             record["fields"]["consolidation_report"].as_str().unwrap().contains("Consolidation")
         );
-        let RunnerEvent::Attempt(result) = &event else { unreachable!() };
-        let (range, consolidation) = report_summaries(result);
-        assert_eq!(range.unwrap().mode, ExecutionMode::Range);
-        assert_eq!(consolidation.unwrap().mode, ExecutionMode::Consolidation);
+        assert_eq!(record["fields"]["log_commitment_outcome"], "Some(Valid)");
+        assert_eq!(record["fields"]["log_commitment_batches"], "Some(1)");
+        assert!(
+            record["fields"]["log_commitment_report"].as_str().unwrap().contains("LogCommitment")
+        );
         assert_eq!(once_exit_code(&event).unwrap(), EXIT_INVALID);
 
         for (outcome, expected) in [
