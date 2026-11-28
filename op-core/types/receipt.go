@@ -49,6 +49,8 @@ type Receipt struct {
 	OperatorFeeConstant *uint64 `json:"operatorFeeConstant,omitempty"`
 	// DAFootprintGasScalar is nil prior to the Jovian hardfork.
 	DAFootprintGasScalar *uint64 `json:"daFootprintGasScalar,omitempty"`
+	// OPGasRefund is the SDM gas refund credited to this transaction, when present.
+	OPGasRefund *uint64 `json:"opGasRefund,omitempty"`
 }
 
 // receiptOpFields is the wire representation of the OP Stack receipt extensions.
@@ -65,6 +67,7 @@ type receiptOpFields struct {
 	OperatorFeeScalar     *hexutil.Uint64 `json:"operatorFeeScalar,omitempty"`
 	OperatorFeeConstant   *hexutil.Uint64 `json:"operatorFeeConstant,omitempty"`
 	DAFootprintGasScalar  *hexutil.Uint64 `json:"daFootprintGasScalar,omitempty"`
+	OPGasRefund           *hexutil.Uint64 `json:"opGasRefund,omitempty"`
 }
 
 // UnmarshalJSON decodes both the embedded go-ethereum receipt and the OP Stack
@@ -89,6 +92,7 @@ func (r *Receipt) UnmarshalJSON(input []byte) error {
 	r.OperatorFeeScalar = (*uint64)(dec.OperatorFeeScalar)
 	r.OperatorFeeConstant = (*uint64)(dec.OperatorFeeConstant)
 	r.DAFootprintGasScalar = (*uint64)(dec.DAFootprintGasScalar)
+	r.OPGasRefund = (*uint64)(dec.OPGasRefund)
 	return nil
 }
 
@@ -116,6 +120,7 @@ func (r Receipt) MarshalJSON() ([]byte, error) {
 		OperatorFeeScalar:     (*hexutil.Uint64)(r.OperatorFeeScalar),
 		OperatorFeeConstant:   (*hexutil.Uint64)(r.OperatorFeeConstant),
 		DAFootprintGasScalar:  (*hexutil.Uint64)(r.DAFootprintGasScalar),
+		OPGasRefund:           (*hexutil.Uint64)(r.OPGasRefund),
 	})
 	if err != nil {
 		return nil, err

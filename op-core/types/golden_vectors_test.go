@@ -350,6 +350,7 @@ func receiptAllOpFields() *optypes.Receipt {
 		OperatorFeeScalar:     ptr.New[uint64](7),
 		OperatorFeeConstant:   ptr.New[uint64](9000),
 		DAFootprintGasScalar:  ptr.New[uint64](160),
+		OPGasRefund:           ptr.New[uint64](0),
 	}
 }
 
@@ -359,7 +360,7 @@ var receiptAllOpFieldsJSON = `{"type":"0x2","root":"0x","status":"0x1","cumulati
 	`"transactionHash":"0x000000000000000000000000000000000000000000000000000000000000aaaa","contractAddress":"0x0000000000000000000000000000000000000000","gasUsed":"0x5208","effectiveGasPrice":"0x3b9aca00",` +
 	`"depositNonce":"0xc","depositReceiptVersion":"0x1","blockHash":"0x000000000000000000000000000000000000000000000000000000000000bbbb","blockNumber":"0x4d2","transactionIndex":"0x3",` +
 	`"l1GasPrice":"0x9c7652400","l1BlobBaseFee":"0x1e240","l1GasUsed":"0x800","l1Fee":"0x12cc8","l1FeeScalar":"0.5","l1BaseFeeScalar":"0x146b","l1BlobBaseFeeScalar":"0xf79c5",` +
-	`"operatorFeeScalar":"0x7","operatorFeeConstant":"0x2328","daFootprintGasScalar":"0xa0"}`
+	`"operatorFeeScalar":"0x7","operatorFeeConstant":"0x2328","daFootprintGasScalar":"0xa0","opGasRefund":"0x0"}`
 
 // TestReceiptJSONGoldenVector pins the JSON encoding of a receipt with every OP Stack
 // extension field, and that it decodes to the same fields.
@@ -384,6 +385,7 @@ func TestReceiptJSONGoldenVector(t *testing.T) {
 	require.Equal(t, want.OperatorFeeScalar, got.OperatorFeeScalar)
 	require.Equal(t, want.OperatorFeeConstant, got.OperatorFeeConstant)
 	require.Equal(t, want.DAFootprintGasScalar, got.DAFootprintGasScalar)
+	require.Equal(t, want.OPGasRefund, got.OPGasRefund)
 	require.Equal(t, want.TxHash, got.TxHash)
 	require.Equal(t, want.GasUsed, got.GasUsed)
 

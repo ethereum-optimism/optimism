@@ -146,6 +146,10 @@ func TestReceiptSizeCountsExtensions(t *testing.T) {
 
 	require.Greater(t, uint64(bare.Size()), uint64(gr.Size()), "wrapper overhead counted")
 	require.Greater(t, uint64(full.Size()), uint64(bare.Size()), "pointees counted")
+
+	size := full.Size()
+	full.OPGasRefund = uint64Ptr(1)
+	require.Equal(t, common.StorageSize(8), full.Size()-size, "refund pointee counted")
 }
 
 func TestReceiptsGeth(t *testing.T) {

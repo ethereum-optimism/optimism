@@ -139,7 +139,7 @@ func TestRPCBlockDecodesOpRethFixtures(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, json.Unmarshal(reencoded, &ourReceipts))
 			for i := range wireReceipts {
-				for _, field := range []string{"depositNonce", "depositReceiptVersion", "l1GasPrice", "l1GasUsed", "l1Fee", "l1BaseFeeScalar", "l1BlobBaseFee", "l1BlobBaseFeeScalar", "operatorFeeScalar", "operatorFeeConstant", "daFootprintGasScalar"} {
+				for _, field := range []string{"depositNonce", "depositReceiptVersion", "l1GasPrice", "l1GasUsed", "l1Fee", "l1BaseFeeScalar", "l1BlobBaseFee", "l1BlobBaseFeeScalar", "operatorFeeScalar", "operatorFeeConstant", "daFootprintGasScalar", "opGasRefund"} {
 					require.Equal(t, string(wireReceipts[i][field]), string(ourReceipts[i][field]), "receipt %d %s", i, field)
 				}
 			}
