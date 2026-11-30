@@ -134,19 +134,12 @@
 //! 3c, `CS'` may not be on the follower's chain either. The execution layer then refuses it once
 //! it has `U`, and kona resets. When no label changes, kona sends nothing.
 //!
-//! ## Defensive checks
+//! ## Defensive check
 //!
-//! Three more checks only matter when something has already gone wrong. Normally `CS'` is an
-//! ancestor of `LS'`, so whenever `LS'` is on the follower's chain, `CS'` is too, and so is `CS`.
-//! Both source heads are also at or above `F`, which the derivation actor checks.
+//! Both source heads are normally at or above `F`, which the derivation actor checks. One check
+//! only matters when that has already gone wrong:
 //!
-//! - **D1.** The source's `CS'` isn't on the chain of its `LS'`, which only a faulty source
-//!   reports. kona notices when `LS'` is on the follower's chain but the follower's block at
-//!   `CS'`'s height is a different one. It then keeps `CS`, rather than move it off its own chain.
-//! - **D2.** `CS` sits on a fork the follower's chain has left, e.g. after gossip moved `U` to
-//!   another branch. kona notices when the follower's block at `CS`'s height is `CS'`, not `CS`. It
-//!   then moves `CS` to `CS'`, back onto its own chain.
-//! - **D3.** A source head is below `F`, or another block at `F`'s height, because `F` moved after
+//! - **D1.** A source head is below `F`, or another block at `F`'s height, because `F` moved after
 //!   the actor's check, or the source is faulty. kona then skips the report for such an `LS'`, and
 //!   keeps `CS` for such a `CS'`. A reorg can't keep `CS`: it moves `CS` to `F` when `CS'` is below
 //!   it, and skips the report when `CS'` conflicts with `F`.
@@ -217,7 +210,7 @@ impl ConsolidateTask {
             return self.reorg(state, source).await;
         }
 
-        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
+        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
         self.move_unsafe_head_to_source(state, source, safe_head).await
     }
 
@@ -282,7 +275,7 @@ impl ConsolidateTask {
             }
         };
 
-        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
+        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
@@ -320,14 +313,13 @@ impl ConsolidateTask {
     ) -> Result<(), ConsolidateTaskError> {
         let local_safe = source.local_safe_head().block_info;
         let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
-        let safe_head = match el_hash {
-            Some(el_hash) if el_hash != local_safe.hash => {
-                debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
-                return self.reorg(state, source).await;
-            }
-            Some(_) => self.safe_label_on_engine_chain(state, source).await?,
-            None => Self::unverified_advancing_cross_safe_head(state, source),
-        };
+        if let Some(el_hash) = el_hash &&
+            el_hash != local_safe.hash
+        {
+            debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
+            return self.reorg(state, source).await;
+        }
+        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
         let Some(safe_head) = safe_head else {
             debug!(
                 target: "engine",
@@ -452,48 +444,6 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// The safe label for source safe heads whose local-safe head is on the engine's chain: the
-    /// cross-safe head when it advances the label, or when it replaces, at the label's height, a
-    /// safe label that a reorg left on abandoned blocks, and `None`, which keeps the label.
-    async fn safe_label_on_engine_chain(
-        &self,
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<Option<L2BlockInfo>, ConsolidateTaskError> {
-        if let Err(violation) = Self::check_cross_safe_finality(state, source) {
-            debug!(target: "engine", %violation, ?source, "The source's cross-safe head breaks finality; keeping the safe label");
-            return Ok(None);
-        }
-        let safe = state.sync_state.safe_head();
-        let cross_safe = source.cross_safe_head();
-        // Below the safe label the cross-safe head can neither advance nor replace it.
-        if cross_safe.block_info.number < safe.block_info.number {
-            return Ok(None);
-        }
-
-        let is_known_on_engine_chain = cross_safe.block_info.id() ==
-            source.local_safe_head().block_info.id() ||
-            cross_safe.block_info.id() == safe.block_info.id();
-        let chain_hash = if is_known_on_engine_chain {
-            Some(cross_safe.block_info.hash)
-        } else {
-            self.engine_chain_hash_at(state, cross_safe.block_info.number).await?
-        };
-        if chain_hash.is_some_and(|hash| hash != cross_safe.block_info.hash) {
-            debug!(target: "engine", ?source, "The source's cross-safe head is not on the chain of its local-safe head; keeping the safe label");
-            return Ok(None);
-        }
-        let is_proven_on_engine_chain = chain_hash.is_some();
-        let replaces_stale_safe_label = is_proven_on_engine_chain &&
-            cross_safe.block_info.number == safe.block_info.number &&
-            cross_safe.block_info.hash != safe.block_info.hash;
-        Ok(if replaces_stale_safe_label {
-            Some(cross_safe)
-        } else {
-            source.advancing_cross_safe_head(&safe)
-        })
-    }
-
     /// The safe label when the cross-safe head cannot be checked against the engine's chain: the
     /// cross-safe head only when it respects finality and advances the label.
     fn unverified_advancing_cross_safe_head(
@@ -541,34 +491,6 @@ impl ConsolidateTask {
     ) -> Result<bool, ConsolidateTaskError> {
         let safe = state.sync_state.safe_head().block_info;
         Ok(self.el_canonical_hash_at(state, safe.number).await? == Some(safe.hash))
-    }
-
-    /// The hash of the engine's chain at `number`: its unsafe or finalized head when one sits
-    /// there, and otherwise the execution layer's canonical block. `None` when nothing can tell.
-    async fn engine_chain_hash_at(
-        &self,
-        state: &EngineState,
-        number: u64,
-    ) -> Result<Option<B256>, ConsolidateTaskError> {
-        if let Some(label_hash) = Self::chain_pinning_label_hash_at(state, number) {
-            return Ok(Some(label_hash));
-        }
-        self.el_canonical_hash_at(state, number).await
-    }
-
-    /// The hash of the engine's unsafe or established finalized head at `number`, if one sits at
-    /// that height. Only these two pin the engine's chain: the unsafe head is the head the
-    /// execution layer follows, and finality cannot move, while the safe labels can stay on blocks
-    /// that a source's reorg abandoned.
-    fn chain_pinning_label_hash_at(state: &EngineState, number: u64) -> Option<B256> {
-        let sync_state = &state.sync_state;
-        Some(sync_state.unsafe_head())
-            .filter(|unsafe_head| *unsafe_head != L2BlockInfo::default())
-            .map(|unsafe_head| unsafe_head.block_info.id())
-            .into_iter()
-            .chain(sync_state.established_finalized_head())
-            .find(|label| label.number == number)
-            .map(|label| label.hash)
     }
 
     /// The hash of the execution layer's canonical block at `number`, only while that chain is the
@@ -716,7 +638,7 @@ mod tests {
         )
     }
 
-    /// D3 for `LS'`: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = LS'` at 4 (`below`) or another
+    /// D1 for `LS'`: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = LS'` at 4 (`below`) or another
     /// block at 5 (`conflicting`). kona skips the report before asking the execution layer, and no
     /// label changes.
     #[rstest::rstest]
@@ -855,7 +777,7 @@ mod tests {
     }
 
     /// Scenario 2a: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `CS' = 8`, `LS' = 10`. `LS = 10` and
-    /// `CS = 8`, after a lookup at 8.
+    /// `CS = 8`, without a lookup at `CS'`.
     #[tokio::test]
     async fn advancing_cross_safe_head_moves_the_safe_label() {
         let (local_safe, cross_safe) = (engine_chain_block(10), engine_chain_block(8));
@@ -864,7 +786,6 @@ mod tests {
 
         run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
-            l2.expect_block_header_by_number(8, ElHas::EngineChain.block(8));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -893,22 +814,13 @@ mod tests {
         l2.expect_block_by_number(10, ElHas::Missing.block(10));
     }
 
-    /// The execution layer has another block at the cross-safe height than the source's.
-    fn cross_safe_off_the_local_safe_chain(l2: &RpcMock) {
-        l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
-        l2.expect_block_header_by_number(8, ElHas::OtherChain.block(8));
-    }
-
     /// Scenarios 2a and 2b: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`. `LS = 10`, and `CS`
     /// stays 7 without a lookup at `CS'` when `CS'` is 7 (`at_safe_label`) or 6
-    /// (`behind_safe_label`, and `el_syncing_behind_safe_label` in 2b). In
-    /// `off_the_local_safe_chain`, `CS' = 8` but the execution layer has another block at 8, so D1
-    /// keeps `CS`.
+    /// (`behind_safe_label`, and `el_syncing_behind_safe_label` in 2b).
     #[rstest::rstest]
     #[case::at_safe_label(7, cross_safe_at_safe_label)]
     #[case::behind_safe_label(6, cross_safe_behind_safe_label)]
     #[case::el_syncing_behind_safe_label(6, el_syncing_cross_safe_behind_safe_label)]
-    #[case::off_the_local_safe_chain(8, cross_safe_off_the_local_safe_chain)]
     #[tokio::test]
     async fn cross_safe_head_not_advancing_keeps_the_safe_label(
         #[case] cross_safe_number: u64,
@@ -931,7 +843,7 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 2a with D3: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`, and `CS'` at 4 or
+    /// Scenario 2a with D1: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`, and `CS'` at 4 or
     /// another block at 5. `LS = 10`, and `CS` stays 7 without a lookup.
     #[rstest::rstest]
     #[case::behind_finalized(engine_chain_block(4))]
@@ -957,11 +869,9 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// The execution layer has the lagging local-safe head at 10, and confirms the cross-safe head
-    /// at 9.
-    fn el_has_local_safe_10_and_cross_safe_9(l2: &RpcMock) {
+    /// The execution layer has the lagging local-safe head at 10.
+    fn el_has_local_safe_10(l2: &RpcMock) {
         l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
-        l2.expect_block_header_by_number(9, ElHas::EngineChain.block(9));
     }
 
     /// The execution layer lacks the lagging local-safe head at 10, so the cross-safe head is not
@@ -971,10 +881,10 @@ mod tests {
     }
 
     /// Scenarios 3a (`el_has_local_safe`) and 3b (`el_missing_local_safe`): `F = 5`, `CS = 8`,
-    /// `LS = 12`, `U = 20`, `CS' = 9`, `LS' = 10`. `U` and `LS` stay, and `CS = 9`, after a lookup
-    /// at 9 in 3a.
+    /// `LS = 12`, `U = 20`, `CS' = 9`, `LS' = 10`. `U` and `LS` stay, and `CS = 9`, without a
+    /// lookup at `CS'`.
     #[rstest::rstest]
-    #[case::el_has_local_safe(el_has_local_safe_10_and_cross_safe_9)]
+    #[case::el_has_local_safe(el_has_local_safe_10)]
     #[case::el_missing_local_safe(el_missing_local_safe_10)]
     #[tokio::test]
     async fn source_behind_moves_only_an_advancing_safe_label(
@@ -1041,7 +951,7 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// Scenario 3a with D3: `F = 5`, `CS = LS = 12`, `U = 20`, `LS' = 10`, and `CS'` another block
+    /// Scenario 3a with D1: `F = 5`, `CS = LS = 12`, `U = 20`, `LS' = 10`, and `CS'` another block
     /// at 5. No label changes.
     #[tokio::test]
     async fn source_behind_with_cross_safe_head_conflicting_with_finality_changes_nothing() {
@@ -1146,8 +1056,8 @@ mod tests {
     }
 
     /// Scenarios 1a (`at_unsafe_head`) and 1b (`child_of_unsafe_head`): `F = 5`, `CS = LS = 15`,
-    /// `U = 20`, `CS' = 17`, and `LS'` at 20 or 21. `U = LS = LS'` and `CS = 17`, after a lookup at
-    /// 17.
+    /// `U = 20`, `CS' = 17`, and `LS'` at 20 or 21. `U = LS = LS'` and `CS = 17`, without a lookup
+    /// at `CS'`.
     #[rstest::rstest]
     #[case::at_unsafe_head(engine_chain_block(20))]
     #[case::child_of_unsafe_head(child_of_engine_unsafe_head())]
@@ -1160,7 +1070,6 @@ mod tests {
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
         run_followed(&mut state, local_safe, cross_safe, |l2| {
-            l2.expect_block_header_by_number(17, ElHas::EngineChain.block(17));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -1172,12 +1081,13 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 1a with D2: `F = 5`, `U = 20`, `CS` and `LS` another chain's block at 12,
-    /// `CS' = 12`, and `LS'` is `U`. The execution layer has `CS'` at 12, so `CS = CS'` and
-    /// `LS = 20`. A stale `CS` while `E` holds means the execution layer's state changed since it
-    /// accepted kona's last update, e.g. after a restore from another fork's snapshot.
+    /// Scenario 1a with a stale `CS`: `F = 5`, `U = 20`, `CS` and `LS` another chain's block at 12,
+    /// `CS' = 12`, and `LS'` is `U`. kona doesn't repair a stale `CS` in place: `CS'` isn't higher,
+    /// so `CS` stays, without a lookup at `CS'`. The execution layer refuses the update, and the
+    /// task fails with `Reset` severity, leaving the labels to the reset. A stale `CS` while `E`
+    /// holds means the execution layer's state changed since it accepted kona's last update.
     #[tokio::test]
-    async fn cross_safe_head_replaces_a_stale_safe_label_at_its_height() {
+    async fn stale_safe_label_is_left_to_the_reset() {
         let (local_safe, cross_safe) = (engine_chain_block(20), engine_chain_block(12));
         let mut state = TestEngineStateBuilder::new()
             .with_unsafe_head(engine_chain_block(20))
@@ -1185,19 +1095,14 @@ mod tests {
             .with_safe_head(other_chain_block(12))
             .with_finalized_head(engine_chain_block(5))
             .build();
-        let expected = labels_after_reorg(&state, local_safe, cross_safe);
+        let state_before = state;
 
-        run_followed(&mut state, local_safe, cross_safe, |l2| {
-            l2.expect_block_header_by_number(12, ElHas::EngineChain.block(12));
-            l2.expect_forkchoice_updated(
-                expected.create_forkchoice_state(),
-                PayloadStatusEnum::Valid,
-            );
-        })
-        .await
-        .unwrap();
+        let err = run_followed(&mut state, local_safe, cross_safe, expect_invalid_forkchoice_state)
+            .await
+            .unwrap_err();
 
-        assert_eq!(state.sync_state, expected);
+        assert_eq!(err.severity(), EngineTaskErrorSeverity::Reset, "got {err:?}");
+        assert_eq!(state, state_before);
     }
 
     /// Scenario 1a, without `E`: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 17`, and `LS'` is `U`.
@@ -1315,12 +1220,6 @@ mod tests {
     /// A cross-safe head at one of the engine's labels is not looked up.
     const fn no_lookup(_: &RpcMock) {}
 
-    /// The execution layer has the engine chain's block at 15, which the safe label alone cannot
-    /// prove, since it can stay on blocks a reorg abandoned.
-    fn cross_safe_15_on_the_engine_chain(l2: &RpcMock) {
-        l2.expect_block_header_by_number(15, ElHas::EngineChain.block(15));
-    }
-
     fn expect_invalid_forkchoice_state(l2: &RpcMock) {
         l2.expect_error_code(
             "engine_forkchoiceUpdatedV3",
@@ -1350,7 +1249,7 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// Scenario 1c with D3: `F = 5`, `CS = LS = 15`, `U = 20`, and `LS' = 20` and `CS'` at 5, both
+    /// Scenario 1c with D1: `F = 5`, `CS = LS = 15`, `U = 20`, and `LS' = 20` and `CS'` at 5, both
     /// on another chain. kona skips the report before asking the execution layer, and no label
     /// changes.
     #[tokio::test]
@@ -1395,16 +1294,15 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 2a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS' = 18`. `LS = 18`, and `CS` stays 15:
-    /// for `CS' = CS` without a lookup (`at_safe_label`), and for `CS'` another block at 15 through
-    /// D1, after a lookup at 15 (`conflicting_with_safe_label`).
+    /// Scenario 2a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS' = 18`. `LS = 18`, and `CS` stays 15,
+    /// without a lookup at `CS'`: for `CS' = CS` (`at_safe_label`), and for `CS'` another block at
+    /// 15, which isn't higher (`conflicting_with_safe_label`).
     #[rstest::rstest]
-    #[case::at_safe_label(engine_chain_block(15), no_lookup)]
-    #[case::conflicting_with_safe_label(other_chain_block(15), cross_safe_15_on_the_engine_chain)]
+    #[case::at_safe_label(engine_chain_block(15))]
+    #[case::conflicting_with_safe_label(other_chain_block(15))]
     #[tokio::test]
     async fn cross_safe_head_off_the_engine_chain_keeps_the_safe_label(
         #[case] cross_safe: L2BlockInfo,
-        #[case] expect_cross_safe_lookup: fn(&RpcMock),
     ) {
         let local_safe = engine_chain_block(18);
         let mut state = engine_state_with_safe_labels(15, 15);
@@ -1412,7 +1310,6 @@ mod tests {
 
         run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(18, ElHas::EngineChain.block(18));
-            expect_cross_safe_lookup(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
