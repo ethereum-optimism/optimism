@@ -304,7 +304,7 @@ mod tests {
         );
     }
 
-    /// Unlike a delegated safe head, derived attributes whose block is missing below the unsafe
+    /// Unlike a source's safe head, derived attributes whose block is missing below the unsafe
     /// head still reset the engine.
     #[tokio::test]
     async fn derived_attributes_missing_from_el_reset_the_engine() {

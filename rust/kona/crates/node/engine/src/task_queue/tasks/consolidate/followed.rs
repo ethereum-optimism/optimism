@@ -621,12 +621,12 @@ mod tests {
     use op_alloy_rpc_types::Transaction;
     use std::sync::Arc;
 
-    /// What the execution layer answers for the block at the delegated safe head's height.
+    /// What the execution layer answers for the block at the source's safe head's height.
     fn el_block(el_has_block: bool, block: RpcBlock<Transaction>) -> Option<RpcBlock<Transaction>> {
         el_has_block.then_some(block)
     }
 
-    /// The safe head before consolidation: either already the delegated target, as a `SYNCING`
+    /// The safe head before consolidation: either already the source's target, as a `SYNCING`
     /// answer or an earlier poll leaves it, or an older block.
     fn initial_safe_head(starts_at_target: bool, target: L2BlockInfo) -> L2BlockInfo {
         if starts_at_target { target } else { test_block_info(5) }
@@ -642,16 +642,16 @@ mod tests {
     #[case::new_target_missing_from_syncing_el(false, false, PayloadStatusEnum::Syncing)]
     #[case::repeated_target_missing_from_syncing_el(false, true, PayloadStatusEnum::Syncing)]
     #[tokio::test]
-    async fn delegated_safe_head_below_unsafe_head_is_always_sent(
+    async fn source_safe_head_below_unsafe_head_is_always_sent(
         #[case] el_has_block: bool,
         #[case] starts_at_target: bool,
         #[case] reply: PayloadStatusEnum,
     ) {
         let (block, cfg) = genesis_pinned_block(10);
-        let delegated_safe_head = block_info_of(&cfg, &block);
+        let source_safe_head = block_info_of(&cfg, &block);
         let mut state =
-            engine_state_with_safe_head(initial_safe_head(starts_at_target, delegated_safe_head));
-        let expected_sync_state = with_safe_head(&state, delegated_safe_head);
+            engine_state_with_safe_head(initial_safe_head(starts_at_target, source_safe_head));
+        let expected_sync_state = with_safe_head(&state, source_safe_head);
         let (client, l1, l2) = test_engine_client(cfg.clone());
         l2.expect_params(
             "eth_getBlockByNumber",
@@ -663,7 +663,7 @@ mod tests {
         let task = ConsolidateTask::new(
             Arc::new(client),
             cfg,
-            source_safe_heads(delegated_safe_head, delegated_safe_head),
+            source_safe_heads(source_safe_head, source_safe_head),
             sink.clone(),
         );
 
@@ -675,7 +675,7 @@ mod tests {
         l2.assert_finished();
     }
 
-    /// Where a delegated local-safe head sits against the finalized head.
+    /// Where a source's local-safe head sits against the finalized head.
     #[derive(Clone, Copy, Debug)]
     enum TargetAgainstFinalized {
         Below,
@@ -683,7 +683,7 @@ mod tests {
     }
 
     impl TargetAgainstFinalized {
-        fn delegated_safe_head(self, finalized: L2BlockInfo) -> L2BlockInfo {
+        fn source_safe_head(self, finalized: L2BlockInfo) -> L2BlockInfo {
             let number = finalized.block_info.number;
             match self {
                 Self::Below => test_block_info(number - 1),
@@ -723,15 +723,15 @@ mod tests {
     #[case::below(TargetAgainstFinalized::Below, is_behind_finality)]
     #[case::conflicting(TargetAgainstFinalized::ConflictingAt, is_conflicting_with_finality)]
     #[tokio::test]
-    async fn delegated_local_safe_head_breaking_finality_is_skipped(
+    async fn source_local_safe_head_breaking_finality_is_skipped(
         #[case] target: TargetAgainstFinalized,
         #[case] is_expected: fn(&Result<(), ConsolidateTaskError>) -> bool,
     ) {
         let mut state = engine_state_with_safe_head(test_block_info(12));
         let state_before = state;
-        let delegated = target.delegated_safe_head(state.sync_state.finalized_head());
+        let source_head = target.source_safe_head(state.sync_state.finalized_head());
 
-        let result = run_delegated(&mut state, delegated, delegated, |_| {}).await;
+        let result = run_followed(&mut state, source_head, source_head, |_| {}).await;
 
         assert!(is_expected(&result), "got {result:?}");
         assert_eq!(result.unwrap_err().severity(), crate::EngineTaskErrorSeverity::Skip);
@@ -797,11 +797,11 @@ mod tests {
             .build()
     }
 
-    /// Runs a consolidation of the delegated `local_safe` and `cross_safe` heads against an
+    /// Runs a consolidation of the source's `local_safe` and `cross_safe` heads against an
     /// execution layer that `expect_engine_calls` scripts, and checks every scripted call was made.
     /// Genesis is pinned to the local-safe head, so its empty block decodes without an L1-info
     /// deposit.
-    async fn run_delegated(
+    async fn run_followed(
         state: &mut EngineState,
         local_safe: L2BlockInfo,
         cross_safe: L2BlockInfo,
@@ -840,7 +840,7 @@ mod tests {
         })
     }
 
-    /// The labels after a reorg onto the delegated heads.
+    /// The labels after a reorg onto the source's heads.
     fn labels_after_reorg(
         state: &EngineState,
         local_safe: L2BlockInfo,
@@ -862,7 +862,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(9, 7);
         let expected = labels_after(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
             l2.expect_block_header_by_number(8, ElHas::EngineChain.block(8));
             l2.expect_forkchoice_updated(
@@ -893,7 +893,7 @@ mod tests {
         l2.expect_block_by_number(10, ElHas::Missing.block(10));
     }
 
-    /// The execution layer has another block at the cross-safe height than the delegate's.
+    /// The execution layer has another block at the cross-safe height than the source's.
     fn cross_safe_off_the_local_safe_chain(l2: &RpcMock) {
         l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
         l2.expect_block_header_by_number(8, ElHas::OtherChain.block(8));
@@ -918,7 +918,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(9, 7);
         let expected = labels_after(&state, local_safe, state.sync_state.safe_head());
 
-        run_delegated(&mut state, local_safe, engine_chain_block(cross_safe_number), |l2| {
+        run_followed(&mut state, local_safe, engine_chain_block(cross_safe_number), |l2| {
             expect_lookups(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -944,7 +944,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(9, 7);
         let expected = labels_after(&state, local_safe, state.sync_state.safe_head());
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -977,7 +977,7 @@ mod tests {
     #[case::el_has_local_safe(el_has_local_safe_10_and_cross_safe_9)]
     #[case::el_missing_local_safe(el_missing_local_safe_10)]
     #[tokio::test]
-    async fn lagging_delegate_moves_only_an_advancing_safe_label(
+    async fn source_behind_moves_only_an_advancing_safe_label(
         #[case] expect_lookups: fn(&RpcMock),
     ) {
         let (local_safe, cross_safe) = (engine_chain_block(10), engine_chain_block(9));
@@ -987,7 +987,7 @@ mod tests {
             ..Default::default()
         });
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             expect_lookups(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1008,19 +1008,16 @@ mod tests {
     #[case::el_missing_block(10, ElHas::Missing)]
     #[case::at_finalized_head(5, ElHas::EngineChain)]
     #[tokio::test]
-    async fn lagging_delegate_before_interop_changes_nothing(
-        #[case] delegated_number: u64,
+    async fn source_behind_before_interop_changes_nothing(
+        #[case] source_number: u64,
         #[case] el_at_local_safe: ElHas,
     ) {
-        let delegated = engine_chain_block(delegated_number);
+        let source_head = engine_chain_block(source_number);
         let mut state = engine_state_with_safe_labels(12, 12);
         let state_before = state;
 
-        run_delegated(&mut state, delegated, delegated, |l2| {
-            l2.expect_block_header_by_number(
-                delegated_number,
-                el_at_local_safe.block(delegated_number),
-            );
+        run_followed(&mut state, source_head, source_head, |l2| {
+            l2.expect_block_header_by_number(source_number, el_at_local_safe.block(source_number));
         })
         .await
         .unwrap();
@@ -1031,11 +1028,11 @@ mod tests {
     /// Scenario 3a: `F = 5`, `CS = LS = 12`, `U = 20`, `CS' = 7`, `LS' = 10`. No label changes,
     /// nothing is sent, and `CS'` isn't looked up.
     #[tokio::test]
-    async fn lagging_delegate_with_cross_safe_head_behind_the_safe_label_changes_nothing() {
+    async fn source_behind_with_cross_safe_head_behind_the_safe_label_changes_nothing() {
         let mut state = engine_state_with_safe_labels(12, 12);
         let state_before = state;
 
-        run_delegated(&mut state, engine_chain_block(10), engine_chain_block(7), |l2| {
+        run_followed(&mut state, engine_chain_block(10), engine_chain_block(7), |l2| {
             l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
         })
         .await
@@ -1047,11 +1044,11 @@ mod tests {
     /// Scenario 3a with D3: `F = 5`, `CS = LS = 12`, `U = 20`, `LS' = 10`, and `CS'` another block
     /// at 5. No label changes.
     #[tokio::test]
-    async fn lagging_delegate_with_cross_safe_head_conflicting_with_finality_changes_nothing() {
+    async fn source_behind_with_cross_safe_head_conflicting_with_finality_changes_nothing() {
         let mut state = engine_state_with_safe_labels(12, 12);
         let state_before = state;
 
-        run_delegated(&mut state, engine_chain_block(10), other_chain_block(5), |l2| {
+        run_followed(&mut state, engine_chain_block(10), other_chain_block(5), |l2| {
             l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
         })
         .await
@@ -1063,11 +1060,11 @@ mod tests {
     /// Scenario 3b: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = 8`, `LS' = 10` on another chain,
     /// which kona can't see. No label changes.
     #[tokio::test]
-    async fn lagging_delegate_missing_from_the_el_never_reorgs() {
+    async fn source_behind_missing_from_the_el_never_reorgs() {
         let mut state = engine_state_with_safe_labels(12, 12);
         let state_before = state;
 
-        run_delegated(&mut state, other_chain_block(10), other_chain_block(8), |l2| {
+        run_followed(&mut state, other_chain_block(10), other_chain_block(8), |l2| {
             l2.expect_block_header_by_number(10, ElHas::Missing.block(10));
         })
         .await
@@ -1079,19 +1076,19 @@ mod tests {
     /// Scenario 3c: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = 8`, `LS' = 10` on another chain.
     /// kona doesn't ask the execution layer, and no label changes.
     #[tokio::test]
-    async fn lagging_delegate_is_not_judged_against_a_syncing_el() {
+    async fn source_behind_is_not_judged_against_a_syncing_el() {
         let mut state = engine_state_with_safe_labels(12, 12);
         state.el_applied_last_forkchoice = false;
         let state_before = state;
 
-        run_delegated(&mut state, other_chain_block(10), other_chain_block(8), |_| {})
+        run_followed(&mut state, other_chain_block(10), other_chain_block(8), |_| {})
             .await
             .unwrap();
 
         assert_eq!(state, state_before);
     }
 
-    /// Lagging delegate: the execution layer has another block at its local-safe height.
+    /// Source behind: the execution layer has another block at its local-safe height.
     fn lagging_local_safe_off_the_el_chain(l2: &RpcMock) {
         l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
     }
@@ -1125,7 +1122,7 @@ mod tests {
     #[case::local_safe_at_unsafe(20, local_safe_off_the_unsafe_head)]
     #[case::local_safe_above_unsafe(25, local_safe_above_the_unsafe_head)]
     #[tokio::test]
-    async fn delegated_heads_off_the_engine_chain_reorg_the_engine(
+    async fn source_heads_off_the_engine_chain_reorg_the_engine(
         #[case] local_safe_number: u64,
         #[case] expect_lookups: fn(&RpcMock),
     ) {
@@ -1134,7 +1131,7 @@ mod tests {
         let finalized_before = state.sync_state.finalized_head();
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             expect_lookups(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1155,14 +1152,14 @@ mod tests {
     #[case::at_unsafe_head(engine_chain_block(20))]
     #[case::child_of_unsafe_head(child_of_engine_unsafe_head())]
     #[tokio::test]
-    async fn delegated_heads_extending_the_engine_chain_move_an_advancing_safe_label(
+    async fn source_heads_extending_the_engine_chain_move_an_advancing_safe_label(
         #[case] local_safe: L2BlockInfo,
     ) {
         let cross_safe = engine_chain_block(17);
         let mut state = engine_state_with_safe_labels(15, 15);
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_header_by_number(17, ElHas::EngineChain.block(17));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1190,7 +1187,7 @@ mod tests {
             .build();
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_header_by_number(12, ElHas::EngineChain.block(12));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1216,7 +1213,7 @@ mod tests {
             .build();
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -1251,7 +1248,7 @@ mod tests {
             ..Default::default()
         });
 
-        run_delegated(&mut state, local_safe, engine_chain_block(12), |l2| {
+        run_followed(&mut state, local_safe, engine_chain_block(12), |l2| {
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -1271,7 +1268,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(15, 15);
         let expected = labels_after_reorg(&state, local_safe, state.sync_state.finalized_head());
 
-        run_delegated(&mut state, local_safe, other_chain_block(4), |l2| {
+        run_followed(&mut state, local_safe, other_chain_block(4), |l2| {
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -1290,7 +1287,7 @@ mod tests {
     #[case::at_safe_label(15, no_lookup)]
     #[case::behind_safe_label(12, no_lookup)]
     #[tokio::test]
-    async fn delegated_heads_at_the_unsafe_head_keep_the_safe_label(
+    async fn source_heads_at_the_unsafe_head_keep_the_safe_label(
         #[case] cross_safe_number: u64,
         #[case] expect_cross_safe_lookup: fn(&RpcMock),
     ) {
@@ -1302,7 +1299,7 @@ mod tests {
             ..Default::default()
         });
 
-        run_delegated(&mut state, local_safe, engine_chain_block(cross_safe_number), |l2| {
+        run_followed(&mut state, local_safe, engine_chain_block(cross_safe_number), |l2| {
             expect_cross_safe_lookup(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1338,15 +1335,16 @@ mod tests {
     #[case::reorg(other_chain_block(20))]
     #[case::extension(engine_chain_block(25))]
     #[tokio::test]
-    async fn rejected_forkchoice_for_delegated_heads_resets_the_engine(
-        #[case] delegated: L2BlockInfo,
+    async fn rejected_forkchoice_for_source_heads_resets_the_engine(
+        #[case] source_head: L2BlockInfo,
     ) {
         let mut state = engine_state_with_safe_labels(15, 15);
         let state_before = state;
 
-        let err = run_delegated(&mut state, delegated, delegated, expect_invalid_forkchoice_state)
-            .await
-            .unwrap_err();
+        let err =
+            run_followed(&mut state, source_head, source_head, expect_invalid_forkchoice_state)
+                .await
+                .unwrap_err();
 
         assert_eq!(err.severity(), EngineTaskErrorSeverity::Reset, "got {err:?}");
         assert_eq!(state, state_before);
@@ -1360,7 +1358,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(15, 15);
         let state_before = state;
 
-        let err = run_delegated(&mut state, other_chain_block(20), other_chain_block(5), |_| {})
+        let err = run_followed(&mut state, other_chain_block(20), other_chain_block(5), |_| {})
             .await
             .unwrap_err();
 
@@ -1384,7 +1382,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(15, 15);
         let expected = labels_after(&state, local_safe, expected_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(18, ElHas::Missing.block(18));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1412,7 +1410,7 @@ mod tests {
         let mut state = engine_state_with_safe_labels(15, 15);
         let expected = labels_after(&state, local_safe, engine_chain_block(15));
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(18, ElHas::EngineChain.block(18));
             expect_cross_safe_lookup(l2);
             l2.expect_forkchoice_updated(
@@ -1429,7 +1427,7 @@ mod tests {
     /// Scenario 2a, with a block whose info kona can't build: `F = 5`, `CS = LS = 15`, `U = 20`,
     /// `CS' = LS' = 18`. kona uses the source's block info, and `CS = LS = 18`.
     #[tokio::test]
-    async fn undecodable_delegated_block_is_consolidated_without_a_reorg() {
+    async fn undecodable_source_block_is_consolidated_without_a_reorg() {
         let (block, local_safe) = chain_block(18, ENGINE_CHAIN);
         let cfg = Arc::new(RollupConfig::default());
         let mut state = engine_state_with_safe_labels(15, 15);
@@ -1454,13 +1452,13 @@ mod tests {
     /// Scenario 2c: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 17`, `LS' = 18`. `U` stays, `LS = 18`
     /// and `CS = 17`.
     #[tokio::test]
-    async fn delegated_block_off_a_syncing_el_moves_only_the_safe_labels() {
+    async fn source_block_off_a_syncing_el_moves_only_the_safe_labels() {
         let (local_safe, cross_safe) = (engine_chain_block(18), engine_chain_block(17));
         let mut state = engine_state_with_safe_labels(15, 15);
         state.el_applied_last_forkchoice = false;
         let expected = labels_after(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_by_number(18, ElHas::OtherChain.block(18));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1495,7 +1493,7 @@ mod tests {
             ..Default::default()
         });
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_block_header_by_number(15, el_at_safe_label.block(15));
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
@@ -1512,7 +1510,7 @@ mod tests {
     /// `CS = LS = 15`, and `CS' = LS' = 12`, which is scenario 1d. `CS` is above `U`, so the
     /// execution layer can't hold it, and `U = LS = CS = 12`.
     #[tokio::test]
-    async fn delegated_heads_repair_an_unsafe_head_below_the_safe_labels() {
+    async fn source_heads_repair_an_unsafe_head_below_the_safe_labels() {
         let (local_safe, cross_safe) = (engine_chain_block(12), engine_chain_block(12));
         let mut state = TestEngineStateBuilder::new()
             .with_unsafe_head(engine_chain_block(10))
@@ -1521,7 +1519,7 @@ mod tests {
             .build();
         let expected = labels_after_reorg(&state, local_safe, cross_safe);
 
-        run_delegated(&mut state, local_safe, cross_safe, |l2| {
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
