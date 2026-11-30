@@ -137,7 +137,7 @@ pub struct InsertTask {
 
 #### ConsolidateTask
 
-Advances the safe chain through derivation:
+Advances the safe chain, from derived attributes or, in Light CL mode (`--l2-follow-source`), from the safe heads a source reports:
 
 ```rust
 pub struct ConsolidateTask {
@@ -145,14 +145,14 @@ pub struct ConsolidateTask {
     pub client: Arc<EngineClient>,
     /// The RollupConfig.
     pub cfg: Arc<RollupConfig>,
-    /// The input for consolidation (either derived attributes or delegated safe heads).
+    /// The input for consolidation (either derived attributes or source safe heads).
     pub input: ConsolidateInput,
     /// Where to hand the decoded block once the engine has canonicalized it.
     pub block_sink: Arc<dyn ImportedBlockSink>,
 }
 ```
 
-If consolidation fails, the task builds a block from the attributes itself, seals it, and imports it as the new safe head. Post-Holocene, if the execution layer rejects that block, it is replaced with a deposits-only block and the derivation pipeline's current channel is flushed.
+With derived attributes, if consolidation fails, the task builds a block from the attributes itself, seals it, and imports it as the new safe head. Post-Holocene, if the execution layer rejects that block, it is replaced with a deposits-only block and the derivation pipeline's current channel is flushed.
 
 #### FinalizeTask
 

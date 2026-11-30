@@ -18,11 +18,12 @@
 //! ancestors. To compare a source head with it, kona needs the follower's block at that height, but
 //! it holds only its labels. Of those, only `U` and `F` are sure to be on the follower's chain: `U`
 //! is its head, and `F` can't change. `LS` and `CS` can sit on a fork the chain has left. At any
-//! other height kona asks the execution layer, but only while `E` holds and at or below `U`:
-//! otherwise the execution layer's chain may predate a sync.
+//! other height kona asks the execution layer, when the answer can change the outcome. A block
+//! there that differs from the source's proves the chains differ only while `E` holds: otherwise
+//! the execution layer's chain may predate a sync.
 //!
 //! Before the task runs, the derivation actor has checked the source's status: `CS'` is at or
-//! below `LS'`, and `LS'` itself at the same height. The source's finalized head is at or below
+//! below `LS'`, and is `LS'` itself at the same height. The source's finalized head is at or below
 //! `CS'` and not behind `F`. The L1 blocks the source's heads were built on, and the one its
 //! derivation has reached, are on the follower's own L1 chain, so both worked from the same L1.
 //!
