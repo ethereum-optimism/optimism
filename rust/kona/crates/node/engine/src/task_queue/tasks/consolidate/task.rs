@@ -881,10 +881,10 @@ mod tests {
         if starts_at_target { target } else { test_block_info(5) }
     }
 
-    /// Below the unsafe head, a delegated safe head always reaches the execution layer: when the
-    /// labels already hold it, and when the execution layer is still syncing and does not have its
-    /// block yet. A missing block then moves only the safe labels instead of resetting, and only a
-    /// block the execution layer has reaches the block sink.
+    /// Scenarios 2a and 2b (`*_missing_from_syncing_el`, answering `SYNCING`), before interop:
+    /// `F = 5`, `U = 20`, `CS' = LS' = 10`, and `CS = LS` is 10 (`repeated_target*`) or 5
+    /// (`new_target*`). `CS = LS = 10`, and the heads are sent even when unchanged. Only a block
+    /// the execution layer has reaches the block sink.
     #[rstest::rstest]
     #[case::new_target(true, false, PayloadStatusEnum::Valid)]
     #[case::repeated_target(true, true, PayloadStatusEnum::Valid)]
@@ -1062,8 +1062,9 @@ mod tests {
         )
     }
 
-    /// A delegated local-safe head that breaks finality, as a stale delegate snapshot reports, is
-    /// skipped before the execution layer is asked anything, and leaves every label where it was.
+    /// D3 for `LS'`: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = LS'` at 4 (`below`) or another
+    /// block at 5 (`conflicting`). kona skips the report before asking the execution layer, and no
+    /// label changes.
     #[rstest::rstest]
     #[case::below(TargetAgainstFinalized::Below, is_behind_finality)]
     #[case::conflicting(TargetAgainstFinalized::ConflictingAt, is_conflicting_with_finality)]
@@ -1198,9 +1199,8 @@ mod tests {
         })
     }
 
-    /// Below the unsafe head, a delegated local-safe head on the engine's chain that the execution
-    /// layer has becomes the local-safe label, and a cross-safe head on that chain above the safe
-    /// label moves it once the execution layer's block at its height confirms it.
+    /// Scenario 2a: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `CS' = 8`, `LS' = 10`. `LS = 10` and
+    /// `CS = 8`, after a lookup at 8.
     #[tokio::test]
     async fn advancing_cross_safe_head_moves_the_safe_label() {
         let (local_safe, cross_safe) = (engine_chain_block(10), engine_chain_block(8));
@@ -1244,9 +1244,11 @@ mod tests {
         l2.expect_block_header_by_number(8, ElHas::OtherChain.block(8));
     }
 
-    /// A cross-safe head at or below the safe label leaves it, so a load-balanced delegate whose
-    /// cross-safe head lags does not drop the forkchoice update's safe block; so does one that is
-    /// not on the chain of its own local-safe head, which the execution layer has.
+    /// Scenarios 2a and 2b: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`. `LS = 10`, and `CS`
+    /// stays 7 without a lookup at `CS'` when `CS'` is 7 (`at_safe_label`) or 6
+    /// (`behind_safe_label`, and `el_syncing_behind_safe_label` in 2b). In
+    /// `off_the_local_safe_chain`, `CS' = 8` but the execution layer has another block at 8, so D1
+    /// keeps `CS`.
     #[rstest::rstest]
     #[case::at_safe_label(7, cross_safe_at_safe_label)]
     #[case::behind_safe_label(6, cross_safe_behind_safe_label)]
@@ -1274,8 +1276,8 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A cross-safe head behind, or conflicting with, finality leaves the safe label without a
-    /// lookup, while the local-safe head from the same status still moves.
+    /// Scenario 2a with D3: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`, and `CS'` at 4 or
+    /// another block at 5. `LS = 10`, and `CS` stays 7 without a lookup.
     #[rstest::rstest]
     #[case::behind_finalized(engine_chain_block(4))]
     #[case::conflicting_with_finalized(other_chain_block(5))]
@@ -1313,9 +1315,9 @@ mod tests {
         l2.expect_block_header_by_number(10, ElHas::Missing.block(10));
     }
 
-    /// A delegated local-safe head behind the engine's whose block the execution layer has, or
-    /// lacks, from a lagging delegate, leaves the local-safe and unsafe heads in place. Its
-    /// cross-safe head still moves the safe label when above it.
+    /// Scenarios 3a (`el_has_local_safe`) and 3b (`el_missing_local_safe`): `F = 5`, `CS = 8`,
+    /// `LS = 12`, `U = 20`, `CS' = 9`, `LS' = 10`. `U` and `LS` stay, and `CS = 9`, after a lookup
+    /// at 9 in 3a.
     #[rstest::rstest]
     #[case::el_has_local_safe(el_has_local_safe_10_and_cross_safe_9)]
     #[case::el_missing_local_safe(el_missing_local_safe_10)]
@@ -1343,9 +1345,9 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A delegate before interop, whose heads are the same block, that lags the engine leaves every
-    /// label where it is and sends no forkchoice update, whether or not the execution layer has the
-    /// block.
+    /// Scenarios 3a (`el_has_block`, `at_finalized_head`) and 3b (`el_missing_block`), before
+    /// interop: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = LS'` at 10, or at `F`. No label
+    /// changes, and nothing is sent.
     #[rstest::rstest]
     #[case::el_has_block(10, ElHas::EngineChain)]
     #[case::el_missing_block(10, ElHas::Missing)]
@@ -1371,8 +1373,8 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// A lagging delegate whose cross-safe head is behind the safe label leaves every label where
-    /// it is and sends no forkchoice update, without looking the cross-safe head up.
+    /// Scenario 3a: `F = 5`, `CS = LS = 12`, `U = 20`, `CS' = 7`, `LS' = 10`. No label changes,
+    /// nothing is sent, and `CS'` isn't looked up.
     #[tokio::test]
     async fn lagging_delegate_with_cross_safe_head_behind_the_safe_label_changes_nothing() {
         let mut state = engine_state_with_safe_labels(12, 12);
@@ -1387,8 +1389,8 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// A lagging delegate whose cross-safe head conflicts with the finalized head leaves every
-    /// label where it is: the cross-safe head cannot become the safe label.
+    /// Scenario 3a with D3: `F = 5`, `CS = LS = 12`, `U = 20`, `LS' = 10`, and `CS'` another block
+    /// at 5. No label changes.
     #[tokio::test]
     async fn lagging_delegate_with_cross_safe_head_conflicting_with_finality_changes_nothing() {
         let mut state = engine_state_with_safe_labels(12, 12);
@@ -1403,9 +1405,8 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// A lagging delegate whose local-safe block the execution layer lacks cannot be judged against
-    /// the execution layer's canonical blocks, which may predate its sync, so a cross-safe head off
-    /// them is not looked up and reorgs nothing; not above the safe label, it changes nothing.
+    /// Scenario 3b: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = 8`, `LS' = 10` on another chain,
+    /// which kona can't see. No label changes.
     #[tokio::test]
     async fn lagging_delegate_missing_from_the_el_never_reorgs() {
         let mut state = engine_state_with_safe_labels(12, 12);
@@ -1420,10 +1421,8 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// A lagging delegate is not judged against an execution layer that has not applied the
-    /// engine's last forkchoice, even after its first sync finished: its canonical block at the
-    /// local-safe height may predate the engine's labels, so no lookup is made and a delegate on
-    /// another chain reorgs nothing.
+    /// Scenario 3c: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = 8`, `LS' = 10` on another chain.
+    /// kona doesn't ask the execution layer, and no label changes.
     #[tokio::test]
     async fn lagging_delegate_is_not_judged_against_a_syncing_el() {
         let mut state = engine_state_with_safe_labels(12, 12);
@@ -1456,12 +1455,15 @@ mod tests {
         l2.expect_block_header_by_number(12, ElHas::OtherChain.block(12));
     }
 
-    /// Delegated heads on a chain that diverged from the engine's, which an execution-layer block
-    /// or the unsafe head at the local-safe height proves, or above the unsafe head without being
-    /// its child while the execution layer does not hold the safe label, reorg the engine onto
-    /// them: the unsafe and local-safe heads move to the local-safe head, and the safe label to the
-    /// cross-safe head even when lower, since the old safe block is on the abandoned chain.
-    /// Finalized stays.
+    /// A reorg onto `CS' = 8` and an `LS'` on another chain: `F = 5`, `CS = LS = 12`, `U = 20`. `U`
+    /// and `LS` move to `LS'`, `CS` to `CS'`, and `F` stays. By case, with `LS'` at:
+    ///
+    /// - 10 (`lagging_local_safe`): scenario 3d;
+    /// - 18 (`local_safe_below_unsafe`): scenario 2d;
+    /// - 20 (`local_safe_at_unsafe`): scenario 1c;
+    /// - 25 (`local_safe_above_unsafe`): scenario 1d, with `CS' < CS`. The execution layer has
+    ///   another block at `CS`'s height while `E` holds, as when its state changed since it
+    ///   accepted kona's last update, so kona takes `CS'`.
     #[rstest::rstest]
     #[case::lagging_local_safe(10, lagging_local_safe_off_the_el_chain)]
     #[case::local_safe_below_unsafe(18, local_safe_off_the_el_chain)]
@@ -1491,9 +1493,9 @@ mod tests {
         assert_eq!(state.sync_state.finalized_head(), finalized_before);
     }
 
-    /// Delegated heads at or above the unsafe head on the engine's chain move the unsafe and
-    /// local-safe heads to the local-safe head, and a cross-safe head on that chain above the safe
-    /// label moves it.
+    /// Scenarios 1a (`at_unsafe_head`) and 1b (`child_of_unsafe_head`): `F = 5`, `CS = LS = 15`,
+    /// `U = 20`, `CS' = 17`, and `LS'` at 20 or 21. `U = LS = LS'` and `CS = 17`, after a lookup at
+    /// 17.
     #[rstest::rstest]
     #[case::at_unsafe_head(engine_chain_block(20))]
     #[case::child_of_unsafe_head(child_of_engine_unsafe_head())]
@@ -1518,9 +1520,10 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A safe label left on blocks a reorg abandoned does not prove the engine's chain: the
-    /// execution layer confirms the cross-safe head at the safe label's height, and the safe label
-    /// moves to it, keeping it an ancestor of the unsafe head.
+    /// Scenario 1a with D2: `F = 5`, `U = 20`, `CS` and `LS` another chain's block at 12,
+    /// `CS' = 12`, and `LS'` is `U`. The execution layer has `CS'` at 12, so `CS = CS'` and
+    /// `LS = 20`. A stale `CS` while `E` holds means the execution layer's state changed since it
+    /// accepted kona's last update, e.g. after a restore from another fork's snapshot.
     #[tokio::test]
     async fn cross_safe_head_replaces_a_stale_safe_label_at_its_height() {
         let (local_safe, cross_safe) = (engine_chain_block(20), engine_chain_block(12));
@@ -1545,9 +1548,8 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// While the execution layer has not finished syncing, its canonical blocks may be from before
-    /// the sync, so the cross-safe head is not checked against them and only advances the safe
-    /// label.
+    /// Scenario 1a, without `E`: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 17`, and `LS'` is `U`.
+    /// `LS = 20` and `CS = 17`, without a lookup at 17.
     #[tokio::test]
     async fn cross_safe_head_is_not_judged_against_a_syncing_el() {
         let (local_safe, cross_safe) = (engine_chain_block(20), engine_chain_block(17));
@@ -1582,8 +1584,8 @@ mod tests {
         }
     }
 
-    /// A delegated local-safe head that is the unsafe head's child extends the engine's chain, so
-    /// a cross-safe head below the safe label keeps it.
+    /// Scenario 1b: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 12`, `LS' = 21`. `U = LS = 21`, and
+    /// `CS` stays 15.
     #[tokio::test]
     async fn child_of_the_unsafe_head_keeps_the_safe_label() {
         let local_safe = child_of_engine_unsafe_head();
@@ -1606,8 +1608,8 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A reorg whose cross-safe head is below the finalized head moves the safe label to the
-    /// finalized head, which the delegate's chain shares with the engine's.
+    /// Scenario 1c, with `CS'` below `F`: `F = 5`, `CS = LS = 15`, `U = 20`, and `CS' = 4`,
+    /// `LS' = 20` on another chain. The reorg moves `U` and `LS` to `LS'`, and `CS` to `F`.
     #[tokio::test]
     async fn reorg_with_cross_safe_head_behind_finality_moves_safe_to_finalized() {
         let local_safe = other_chain_block(20);
@@ -1626,9 +1628,9 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Delegated heads at the unsafe head on the engine's chain, as when the engine has no unsafe
-    /// gossip, keep the safe label for a cross-safe head at or below it, so a lagging backend
-    /// behind a load balancer does not move safe back.
+    /// Scenario 1a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS'` is `U`, and `CS'` is 15
+    /// (`at_safe_label`) or 12 (`behind_safe_label`). `LS = 20`, and `CS` stays 15 without a
+    /// lookup.
     #[rstest::rstest]
     #[case::at_safe_label(15, no_lookup)]
     #[case::behind_safe_label(12, no_lookup)]
@@ -1674,9 +1676,9 @@ mod tests {
         );
     }
 
-    /// A forkchoice update for delegated safe heads, whether a reorg off the engine's chain or an
-    /// extension of it, that the execution layer refuses as an invalid forkchoice state resets the
-    /// engine, which rebuilds the labels from the execution layer.
+    /// The execution layer refusing the update in scenarios 1c (`reorg`) and 1d (`extension`):
+    /// `F = 5`, `CS = LS = 15`, `U = 20`, and `CS' = LS'` another chain's block at 20, or 25. The
+    /// task fails with `Reset` severity, and no label changes.
     #[rstest::rstest]
     #[case::reorg(other_chain_block(20))]
     #[case::extension(engine_chain_block(25))]
@@ -1695,9 +1697,9 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// A reorg whose cross-safe head breaks finality is skipped before the execution layer is
-    /// asked: the cross-safe head cannot become the safe label, and the old safe label would sit
-    /// above the new unsafe head.
+    /// Scenario 1c with D3: `F = 5`, `CS = LS = 15`, `U = 20`, and `LS' = 20` and `CS'` at 5, both
+    /// on another chain. kona skips the report before asking the execution layer, and no label
+    /// changes.
     #[tokio::test]
     async fn reorg_with_cross_safe_head_breaking_finality_is_skipped() {
         let mut state = engine_state_with_safe_labels(15, 15);
@@ -1712,9 +1714,9 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// While the execution layer syncs, its canonical blocks are still those from before the sync,
-    /// so a cross-safe head is not compared with them: it only advances the safe label, and never
-    /// reorgs the engine or retargets the sync.
+    /// Scenario 2b: `F = 5`, `CS = LS = 15`, `U = 20`, `LS' = 18`. `LS = 18`, and `CS` stays 15 for
+    /// `CS'` another chain's block at 12 (`other_chain_below_safe_label`), or becomes 16
+    /// (`advancing`), without a lookup at `CS'`.
     #[rstest::rstest]
     #[case::other_chain_below_safe_label(other_chain_block(12), engine_chain_block(15))]
     #[case::advancing(engine_chain_block(16), engine_chain_block(16))]
@@ -1740,9 +1742,9 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A cross-safe head that is the engine's safe label leaves it in place without asking the
-    /// execution layer. One that differs from the safe label at its height is checked against the
-    /// execution layer, which has the engine chain's block there, so the safe label stays too.
+    /// Scenario 2a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS' = 18`. `LS = 18`, and `CS` stays 15:
+    /// for `CS' = CS` without a lookup (`at_safe_label`), and for `CS'` another block at 15 through
+    /// D1, after a lookup at 15 (`conflicting_with_safe_label`).
     #[rstest::rstest]
     #[case::at_safe_label(engine_chain_block(15), no_lookup)]
     #[case::conflicting_with_safe_label(other_chain_block(15), cross_safe_15_on_the_engine_chain)]
@@ -1769,9 +1771,8 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A delegated local-safe head whose block the execution layer has, but whose info cannot be
-    /// built from it, is consolidated with the delegate's info instead of reorging the unsafe head
-    /// back to it.
+    /// Scenario 2a, with a block whose info kona can't build: `F = 5`, `CS = LS = 15`, `U = 20`,
+    /// `CS' = LS' = 18`. kona uses the source's block info, and `CS = LS = 18`.
     #[tokio::test]
     async fn undecodable_delegated_block_is_consolidated_without_a_reorg() {
         let (block, local_safe) = chain_block(18, ENGINE_CHAIN);
@@ -1795,9 +1796,8 @@ mod tests {
         l2.assert_finished();
     }
 
-    /// A delegated block that differs from the execution layer's is not a divergence while the
-    /// execution layer has not applied the engine's last forkchoice: only the safe labels move, the
-    /// cross-safe head only advancing, and the unsafe head stays the sync target.
+    /// Scenario 2c: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 17`, `LS' = 18`. `U` stays, `LS = 18`
+    /// and `CS = 17`.
     #[tokio::test]
     async fn delegated_block_off_a_syncing_el_moves_only_the_safe_labels() {
         let (local_safe, cross_safe) = (engine_chain_block(18), engine_chain_block(17));
@@ -1818,9 +1818,11 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// A delegate catching up several blocks above the unsafe head keeps the engine's safe label
-    /// when the execution layer holds it, rather than dropping it to a lower cross-safe head; only
-    /// a safe label the execution layer does not hold falls to the cross-safe head.
+    /// Scenario 1d, with `CS' < CS`: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 12`, `LS' = 23`.
+    /// `U = LS = 23`. `CS` stays 15 when the execution layer holds it while `E` holds
+    /// (`el_holds_safe_label`). In `el_off_safe_label`, the execution layer has another block at 15
+    /// while `E` holds, as when its state changed since it accepted kona's last update, so kona
+    /// takes `CS' = 12`.
     #[rstest::rstest]
     #[case::el_holds_safe_label(ElHas::EngineChain, 15)]
     #[case::el_off_safe_label(ElHas::OtherChain, 12)]
@@ -1851,9 +1853,9 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Labels with the unsafe head rewound below the safe labels are moved back into order by
-    /// delegated heads above finality instead of being kept as a lagging delegate's; the execution
-    /// layer is not asked about heights above the rewound unsafe head.
+    /// Labels out of order, so kona compares `LS'` with `U` only: `F = 5`, `U = 10`,
+    /// `CS = LS = 15`, and `CS' = LS' = 12`, which is scenario 1d. `CS` is above `U`, so the
+    /// execution layer can't hold it, and `U = LS = CS = 12`.
     #[tokio::test]
     async fn delegated_heads_repair_an_unsafe_head_below_the_safe_labels() {
         let (local_safe, cross_safe) = (engine_chain_block(12), engine_chain_block(12));
