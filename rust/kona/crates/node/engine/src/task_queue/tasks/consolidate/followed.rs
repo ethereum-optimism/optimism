@@ -277,7 +277,7 @@ impl ConsolidateTask {
             // The block matches the source's local-safe head by hash, so the source's info
             // describes it, and the block stays where it is on the engine's chain.
             Err(e) => {
-                warn!(target: "engine", ?e, "Failed to construct L2BlockInfo, using the delegated local-safe head's");
+                warn!(target: "engine", ?e, "Failed to construct L2BlockInfo, using the source's local-safe head's");
                 source.local_safe_head()
             }
         };
@@ -322,7 +322,7 @@ impl ConsolidateTask {
         let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
         let safe_head = match el_hash {
             Some(el_hash) if el_hash != local_safe.hash => {
-                debug!(target: "engine", ?source, %el_hash, "Delegated local-safe head behind the engine's diverges from the execution layer");
+                debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
                 return self.reorg_onto_source_safe_heads(state, source).await;
             }
             Some(_) => self.safe_label_on_engine_chain(state, source).await?,
@@ -333,7 +333,7 @@ impl ConsolidateTask {
                 target: "engine",
                 ?source,
                 local_safe_number = state.sync_state.local_safe_head().block_info.number,
-                "Ignoring delegated safe source behind the local-safe head"
+                "Ignoring source safe heads behind the local-safe head"
             );
             return Ok(());
         };
@@ -341,7 +341,7 @@ impl ConsolidateTask {
             state,
             source,
             EngineSyncStateUpdate { safe_head: Some(safe_head), ..Default::default() },
-            "Updated safe head from a delegate behind the local-safe head",
+            "Updated safe head from a source behind the local-safe head",
         )
         .await
     }
@@ -359,7 +359,7 @@ impl ConsolidateTask {
             target: "engine",
             local_safe_l2 = %source.local_safe_head(),
             %safe_head,
-            "Reorging onto the delegate's chain"
+            "Reorging onto the source's chain"
         );
         self.reconcile_to_source_safe_heads(state, source, Some(safe_head)).await
     }
@@ -409,7 +409,7 @@ impl ConsolidateTask {
             target: "engine",
             local_safe_l2 = %source.local_safe_head(),
             unsafe_number = state.sync_state.unsafe_head().block_info.number,
-            "Execution layer does not have the delegated safe head yet; keeping its sync target"
+            "Execution layer does not have the source's safe head yet; keeping its sync target"
         );
 
         let safe_head = Self::unverified_advancing_safe_head(state, source);
@@ -437,7 +437,7 @@ impl ConsolidateTask {
         outcome: &'static str,
     ) -> Result<(), ConsolidateTaskError> {
         synchronize_unconditionally(self.client.as_ref(), state, update).await.map_err(|e| {
-            warn!(target: "engine", ?e, ?source, "Applying the delegated safe source failed");
+            warn!(target: "engine", ?e, ?source, "Applying the source safe heads failed");
             e
         })?;
 
@@ -462,7 +462,7 @@ impl ConsolidateTask {
         source: &SourceSafeHeads,
     ) -> Result<Option<L2BlockInfo>, ConsolidateTaskError> {
         if let Err(violation) = Self::check_cross_safe_finality(state, source) {
-            debug!(target: "engine", %violation, ?source, "Delegated cross-safe head breaks finality; keeping the safe label");
+            debug!(target: "engine", %violation, ?source, "The source's cross-safe head breaks finality; keeping the safe label");
             return Ok(None);
         }
         let safe = state.sync_state.safe_head();
@@ -481,7 +481,7 @@ impl ConsolidateTask {
             self.engine_chain_hash_at(state, cross_safe.block_info.number).await?
         };
         if chain_hash.is_some_and(|hash| hash != cross_safe.block_info.hash) {
-            debug!(target: "engine", ?source, "Delegated cross-safe head is not on the chain of its local-safe head; keeping the safe label");
+            debug!(target: "engine", ?source, "The source's cross-safe head is not on the chain of its local-safe head; keeping the safe label");
             return Ok(None);
         }
         let is_proven_on_engine_chain = chain_hash.is_some();
