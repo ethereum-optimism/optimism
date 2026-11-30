@@ -1,0 +1,32 @@
+{
+  "hash": "0x03e5a54835d39c1d83b198314473e1f111c3539c04f65c3e8a9b8ccebe3737c9",
+  "version": "1.9.0",
+  "type": "cannon64-kona-interop",
+  "fpp-program": {
+    "commit": "kona-client/v1.9.0",
+    "diff-url": "https://github.com/ethereum-optimism/optimism/compare/kona-client/v1.9.0...develop",
+    "diff-cmd": "git fetch && git diff kona-client/v1.9.0...origin/develop rust/kona"
+  },
+  "execution-client": {
+    "commit": "",
+    "diff-url": "",
+    "diff-cmd": ""
+  },
+  "superchain-registry": {
+    "commit": "13907b9bc2b8ac83b37c9c95883b5a4ef41cc6fb",
+    "diff-url": "https://github.com/ethereum-optimism/superchain-registry/compare/13907b9bc2b8ac83b37c9c95883b5a4ef41cc6fb...main",
+    "diff-cmd": "git fetch && git diff 13907b9bc2b8ac83b37c9c95883b5a4ef41cc6fb...origin/main superchain"
+  },
+  "up-to-date-chains": [
+    "ink-mainnet",
+    "ink-sepolia",
+    "op-mainnet",
+    "op-sepolia",
+    "soneium-mainnet",
+    "soneium-minato-sepolia",
+    "unichain-mainnet",
+    "unichain-sepolia"
+  ],
+  "outdated-chains": [],
+  "missing-chains": []
+}

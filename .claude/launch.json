@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "docs",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd docs/public-docs && mint dev --port 3333"],
+      "port": 3333
+    },
+    {
+      "name": "docs-option-a",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd /Users/soyboy/code/optimism/.claude/worktrees/agent-a5d441e5a68fffe4e/docs/public-docs && mint dev --port 3335"],
+      "port": 3335
+    },
+    {
+      "name": "docs-option-b",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd /Users/soyboy/code/optimism/.claude/worktrees/agent-a61c3df460447b5f6/docs/public-docs && mint dev --port 3336"],
+      "port": 3336
+    }
+  ]
+}
