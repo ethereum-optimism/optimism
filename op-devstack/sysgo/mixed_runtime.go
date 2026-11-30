@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/devkeys"
+	"github.com/ethereum-optimism/optimism/op-core/forks"
 	coredepset "github.com/ethereum-optimism/optimism/op-core/interop/depset"
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
 	"github.com/ethereum-optimism/optimism/op-devstack/shared/rustbin"
@@ -163,6 +164,11 @@ type MixedSingleChainNodeSpec struct {
 	// VerifierL1Confs is the L1 confirmation distance used by derivation in either CL.
 	// It does not change the sequencer's L1 origin selection distance.
 	VerifierL1Confs uint64
+	// KonaForkOverrides are mainline forks, from Canyon on, that a kona-node CL learns only
+	// through its fork override flags: they are left out of the rollup config file it reads and
+	// supplied through KONA_NODE_OVERRIDE_<FORK> at the same activation times. Only valid with
+	// CLKind MixedL2CLKona.
+	KonaForkOverrides []forks.Name
 }
 
 type MixedSingleChainPresetConfig struct {
@@ -246,6 +252,7 @@ func NewMixedSingleChainRuntime(t devtest.T, cfg MixedSingleChainPresetConfig) *
 		var cl L2CLNode
 		switch spec.CLKind {
 		case MixedL2CLOpNode:
+			require.Empty(spec.KonaForkOverrides, "KonaForkOverrides is only supported for kona-node")
 			cl = startL2CLNode(t, keys, l1Net, l2Net, l1EL, l1CL, el, jwtSecret, l2CLNodeStartConfig{
 				Key:           spec.CLKey,
 				IsSequencer:   spec.IsSequencer,
@@ -269,6 +276,7 @@ func NewMixedSingleChainRuntime(t devtest.T, cfg MixedSingleChainPresetConfig) *
 				spec.ELKey,
 				konaNodeStartConfig{
 					DependencySet: depSet,
+					ForkOverrides: spec.KonaForkOverrides,
 					L2CLConfig: resolveKonaL2CLConfig(t, spec.CLKey, l2Net.ChainID(), spec.IsSequencer, "", []L2CLOption{
 						L2CLOptionFn(func(_ devtest.T, _ ComponentTarget, cfg *L2CLConfig) {
 							cfg.SafeDBPath = safeDBPath
@@ -536,8 +544,10 @@ func startMixedKonaNode(
 
 	tempP2PPath := filepath.Join(tempKonaDir, "p2pkey.txt")
 
+	rollupCfg, forkOverrideEnv, err := konaForkOverrides(l2Net.rollupCfg, startCfg.ForkOverrides)
+	t.Require().NoError(err, "invalid kona-node fork overrides")
 	tempRollupCfgPath := filepath.Join(tempKonaDir, "rollup.json")
-	rollupCfgData, err := json.Marshal(l2Net.rollupCfg)
+	rollupCfgData, err := json.Marshal(rollupCfg)
 	t.Require().NoError(err, "must write rollup config")
 	t.Require().NoError(os.WriteFile(tempRollupCfgPath, rollupCfgData, 0o640))
 
@@ -566,6 +576,7 @@ func startMixedKonaNode(
 		propagateEnvVarOrDefault("KONA_NODE_P2P_LISTEN_TCP_PORT", "0"),
 		propagateEnvVarOrDefault("KONA_NODE_P2P_LISTEN_UDP_PORT", "0"),
 	}
+	envVars = append(envVars, forkOverrideEnv...)
 
 	// When Interop/Lagoon is scheduled, kona-node refuses to start without an interop
 	// dependency set (to avoid silent state divergence at activation). Mirror the depset
