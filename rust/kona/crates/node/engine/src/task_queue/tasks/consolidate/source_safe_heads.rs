@@ -131,7 +131,10 @@ mod tests {
     #[case::above(8, true)]
     #[case::same_height(7, false)]
     #[case::below(6, false)]
-    fn advancing_safe_head_requires_a_higher_block(#[case] safe: u64, #[case] advances: bool) {
+    fn advancing_cross_safe_head_requires_a_higher_block(
+        #[case] safe: u64,
+        #[case] advances: bool,
+    ) {
         let heads = SourceSafeHeads::new(test_block_info(10), test_block_info(safe)).unwrap();
 
         assert_eq!(heads.advancing_cross_safe_head(&test_block_info(7)).is_some(), advances);
