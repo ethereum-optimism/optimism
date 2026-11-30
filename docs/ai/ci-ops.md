@@ -34,9 +34,9 @@ Notes that matter in practice:
   merge-queue rebases each start a new pipeline against a different merge base.
 - **Triage before rerunning.** Rule out an inherited failure (next section), then check
   whether the test is a known flake. The `generate-flaky-tests-report` job publishes a
-  `flaky-test-reports` artifact, but it covers `op-acceptance-tests` only, is scoped to
-  the pipeline's own branch (use a `develop` pipeline's copy, not your PR's) and does not
-  run on fast paths; for every other suite, look for an open flake issue instead. A rerun
+  `flaky-test-reports` artifact, but it covers `op-acceptance-tests` only, lists the
+  project's flakes whatever branch runs it (CircleCI ignores the branch the script
+  passes) and does not run on fast paths; for every other suite, look for an open flake issue instead. A rerun
   that hides a real regression costs more than the minutes it saved, and a confirmed
   flake needs an issue, not a silent retry. Reruns through the CircleCI v2 API need a
   personal API token in `CIRCLE_TOKEN` — not the `CIRCLECI_CLI_TOKEN` the CLI reads for

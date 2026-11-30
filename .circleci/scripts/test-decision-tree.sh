@@ -172,16 +172,16 @@ run_scenario \
   "After merge (develop), empty change set (production reality)" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": false, "c-contracts_changed": false, "c-circleci_changed": false, "c-docs_changes_detected": false, "c-only_docs_changes": false}' \
-  rust_ci rust_e2e_ci kona_publish_prestates \
-  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests circleci_schedule_trigger_check \
+  rust_ci rust_e2e_ci develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests \
   rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
 run_scenario \
   "After merge (develop), change detection must not alter routing" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": true, "c-contracts_changed": true, "c-circleci_changed": true, "c-docs_changes_detected": true, "c-only_docs_changes": true}' \
-  rust_ci rust_e2e_ci kona_publish_prestates \
-  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests circleci_schedule_trigger_check \
+  rust_ci rust_e2e_ci develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests \
   rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
 # Other repos sharing this config have no merge queue, so they still test after
@@ -191,7 +191,7 @@ REPO="ethereum-optimism/other" run_scenario \
   "webhook" "develop" "" "" \
   '{}' \
   main release contracts_feature_tests rust_ci rust_e2e_ci \
-  --not develop_fault_proofs develop_kontrol_tests kona_publish_prestates circleci_schedule_trigger_check
+  --not develop_fault_proofs develop_kontrol_tests develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check
 
 REPO="ethereum-optimism/other" run_scenario \
   "PR (feature branch), CircleCI changed, outside the public repo" \

@@ -1659,7 +1659,6 @@ jobs:
       - restore_cache:
           keys:
             - golangci-v1-{{ .Branch }}:{{ checksum ".golangci.yaml" }}
-            - golangci-v1-develop:{{ checksum ".golangci.yaml" }}
             # Fall back to the latest golangci cache so a config change reuses
             # the prior analysis cache instead of a full cold lint.
             - "golangci-v1-{{ .Branch }}:"
@@ -1759,8 +1758,16 @@ jobs:
                   "${CURL[@]}" -o runs.json "$API/insights/$SLUG/workflows/<< parameters.workflow >>?all-branches=true"
                   wid=$(jq -r '[.items[] | select(.status == "success" and (.branch | startswith("gh-readonly-queue/develop/")))][0].id // empty' runs.json)
                   if [ -z "$wid" ]; then echo "No green queue run of << parameters.workflow >>"; exit 0; fi
-                  "${CURL[@]}" -o jobs.json "$API/workflow/$wid/job"
-                  jq -r --arg re "$JOBS" '.items[] | select(.name | test($re)) | "\(.job_number) \(.name)"' jobs.json > want.txt
+                  : > jobs.jsonl
+                  token=
+                  while :; do
+                    [ "$SECONDS" -lt 60 ]
+                    "${CURL[@]}" -o page.json "$API/workflow/$wid/job${token:+?page-token=$token}"
+                    jq -c '.items[]' page.json >> jobs.jsonl
+                    token=$(jq -r '.next_page_token // empty | @uri' page.json)
+                    [ -n "$token" ] || break
+                  done
+                  jq -r --arg re "$JOBS" 'select(.name | test($re)) | "\(.job_number) \(.name)"' jobs.jsonl > want.txt
                   while read -r num job; do
                     : > tests.jsonl
                     token=

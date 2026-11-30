@@ -62,6 +62,7 @@ api_dispatch:
 # credentials, schedules or images they need.
 public_repo_only:
   - kona_publish_prestates
+  - develop_rust_cache
   - circleci_schedule_trigger_check
   - scheduled_shipped_binaries
 
