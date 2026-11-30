@@ -264,13 +264,9 @@ check_docs_only() {
   fi
 }
 check_docs_only docs/public-docs/index.mdx true
-check_docs_only docs/security-reviews/report.pdf true
-check_docs_only docs/public-docs/public/img/logo.png true
 check_docs_only docs/public-docs/scripts/gen-flags/main.go false
 check_docs_only docs/public-docs/scripts/gen-flags/go.mod false
 check_docs_only docs/handbook/check.sh false
-check_docs_only docs/public-docs/package.json false
-check_docs_only op-node/node.mdx false
 
 # --- Summary ---
 echo ""

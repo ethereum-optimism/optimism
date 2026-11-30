@@ -22,17 +22,15 @@ commands:
 
   # The Go caches (these and go-lint's) are scoped by
   # branch. Each branch saves only under its own name, and restores only its
-  # own caches, the develop merge queue's or develop's. Go trusts these caches
-  # without re-checking them, so this keeps what a branch (or code it runs)
-  # writes into them out of develop, the merge queue and other branches. In
-  # this repo develop doesn't run the Go jobs, as the queue built the same
-  # commit. The ':' after the branch can't appear in a git branch name, so
-  # "develop:" can't match a branch like develop-nat. CircleCI caches have no
-  # access control, so this doesn't stop anyone who can push a branch named
-  # gh-readonly-queue/develop/... or one with edited config, or trigger a
-  # pipeline with parameters, from saving under those keys. That needs storage
-  # only develop can write, like sccache's GCS bucket (#21227). Go caches
-  # inside Docker builds (BuildKit cache mounts) aren't covered.
+  # own caches, the develop merge queue's or develop's. Go trusts them without re-checking,
+  # so this keeps what a branch (or code it runs) writes into them out of
+  # develop, the merge queue and other branches. The ':' after the branch
+  # can't appear in a git branch name, so "develop:" can't match a branch
+  # like develop-nat. CircleCI caches have no access control, so this doesn't
+  # stop anyone who can push a gh-readonly-queue/develop/ branch or one with edited config, or trigger a
+  # pipeline with parameters, from saving under those keys. That needs
+  # storage only develop can write, like sccache's GCS bucket (#21227). Go
+  # caches inside Docker builds (BuildKit cache mounts) aren't covered.
   #
   # Shared Go module cache. There is a single Go module in the repo, so the
   # downloaded module set is identical for every job at a given go.mod and

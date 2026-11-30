@@ -2661,9 +2661,9 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
       # One job on every branch: -short gates only a handful of tests, and a
-      # single job name lets shard-timings reuse the queue's timing data on every
-      # branch. Slack notify fires on develop only (branch_pattern in
-      # notify-failures-on-develop), so in this repo only API-dispatched runs post.
+      # single job name lets CircleCI reuse timing data across branches (queue
+      # runs feed shard-timings). Slack notify fires on develop only
+      # (branch_pattern in notify-failures-on-develop).
       - go-tests:
           name: go-tests
           image: <<pipeline.parameters.c-rust_base_image>>
@@ -3220,9 +3220,9 @@ workflows:
           filters:
             branches:
               ignore: develop
-      # In the develop merge queue (or on develop), run tests with ci profile to mirror
-      # production. Build once and share it through the workspace, so the matrix entries
-      # don't each compile the same artifacts.
+      # On develop or its queue, run tests with ci profile to mirror production. Build once
+      # and share it through the workspace, so the matrix entries don't each
+      # compile the same artifacts.
       - contracts-bedrock-build-tests:
           name: contracts-bedrock-build-tests-develop
           profile: ci
@@ -3270,8 +3270,7 @@ workflows:
           filters:
             branches:
               ignore: develop
-      # In the develop merge queue (or on develop), run upgrade tests with ci profile to mirror
-      # production.
+      # On develop or its queue, run upgrade tests with ci profile to mirror production.
       - contracts-bedrock-tests-upgrade:
           name: contracts-bedrock-tests-upgrade-develop op-mainnet <<matrix.features>>
           requires:
@@ -3308,8 +3307,7 @@ workflows:
           filters:
             branches:
               ignore: develop
-      # In the develop merge queue (or on develop), run chain-specific upgrade tests with ci
-      # profile to mirror production.
+      # On develop or its queue, run chain-specific upgrade tests with ci profile to mirror production.
       - contracts-bedrock-tests-upgrade:
           name: contracts-bedrock-tests-upgrade-develop <<matrix.fork_op_chain>>-mainnet
           requires:
