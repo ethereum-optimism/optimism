@@ -8,21 +8,22 @@ import (
 	"github.com/ethereum-optimism/optimism/op-conductor/consensus"
 )
 
-// TransferPlan lists handoff candidates in the order they should be tried.
-type TransferPlan struct {
+// TransferTargets lists handoff candidates in the order they should be tried.
+type TransferTargets struct {
 	Targets []consensus.ServerInfo
 
 	// AllowRaftFallback lets Raft choose a target when no listed target accepts.
-	// A plan with no targets and no fallback skips the transfer.
+	// If no targets are returned and fallback is disabled, no transfer is attempted.
 	AllowRaftFallback bool
 }
 
 // TransferStrategy decides which cluster members a departing leader should hand
 // leadership to, and in what order. Implementations may perform I/O and must
-// respect the deadline and cancellation of ctx. A selection error aborts the
-// transfer.
+// respect the deadline and cancellation of ctx. SelectTargets may be called
+// concurrently by automatic handoffs and manual transfer requests. A selection
+// error aborts the transfer.
 type TransferStrategy interface {
-	SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferPlan, error)
+	SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error)
 }
 
 // RoundRobinTransferStrategy walks the voters in sorted ServerID order, starting
@@ -36,9 +37,9 @@ type RoundRobinTransferStrategy struct{}
 
 var _ TransferStrategy = (*RoundRobinTransferStrategy)(nil)
 
-func (RoundRobinTransferStrategy) SelectTargets(_ context.Context, self string, membership *consensus.ClusterMembership) (TransferPlan, error) {
+func (RoundRobinTransferStrategy) SelectTargets(_ context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error) {
 	if membership == nil {
-		return TransferPlan{}, errors.New("nil cluster membership")
+		return TransferTargets{}, errors.New("nil cluster membership")
 	}
 
 	var voters []consensus.ServerInfo
@@ -48,7 +49,7 @@ func (RoundRobinTransferStrategy) SelectTargets(_ context.Context, self string, 
 		}
 	}
 	if len(voters) <= 1 {
-		return TransferPlan{}, nil
+		return TransferTargets{}, nil
 	}
 
 	// Sort by ServerID so every member derives the same ring.
@@ -64,12 +65,12 @@ func (RoundRobinTransferStrategy) SelectTargets(_ context.Context, self string, 
 		}
 	}
 	if selfIdx == -1 {
-		return TransferPlan{}, errors.New("current server not found in voter list")
+		return TransferTargets{}, errors.New("current server not found in voter list")
 	}
 
 	targets := make([]consensus.ServerInfo, 0, len(voters)-1)
 	for i := 1; i < len(voters); i++ {
 		targets = append(targets, voters[(selfIdx+i)%len(voters)])
 	}
-	return TransferPlan{Targets: targets, AllowRaftFallback: true}, nil
+	return TransferTargets{Targets: targets, AllowRaftFallback: true}, nil
 }
