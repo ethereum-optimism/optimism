@@ -16,7 +16,7 @@ on:
 
 jobs:
   renovate:
-    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@b335b58374858d6582440ce8cdea4c7be458eba7
+    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@6e7f689a68004a095366844b0baa07275c3838ec
     permissions:
       contents: read
       id-token: write
