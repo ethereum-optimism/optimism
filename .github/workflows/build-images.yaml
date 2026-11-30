@@ -29,4 +29,4 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: ethereum-optimism/factory/.github/workflows/build-images.yaml@a5930ce1c3f9fc9ad3d4dfdc5d743ecf13cc8661
+    uses: ethereum-optimism/factory/.github/workflows/build-images.yaml@51776543d433936a7772c01c9e74e34abcaab78f
