@@ -114,6 +114,35 @@ func TestL1ConsistencyChecker_SameL1Chain(t *testing.T) {
 	})
 }
 
+// forkPerElementL1Source answers each element of a batch with the next of its
+// hashes, like an endpoint whose canonical chain changes between two elements.
+type forkPerElementL1Source struct {
+	hashes []common.Hash
+}
+
+func (s forkPerElementL1Source) L1BlockRefsByNumbers(_ context.Context, nums []uint64) ([]eth.L1BlockRef, error) {
+	refs := make([]eth.L1BlockRef, len(nums))
+	for i, num := range nums {
+		refs[i] = eth.L1BlockRef{Hash: s.hashes[i%len(s.hashes)], Number: num}
+	}
+	return refs, nil
+}
+
+func TestL1ConsistencyChecker_TwoHashesAtOneNumber(t *testing.T) {
+	t.Parallel()
+
+	hashA := common.HexToHash("0xaaaa")
+	hashB := common.HexToHash("0xbbbb")
+	checker := newL1ConsistencyChecker(forkPerElementL1Source{hashes: []common.Hash{hashA, hashB}})
+
+	same, err := checker.SameL1Chain(context.Background(), []eth.BlockID{
+		{Hash: hashA, Number: 100},
+		{Hash: hashB, Number: 100},
+	})
+	require.NoError(t, err)
+	require.False(t, same, "two blocks at one number cannot be on the same chain")
+}
+
 // shortL1Source returns no refs for any request.
 type shortL1Source struct{}
 

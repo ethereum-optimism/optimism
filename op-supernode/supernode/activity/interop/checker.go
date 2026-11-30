@@ -80,15 +80,20 @@ func newL1ConsistencyChecker(l1 l1ByNumberSource) l1ConsistencyChecker {
 func (c *l1ByNumberChecker) SameL1Chain(ctx context.Context, heads []eth.BlockID) (bool, error) {
 	var toFetch []eth.BlockID
 	var nums []uint64
-	checked := make(map[eth.BlockID]struct{}, len(heads))
+	checked := make(map[uint64]common.Hash, len(heads))
 	for _, head := range heads {
 		if head == (eth.BlockID{}) {
 			continue
 		}
-		if _, ok := checked[head]; ok {
+		// Two hashes at one number cannot both be canonical. Fetching each could
+		// see both match if L1 reorgs between two elements of the batch.
+		if hash, ok := checked[head.Number]; ok {
+			if hash != head.Hash {
+				return false, nil
+			}
 			continue
 		}
-		checked[head] = struct{}{}
+		checked[head.Number] = head.Hash
 		if hash, ok := c.cachedCanonicalHash(head.Number); ok {
 			if hash != head.Hash {
 				return false, nil
