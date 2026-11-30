@@ -91,19 +91,20 @@
 //! An `LS'` whose parent is `U` extends the follower's chain. Further up, kona can't see the blocks
 //! in between, or whether they build on the follower's chain.
 //!
-//! | kona finds | The labels become |
-//! |---|---|
-//! | `LS'` is `U`, or its parent is `U` | `U = LS = LS'`; `CS = CS'` if higher |
-//! | another block at `U`'s height | reorg |
-//! | further up | `U = LS = LS'`; `CS = CS'` |
-//! | right after `U`'s height, with another parent | the same, for now |
+//! | Row | kona finds | The labels become |
+//! |---|---|---|
+//! | 1a | `LS'` is `U` | `U = LS = LS'`; `CS = CS'` if higher |
+//! | 1b | `LS'`'s parent is `U` | same as above |
+//! | 1c | another block at `U`'s height | reorg |
+//! | 1d | further up | `U = LS = LS'`; `CS = CS'` |
+//! | 1e | right after `U`'s height, with another parent | same as above, for now |
 //!
-//! In the last two rows, `LS'` becomes the sync target, and a lower `CS'` would move the safe label
+//! In 1d and 1e, `LS'` becomes the sync target, and a lower `CS'` would move the safe label
 //! back. While `E` holds, kona keeps `CS` instead, assuming the source's cross-safe head only lags,
 //! and the execution layer refuses `CS` later if the source's chain doesn't contain it. Without
 //! `E`, kona can't tell whether `CS` is on its own chain, so it takes `CS'`.
 //!
-//! The last row is subject to change. A parent other than `U` shows that the source's chain left
+//! 1e is subject to change. A parent other than `U` shows that the source's chain left
 //! the follower's at or below `U`, but kona doesn't use that yet. It should be a reorg.
 //!
 //! ## 2. Gossip is ahead of the source: `LS ≤ LS' < U`
@@ -120,15 +121,16 @@
 //!                  ───CS'──o────LS'         forked
 //! ```
 //!
-//! | kona finds at `LS'`'s height in the execution layer | The labels become |
-//! |---|---|
-//! | `LS'`, none yet, or another block without `E` | `U` kept; `LS = LS'`; `CS = CS'` if higher |
-//! | another block, while `E` holds | reorg |
+//! | Row | kona finds at `LS'`'s height in the execution layer | The labels become |
+//! |---|---|---|
+//! | 2a | `LS'` | `U` kept; `LS = LS'`; `CS = CS'` if higher |
+//! | 2b | no block yet | same as above |
+//! | 2c | another block, without `E` | same as above |
+//! | 2d | another block, while `E` holds | reorg |
 //!
-//! Without `E`, another block doesn't show that the chains differ: it may be from the chain the
-//! execution layer had before its sync. When the execution layer doesn't show `LS'`, `CS'` may not
-//! be on the follower's chain either. The execution layer then refuses it once it has `U`, and
-//! kona resets.
+//! In 2c, another block doesn't show that the chains differ: it may be from the chain the
+//! execution layer had before its sync. In 2b and 2c, `CS'` may not be on the follower's chain
+//! either. The execution layer then refuses it once it has `U`, and kona resets.
 //!
 //! ## 3. The source is behind: `LS' < LS`
 //!
@@ -143,15 +145,16 @@
 //!                  ───CS'──LS'              forked
 //! ```
 //!
-//! | kona finds at `LS'`'s height in the execution layer | The labels become |
-//! |---|---|
-//! | `LS'`, none, or not asked (without `E`) | `U`, `LS` kept; `CS = CS'` if higher |
-//! | another block, while `E` holds | reorg |
+//! | Row | kona finds at `LS'`'s height in the execution layer | The labels become |
+//! |---|---|---|
+//! | 3a | `LS'`, while `E` holds | `U`, `LS` kept; `CS = CS'` if higher |
+//! | 3b | no block, while `E` holds | same as above |
+//! | 3c | nothing: without `E`, kona doesn't ask | same as above |
+//! | 3d | another block, while `E` holds | reorg |
 //!
-//! kona asks the execution layer only while `E` holds, and even then the block can be missing, if
-//! the execution layer crashed before saving it. When the execution layer doesn't show `LS'`,
-//! `CS'` may not be on the follower's chain either. The execution layer then refuses it once it
-//! has `U`, and kona resets. When no label changes, kona sends nothing.
+//! In 3b, the block is missing because the execution layer crashed before saving it. In 3b and
+//! 3c, `CS'` may not be on the follower's chain either. The execution layer then refuses it once
+//! it has `U`, and kona resets. When no label changes, kona sends nothing.
 //!
 //! ## Defensive checks
 //!
@@ -159,14 +162,14 @@
 //! ancestor of `LS'`, so whenever `LS'` is on the follower's chain, `CS'` is too, and so is `CS`.
 //! Both source heads are also at or above `F`, which the derivation actor checks.
 //!
-//! - The source's `CS'` isn't on the chain of its `LS'`, which only a faulty source reports. kona
-//!   notices when `LS'` is on the follower's chain but the follower's block at `CS'`'s height is a
-//!   different one. It then keeps `CS`, rather than move it off its own chain.
-//! - `CS` sits on a fork the follower's chain has left, e.g. after gossip moved `U` to another
-//!   branch. kona notices when the follower's block at `CS`'s height is `CS'`, not `CS`. It then
-//!   moves `CS` to `CS'`, back onto its own chain.
-//! - A source head is below `F`, or another block at `F`'s height, because `F` moved after the
-//!   actor's check, or the source is faulty. kona then skips the report for such an `LS'`, and
+//! - **D1.** The source's `CS'` isn't on the chain of its `LS'`, which only a faulty source
+//!   reports. kona notices when `LS'` is on the follower's chain but the follower's block at
+//!   `CS'`'s height is a different one. It then keeps `CS`, rather than move it off its own chain.
+//! - **D2.** `CS` sits on a fork the follower's chain has left, e.g. after gossip moved `U` to
+//!   another branch. kona notices when the follower's block at `CS`'s height is `CS'`, not `CS`. It
+//!   then moves `CS` to `CS'`, back onto its own chain.
+//! - **D3.** A source head is below `F`, or another block at `F`'s height, because `F` moved after
+//!   the actor's check, or the source is faulty. kona then skips the report for such an `LS'`, and
 //!   keeps `CS` for such a `CS'`. A reorg can't keep `CS`: it moves `CS` to `F` when `CS'` is below
 //!   it, and skips the report when `CS'` conflicts with `F`.
 //!
