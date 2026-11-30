@@ -81,10 +81,11 @@ change_patterns:
     rust_changes_detected: "^(rust|op-e2e|op-core/nuts|\\.circleci)/|^mise\\.toml$"
   # "all": c-<name> is true iff EVERY changed file matches (and there is at
   # least one). Used for the safe-by-default docs-only fast path: any path not
-  # enumerated still falls through to the full main workflow. Only doc formats
-  # count, so code under docs/ (Go, Solidity, scripts) still runs main.
+  # enumerated still falls through to the full main workflow. Go files don't
+  # count (anything under docs/ not ending in .go): they're in the root module,
+  # so go-lint checks them.
   all:
-    only_docs_changes: "^docs/.*\\.(md|mdx|pdf|png|jpe?g|gif|webp|svg|ico|drawio|woff2?|css|json|ya?ml|toml|txt)$"
+    only_docs_changes: "^docs/.*([^.]..|.[^g].|..[^o])$"
 
 # Pipeline parameters forwarded to continuation configs. Everything else in the
 # parameters JSON is stripped before the continuation step (see finalize).

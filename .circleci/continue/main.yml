@@ -2897,6 +2897,7 @@ workflows:
             - check-generated-mocks-op-service: terminal
             # Misc checks that run on the merge queue.
             - l2-chains-sync-check: terminal
+            - todo-issues-check: terminal
             - cannon-stf-verify: terminal
             - op-e2e-cannon-tests: terminal
             - op-e2e-cannon-tests-super: terminal
@@ -3414,9 +3415,8 @@ workflows:
   # ci-gate (skip) — runs only on the docs-only fast path.
   # Produces the ci-gate and ci-gate-proposals required status checks so
   # docs-only PRs (which skip the full `main` workflow) aren't blocked by a
-  # missing check. ci-gate still waits on the TODO check, the one `main` job
-  # that reads doc files. The real gates still run in `main` for every other
-  # path.
+  # missing check. ci-gate still waits on the TODO check, which reads every
+  # file. The real gates still run in `main` for every other path.
   # ============================================================================
   ci-gate-skip:
     when: << pipeline.parameters.c-run_ci_gate_skip >>
