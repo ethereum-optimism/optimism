@@ -10,12 +10,12 @@ use crate::{
     InvalidCrossTx,
     interop::InteropFailsafe,
     interop_filter::{
-        ExecutingDescriptor, InteropTxValidatorError,
+        ExecutingDescriptor, InteropTxValidatorError, NoQuorumCause,
         metrics::{
             EndpointMetrics, InteropMetrics, REASON_NONE, RESULT_ALLOWED, RESULT_REJECTED_FAILSAFE,
             RESULT_REJECTED_PRE_INTEROP, decision_for_error,
         },
-        parse_access_list_items_to_inbox_entries,
+        newest_message_timestamp, parse_access_list_items_to_inbox_entries,
     },
     maintain::FAILSAFE_HEARTBEAT_INTERVAL,
 };
@@ -105,8 +105,12 @@ impl InteropFilterClient {
             })
             .collect();
 
+        let message_age = newest_message_timestamp(inbox_entries)
+            .map(|ts| executing_descriptor.timestamp().saturating_sub(ts));
         let (mut valid, mut invalid) = (0usize, 0usize);
         let mut first_invalid: Option<InteropTxValidatorError> = None;
+        // Most severe non-response seen; labels a quorum miss.
+        let mut cause: Option<NoQuorumCause> = None;
         while let Some(result) = futs.next().await {
             match result {
                 Ok(()) => valid += 1,
@@ -120,7 +124,10 @@ impl InteropFilterClient {
                 }
                 // Non-response (timeout, transport, data not yet available): does not count toward
                 // quorum.
-                Err(_) => continue,
+                Err(e) => {
+                    cause = cause.max(Some(e.no_quorum_cause(message_age)));
+                    continue;
+                }
             }
             // Quorum reached: stop without awaiting not-yet-responded endpoints. But a failsafe
             // that has *already* arrived must still reject, so non-blocking-drain the responses
@@ -143,10 +150,14 @@ impl InteropFilterClient {
         }
 
         if valid + invalid < self.inner.min_responses {
-            self.log_degraded_quorum(valid + invalid);
+            // Every endpoint has answered here, and there are at least `min_responses` of them,
+            // so at least one non-response was recorded.
+            let cause = cause.unwrap_or(NoQuorumCause::Unavailable);
+            self.log_degraded_quorum(valid + invalid, cause);
             return Err(InteropTxValidatorError::QuorumNotReached {
                 received: valid + invalid,
                 required: self.inner.min_responses,
+                cause,
             });
         }
         match (valid, invalid) {
@@ -245,7 +256,7 @@ impl InteropFilterClient {
     /// at most once per [`FAILSAFE_HEARTBEAT_INTERVAL`] (and on the first occurrence) to avoid
     /// per-tx spam, and at `info` because the rejection itself is expected, by-design
     /// fail-closed behavior.
-    fn log_degraded_quorum(&self, received: usize) {
+    fn log_degraded_quorum(&self, received: usize, cause: NoQuorumCause) {
         let now = self.inner.created_at.elapsed().as_millis() as u64;
         let interval = FAILSAFE_HEARTBEAT_INTERVAL.as_millis() as u64;
         let last = self.inner.last_degraded_log_ms.load(Ordering::Relaxed);
@@ -261,6 +272,7 @@ impl InteropFilterClient {
                 received,
                 required = self.inner.min_responses,
                 endpoints = self.inner.endpoints.len(),
+                %cause,
                 "interop failing closed: too few endpoints returned a definitive verdict to reach \
                  quorum; all interop transactions are rejected until enough endpoints respond"
             );
@@ -609,7 +621,7 @@ impl<'a> IntoFuture for CheckAccessListRequest<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interop_filter::CROSS_L2_INBOX_ADDRESS;
+    use crate::interop_filter::{CROSS_L2_INBOX_ADDRESS, errors::TOO_RECENT_WINDOW_SECS};
     use alloy_eips::eip2930::AccessListItem;
 
     async fn test_client() -> InteropFilterClient {
@@ -873,7 +885,15 @@ mod tests {
         let client = client_for(&[&a, &b, &c], None).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 0, required: 3 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 0,
+                    required: 3,
+                    // An uninitialized filter outranks the out-of-sync answers.
+                    cause: NoQuorumCause::NotReady,
+                }
+            ),
             "all endpoints out of sync must fail closed, got {err:?}"
         );
     }
@@ -962,7 +982,14 @@ mod tests {
         let client = client_for(&[&a, &slow], Some(2)).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 1,
+                    required: 2,
+                    cause: NoQuorumCause::Timeout,
+                }
+            ),
             "expected fail-closed quorum-not-reached, got {err:?}"
         );
     }
@@ -975,9 +1002,82 @@ mod tests {
         let client = client_for(&[&a, &b], None).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 1,
+                    required: 2,
+                    cause: NoQuorumCause::Unavailable,
+                }
+            ),
             "expected quorum-not-reached, got {err:?}"
         );
+    }
+
+    /// A single access-list lookup entry for an initiating message at `timestamp`.
+    fn lookup_entry_at(timestamp: u64) -> B256 {
+        let mut entry = B256::ZERO;
+        entry[0] = 1;
+        entry[20..28].copy_from_slice(&timestamp.to_be_bytes());
+        entry
+    }
+
+    /// Checks one initiating message at `init_ts`, executed at `exec_ts`.
+    async fn check_message(
+        client: &InteropFilterClient,
+        init_ts: u64,
+        exec_ts: u64,
+    ) -> Result<(), InteropTxValidatorError> {
+        client
+            .check_access_list(
+                &[lookup_entry_at(init_ts)],
+                ExecutingDescriptor::new(10, exec_ts, None),
+            )
+            .await
+    }
+
+    fn no_quorum_cause(err: InteropTxValidatorError) -> NoQuorumCause {
+        match err {
+            InteropTxValidatorError::QuorumNotReached { cause, .. } => cause,
+            other => panic!("expected quorum-not-reached, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn out_of_scope_for_fresh_message_is_too_recent() {
+        // Healthy filters that have not caught up to a just-sent message: not an outage.
+        let a = MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let b = MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let client = client_for(&[&a, &b], None).await;
+        let err = check_message(&client, 1_000, 1_000 + TOO_RECENT_WINDOW_SECS).await.unwrap_err();
+        assert_eq!(no_quorum_cause(err), NoQuorumCause::TooRecent);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn out_of_scope_for_old_message_is_filter_behind() {
+        let a = MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let client = client_for(&[&a], None).await;
+        let err =
+            check_message(&client, 1_000, 1_000 + TOO_RECENT_WINDOW_SECS + 1).await.unwrap_err();
+        assert_eq!(no_quorum_cause(err), NoQuorumCause::FilterBehind);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn out_of_scope_without_lookup_entry_is_filter_behind() {
+        // The message age cannot be decoded, so it is not assumed fresh.
+        let a = MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let client = client_for(&[&a], None).await;
+        assert_eq!(no_quorum_cause(check(&client).await.unwrap_err()), NoQuorumCause::FilterBehind);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn worst_cause_wins_over_too_recent() {
+        // One healthy-but-not-caught-up endpoint and one down endpoint: report the outage.
+        let fresh = MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let down = MockEndpoint::start(Verdict::InternalError, Failsafe::Reply(false)).await;
+        let client = client_for(&[&fresh, &down], None).await;
+        let err = check_message(&client, 1_000, 1_001).await.unwrap_err();
+        assert_eq!(no_quorum_cause(err), NoQuorumCause::Unavailable);
     }
 
     #[tokio::test(flavor = "multi_thread")]
