@@ -224,14 +224,13 @@ impl ConsolidateTask {
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        // Fetch the unsafe L2 block
         let block_num = source.local_safe_head().block_info.number;
-        let block = match self.client.l2_block_by_label(block_num.into()).await {
-            Ok(Some(block)) => block,
-            Ok(None) => return self.move_local_safe_to_source(state, source).await,
-            Err(_) => {
-                return Err(ConsolidateTaskError::FailedToFetchUnsafeL2Block);
-            }
+        let block = self.client.l2_block_by_label(block_num.into()).await.map_err(|err| {
+            warn!(target: "engine", ?err, number = block_num, "Failed to look up the execution layer's block");
+            ConsolidateTaskError::FailedToFetchSourceSafeBlock(block_num)
+        })?;
+        let Some(block) = block else {
+            return self.move_local_safe_to_source(state, source).await;
         };
         let block_hash = block.header.hash;
 
@@ -247,12 +246,6 @@ impl ConsolidateTask {
             return self.reorg(state, source, divergence, el_block).await;
         }
 
-        trace!(
-            target: "engine",
-            input = ?self.input,
-            block_hash = %block_hash,
-            "Consolidating engine state",
-        );
         let consensus_block =
             block.into_consensus().map_transactions(|t| t.inner.inner.into_inner());
         let block_info = match L2BlockInfo::from_block_and_genesis(
@@ -273,26 +266,18 @@ impl ConsolidateTask {
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
-        // A source's safe head can repeat a forkchoice the execution layer answered `SYNCING` or
-        // lost, so it is always sent.
         let update = EngineSyncStateUpdate {
             local_safe_head: Some(block_info),
             safe_head: cross_safe_head,
             ..Default::default()
         };
-        synchronize_unconditionally(self.client.as_ref(), state, update).await.map_err(|e| {
-            warn!(target: "engine", ?e, "Consolidation failed");
-            e
-        })?;
-
-        info!(
-            target: "engine",
-            hash = %block_info.block_info.hash,
-            number = block_info.block_info.number,
-            "Updated safe head via L1 consolidation"
-        );
-
-        Ok(())
+        self.update_labels(
+            state,
+            source,
+            update,
+            "Moved the local-safe head to the source's, a block the execution layer has",
+        )
+        .await
     }
 
     /// Scenario 3, the source is behind: follows source safe heads below the engine's local-safe
@@ -331,7 +316,7 @@ impl ConsolidateTask {
             state,
             source,
             EngineSyncStateUpdate { safe_head: Some(cross_safe_head), ..Default::default() },
-            "Updated safe head from a source behind the local-safe head",
+            "Moved the safe head to the cross-safe head of a source behind the local-safe head",
         )
         .await
     }
@@ -364,14 +349,6 @@ impl ConsolidateTask {
         source: &SourceSafeHeads,
         cross_safe_head: Option<L2BlockInfo>,
     ) -> Result<(), ConsolidateTaskError> {
-        debug!(
-            target: "engine",
-            local_safe_l2 = %source.local_safe_head(),
-            safe_l2 = %source.cross_safe_head(),
-            safe_head = ?cross_safe_head,
-            "Apply safe head"
-        );
-
         // We intentionally set the unsafe head to the local-safe head to ensure the engine observes
         // a self-consistent head state. This is required to correctly handle reorgs (where unsafe
         // may be ahead on a non-canonical fork) and to trigger EL sync when the local unsafe head
@@ -385,7 +362,7 @@ impl ConsolidateTask {
                 unsafe_head: Some(source.local_safe_head()),
                 ..Default::default()
             },
-            "Updated safe head via follow safe",
+            "Moved the unsafe and local-safe heads to the source's local-safe head",
         )
         .await
     }
@@ -397,13 +374,6 @@ impl ConsolidateTask {
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        warn!(
-            target: "engine",
-            local_safe_l2 = %source.local_safe_head(),
-            unsafe_number = state.sync_state.unsafe_head().block_info.number,
-            "Execution layer does not have the source's safe head yet; keeping its sync target"
-        );
-
         let cross_safe_head =
             source.cross_safe_update(&state.sync_state.safe_head(), &source.local_safe_head());
         self.update_labels(
@@ -414,7 +384,7 @@ impl ConsolidateTask {
                 safe_head: cross_safe_head,
                 ..Default::default()
             },
-            "Updated safe head while the execution layer syncs",
+            "Moved the local-safe head to the source's, keeping the unsafe head as the execution layer's sync target",
         )
         .await
     }
@@ -436,10 +406,9 @@ impl ConsolidateTask {
 
         info!(
             target: "engine",
-            local_safe_hash = %source.local_safe_head().block_info.hash,
-            local_safe_number = source.local_safe_head().block_info.number,
-            safe_hash = %state.sync_state.safe_head().block_info.hash,
-            safe_number = state.sync_state.safe_head().block_info.number,
+            engine_unsafe = %state.sync_state.unsafe_head(),
+            engine_local_safe = %state.sync_state.local_safe_head(),
+            engine_cross_safe = %state.sync_state.safe_head(),
             "{outcome}"
         );
 
