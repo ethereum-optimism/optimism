@@ -77,7 +77,7 @@ func (s *L1Client) L1BlockRefByNumber(ctx context.Context, num uint64) (eth.L1Bl
 }
 
 // L1BlockRefsByNumbers returns the [eth.L1BlockRef]s at the given block numbers, in order,
-// from one batch request. Like [L1Client.L1BlockRefByNumber], the results are not cached by number.
+// from one request. Like [L1Client.L1BlockRefByNumber], the results are not cached by number.
 func (s *L1Client) L1BlockRefsByNumbers(ctx context.Context, nums []uint64) ([]eth.L1BlockRef, error) {
 	return s.BlockRefsByNumbers(ctx, nums)
 }

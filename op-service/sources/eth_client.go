@@ -621,11 +621,18 @@ func (s *EthClient) BlockRefByNumber(ctx context.Context, num uint64) (eth.Block
 }
 
 // BlockRefsByNumbers returns the [eth.BlockRef]s at the given block numbers, in
-// order, from one batch request. The request is not split by MaxRequestsPerBatch,
-// so callers must keep nums small.
+// order, from one request. A single number is fetched without a batch. The batch
+// is not split by MaxRequestsPerBatch, so callers must keep nums small.
 func (s *EthClient) BlockRefsByNumbers(ctx context.Context, nums []uint64) ([]eth.BlockRef, error) {
 	if len(nums) == 0 {
 		return nil, nil
+	}
+	if len(nums) == 1 {
+		ref, err := s.BlockRefByNumber(ctx, nums[0])
+		if err != nil {
+			return nil, err
+		}
+		return []eth.BlockRef{ref}, nil
 	}
 	rpcHeaders := make([]*RPCHeader, len(nums))
 	batch := make([]rpc.BatchElem, len(nums))

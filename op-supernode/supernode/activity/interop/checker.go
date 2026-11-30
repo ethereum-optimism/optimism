@@ -76,7 +76,7 @@ func newL1ConsistencyChecker(l1 l1ByNumberSource) l1ConsistencyChecker {
 }
 
 // SameL1Chain returns true if all non-zero heads belong to the same canonical L1 chain.
-// It fetches the heads that are not in the finalized cache in one batch request.
+// It fetches the heads that are not in the finalized cache in one request.
 func (c *l1ByNumberChecker) SameL1Chain(ctx context.Context, heads []eth.BlockID) (bool, error) {
 	var toFetch []eth.BlockID
 	var nums []uint64
@@ -85,8 +85,7 @@ func (c *l1ByNumberChecker) SameL1Chain(ctx context.Context, heads []eth.BlockID
 		if head == (eth.BlockID{}) {
 			continue
 		}
-		// Two hashes at one number cannot both be canonical. Fetching each could
-		// see both match if L1 reorgs between two elements of the batch.
+		// Two hashes at one number cannot both be canonical; batch elements may straddle a reorg.
 		if hash, ok := checked[head.Number]; ok {
 			if hash != head.Hash {
 				return false, nil

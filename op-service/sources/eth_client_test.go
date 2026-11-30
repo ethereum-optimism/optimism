@@ -181,8 +181,10 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 	ctx := context.Background()
 	_, rhdr1 := randHeader()
 	rhdr2 := *rhdr1
-	rhdr2.Hash = randHash()
 	rhdr2.Number = 1235
+	hdr2, err := rhdr2.Header(true, false)
+	require.NoError(t, err)
+	rhdr2.Hash = hdr2.Hash()
 	newClient := func(t *testing.T, trustRPC bool, batchErr error, fill func(b []rpc.BatchElem)) (*L1Client, *mockRPC) {
 		m := new(mockRPC)
 		m.On("BatchCallContext", ctx, mock.Anything).Run(func(args mock.Arguments) {
@@ -194,7 +196,7 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 	}
 
 	t.Run("fetches all numbers in one batch", func(t *testing.T) {
-		s, m := newClient(t, true, nil, func(b []rpc.BatchElem) {
+		s, m := newClient(t, false, nil, func(b []rpc.BatchElem) {
 			require.Len(t, b, 2)
 			for i, n := range []string{"0x4d2", "0x4d3"} {
 				require.Equal(t, "eth_getBlockByNumber", b[i].Method)
@@ -229,6 +231,21 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 		m.AssertNotCalled(t, "BatchCallContext", mock.Anything, mock.Anything)
 	})
 
+	t.Run("one number makes a single call", func(t *testing.T) {
+		m := new(mockRPC)
+		m.On("CallContext", ctx, new(*RPCHeader),
+			"eth_getBlockByNumber", []any{"0x4d2", false}).Run(func(args mock.Arguments) {
+			*args[1].(**RPCHeader) = rhdr1
+		}).Return([]error{nil})
+		s, err := NewL1Client(m, nil, nil, L1ClientDefaultConfig(&rollup.Config{SeqWindowSize: 10}, false, RPCKindStandard))
+		require.NoError(t, err)
+		refs, err := s.L1BlockRefsByNumbers(ctx, []uint64{1234})
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		require.Equal(t, rhdr1.Hash, refs[0].Hash)
+		m.AssertNotCalled(t, "BatchCallContext", mock.Anything, mock.Anything)
+	})
+
 	errElement := errors.New("element failed")
 	errTransport := errors.New("transport failed")
 	wrongHash := *rhdr1
@@ -247,7 +264,7 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 			trustRPC: true,
 			batchErr: errTransport,
 			fill:     func([]rpc.BatchElem) {},
-			nums:     []uint64{1234},
+			nums:     []uint64{1234, 1235},
 			errIs:    errTransport,
 		},
 		{
@@ -259,6 +276,16 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 			},
 			nums:  []uint64{1234, 1235},
 			errIs: errElement,
+		},
+		{
+			name:     "element not found error",
+			trustRPC: true,
+			fill: func(b []rpc.BatchElem) {
+				*b[0].Result.(**RPCHeader) = rhdr1
+				b[1].Error = errors.New("header not found")
+			},
+			nums:  []uint64{1234, 1235},
+			errIs: ethereum.NotFound,
 		},
 		{
 			name:     "missing block",
@@ -275,7 +302,7 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 			fill: func(b []rpc.BatchElem) {
 				*b[0].Result.(**RPCHeader) = &rhdr2
 			},
-			nums:    []uint64{1234},
+			nums:    []uint64{1234, 1235},
 			errText: "does not match requested ID",
 		},
 		{
@@ -284,7 +311,7 @@ func TestL1Client_L1BlockRefsByNumbers(t *testing.T) {
 			fill: func(b []rpc.BatchElem) {
 				*b[0].Result.(**RPCHeader) = &wrongHash
 			},
-			nums:    []uint64{1234},
+			nums:    []uint64{1234, 1235},
 			errText: "failed to verify block hash",
 		},
 	}

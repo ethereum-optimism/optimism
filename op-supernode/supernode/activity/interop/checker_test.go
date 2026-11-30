@@ -112,6 +112,12 @@ func TestL1ConsistencyChecker_SameL1Chain(t *testing.T) {
 		c := newL1ConsistencyChecker(source).(*l1ByNumberChecker)
 		require.Nil(t, c.canonical)
 	})
+
+	t.Run("a short batch result is an error", func(t *testing.T) {
+		c := newL1ConsistencyChecker(shortL1Source{})
+		_, err := c.SameL1Chain(context.Background(), []eth.BlockID{{Hash: hashA, Number: 100}})
+		require.ErrorContains(t, err, "expected 1 L1 block refs, got 0")
+	})
 }
 
 // forkPerElementL1Source answers each element of a batch with the next of its
@@ -266,12 +272,6 @@ func TestL1ConsistencyChecker_FinalizedCache(t *testing.T) {
 		require.Equal(t, [][]uint64{{95, 105}, {105}}, src.fetched)
 	})
 
-	t.Run("a short batch result is an error", func(t *testing.T) {
-		c := newL1ConsistencyChecker(shortL1Source{})
-		_, err := c.SameL1Chain(ctx, []eth.BlockID{{Hash: hash(95), Number: 95}})
-		require.ErrorContains(t, err, "expected 1 L1 block refs, got 0")
-	})
-
 	t.Run("mismatch in a batch is detected", func(t *testing.T) {
 		now := time.Unix(1000, 0)
 		src := newSource(100)
@@ -293,7 +293,7 @@ func TestL1ConsistencyChecker_FinalizedCache(t *testing.T) {
 		same, err := c.SameL1Chain(ctx, []eth.BlockID{head, head, {}, head})
 		require.NoError(t, err)
 		require.True(t, same)
-		require.Equal(t, 1, src.byNumberCalls)
+		require.Equal(t, [][]uint64{{105}}, src.fetched)
 	})
 
 	t.Run("finality advances after the refresh interval", func(t *testing.T) {
