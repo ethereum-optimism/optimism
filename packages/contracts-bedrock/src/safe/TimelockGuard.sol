@@ -239,8 +239,8 @@ abstract contract TimelockGuard is BaseGuard {
     }
 
     /// @notice Internal helper function which can be overridden in a child contract to check if the
-    ///         guard's configuration is valid in the context of other extensions that are enabled
-    ///         on the Safe.
+    ///         guard's configuration is valid in the context of other extensions that are
+    ///         configured for the Safe.
     function _checkCombinedConfig(Safe _safe) internal view virtual;
 
     ////////////////////////////////////////////////////////////////
@@ -475,7 +475,7 @@ abstract contract TimelockGuard is BaseGuard {
         _resetCancellationThreshold(callingSafe);
         emit GuardConfigured(callingSafe, _timelockDelay);
 
-        // Verify that any other extensions which are enabled on the Safe are configured correctly.
+        // Verify that this configuration is valid with any other extension configured for the Safe.
         _checkCombinedConfig(callingSafe);
     }
 

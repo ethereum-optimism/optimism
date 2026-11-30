@@ -153,6 +153,83 @@ contract SaferSafes_Uncategorized_Test is SaferSafes_TestInit {
         vm.prank(address(safeInstance.safe));
         saferSafes.configureLivenessModule(moduleConfig);
     }
+
+    /// @notice Tests that a stored timelock delay still limits the liveness response period
+    ///         while the guard is disabled. Setting the guard again does not run the check, so
+    ///         the stored delay would apply unchecked.
+    function test_configure_livenessModuleGuardDisabledInvalidConfig_reverts() public {
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureTimelockGuard(7 days);
+
+        vm.prank(address(safeInstance.safe));
+        safeInstance.safe.setGuard(address(0));
+
+        LivenessModule2.ModuleConfig memory moduleConfig =
+            LivenessModule2.ModuleConfig({ livenessResponsePeriod: 13 days, fallbackOwner: fallbackOwner });
+
+        vm.expectRevert(SaferSafes.SaferSafes_InsufficientLivenessResponsePeriod.selector);
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureLivenessModule(moduleConfig);
+    }
+
+    /// @notice Tests that clearing the timelock guard removes its stored delay from the check.
+    function test_configure_livenessModuleGuardCleared_succeeds() public {
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureTimelockGuard(7 days);
+
+        vm.prank(address(safeInstance.safe));
+        safeInstance.safe.setGuard(address(0));
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.clearTimelockGuard();
+
+        LivenessModule2.ModuleConfig memory moduleConfig =
+            LivenessModule2.ModuleConfig({ livenessResponsePeriod: 13 days, fallbackOwner: fallbackOwner });
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureLivenessModule(moduleConfig);
+
+        assertEq(saferSafes.livenessSafeConfiguration(safeInstance.safe).livenessResponsePeriod, 13 days);
+    }
+
+    /// @notice Tests that a stored liveness response period still limits the timelock delay
+    ///         while the module is disabled. Enabling the module again does not run the check,
+    ///         so the stored period would apply unchecked.
+    function test_configure_timelockGuardModuleDisabledInvalidConfig_reverts() public {
+        LivenessModule2.ModuleConfig memory moduleConfig =
+            LivenessModule2.ModuleConfig({ livenessResponsePeriod: 13 days, fallbackOwner: fallbackOwner });
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureLivenessModule(moduleConfig);
+
+        vm.prank(address(safeInstance.safe));
+        safeInstance.safe.disableModule(address(0x1), address(saferSafes));
+
+        vm.expectRevert(SaferSafes.SaferSafes_InsufficientLivenessResponsePeriod.selector);
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureTimelockGuard(7 days);
+    }
+
+    /// @notice Tests that clearing the liveness module removes its stored response period from
+    ///         the check.
+    function test_configure_timelockGuardModuleCleared_succeeds() public {
+        LivenessModule2.ModuleConfig memory moduleConfig =
+            LivenessModule2.ModuleConfig({ livenessResponsePeriod: 13 days, fallbackOwner: fallbackOwner });
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureLivenessModule(moduleConfig);
+
+        vm.prank(address(safeInstance.safe));
+        safeInstance.safe.disableModule(address(0x1), address(saferSafes));
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.clearLivenessModule();
+
+        vm.prank(address(safeInstance.safe));
+        saferSafes.configureTimelockGuard(7 days);
+
+        assertEq(saferSafes.timelockDelay(safeInstance.safe), 7 days);
+    }
 }
 
 /// @title SaferSafes_ChangeOwnershipToFallback_Test
