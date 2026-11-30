@@ -1,26 +1,26 @@
 //! A task to consolidate the engine state.
 
 use crate::{
-    ConsolidateTaskError, DelegatedSafeHeads, EngineClient, EngineState, ExecutableEngineTask,
-    ImportedBlockSink,
+    ConsolidateTaskError, EngineClient, EngineState, ExecutableEngineTask, ImportedBlockSink,
+    SourceSafeHeads,
 };
 use async_trait::async_trait;
 use kona_genesis::RollupConfig;
 use kona_protocol::OpAttributesWithParent;
 use std::sync::Arc;
 
-/// Input for consolidation - either derived attributes or delegated safe heads
+/// Input for consolidation - either derived attributes or source safe heads
 #[derive(Debug, Clone)]
 pub enum ConsolidateInput {
     /// Consolidate based on derived attributes.
     Attributes(Box<OpAttributesWithParent>),
-    /// Derivation Delegation: consolidate onto the safe heads a derivation delegate reports.
-    Delegated(Box<DelegatedSafeHeads>),
+    /// Light CL mode: consolidate onto the safe heads a source reports.
+    Followed(Box<SourceSafeHeads>),
 }
 
-impl From<DelegatedSafeHeads> for ConsolidateInput {
-    fn from(heads: DelegatedSafeHeads) -> Self {
-        Self::Delegated(Box::new(heads))
+impl From<SourceSafeHeads> for ConsolidateInput {
+    fn from(heads: SourceSafeHeads) -> Self {
+        Self::Followed(Box::new(heads))
     }
 }
 
@@ -31,14 +31,14 @@ impl From<OpAttributesWithParent> for ConsolidateInput {
 }
 
 /// The [`ConsolidateTask`] attempts to consolidate the engine state
-/// using the specified derived attributes or delegated safe heads.
+/// using the specified derived attributes or source safe heads.
 #[derive(Debug, Clone)]
 pub struct ConsolidateTask {
     /// The engine client.
     pub client: Arc<EngineClient>,
     /// The [`RollupConfig`].
     pub cfg: Arc<RollupConfig>,
-    /// The input for consolidation (either derived attributes or delegated safe heads).
+    /// The input for consolidation (either derived attributes or source safe heads).
     pub input: ConsolidateInput,
     /// Where to hand the decoded block once the engine has canonicalized it.
     pub block_sink: Arc<dyn ImportedBlockSink>,
@@ -56,13 +56,13 @@ impl ConsolidateTask {
     }
 
     /// Attempts consolidation on the engine state: derived attributes against the execution
-    /// layer's block at their height, or delegated safe heads below the unsafe head.
+    /// layer's block at their height, or source safe heads below the unsafe head.
     pub async fn consolidate(&self, state: &mut EngineState) -> Result<(), ConsolidateTaskError> {
         match &self.input {
             ConsolidateInput::Attributes(attributes) => {
                 self.consolidate_derived(state, attributes).await
             }
-            ConsolidateInput::Delegated(heads) => self.consolidate_followed(state, heads).await,
+            ConsolidateInput::Followed(heads) => self.consolidate_followed(state, heads).await,
         }
     }
 }
@@ -80,7 +80,7 @@ impl ExecutableEngineTask for ConsolidateTask {
             ConsolidateInput::Attributes(attributes) => {
                 self.execute_derived(state, attributes).await
             }
-            ConsolidateInput::Delegated(heads) => self.execute_followed(state, heads).await,
+            ConsolidateInput::Followed(heads) => self.execute_followed(state, heads).await,
         }
     }
 }
@@ -90,7 +90,7 @@ mod tests {
     use super::*;
     use crate::{
         task_queue::tasks::consolidate::test_helpers::{RecordingSink, genesis_pinned_block},
-        test_utils::{delegated_safe_heads, test_engine_client},
+        test_utils::{source_safe_heads, test_engine_client},
     };
 
     use alloy_rpc_types_engine::{ForkchoiceUpdated, PayloadStatus, PayloadStatusEnum};
@@ -120,7 +120,7 @@ mod tests {
         };
         let sink = Arc::new(RecordingSink::default());
         let task =
-            ConsolidateTask::new(client, cfg, delegated_safe_heads(safe_l2, safe_l2), sink.clone());
+            ConsolidateTask::new(client, cfg, source_safe_heads(safe_l2, safe_l2), sink.clone());
 
         task.consolidate(&mut EngineState::default()).await.unwrap();
 

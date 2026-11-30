@@ -40,11 +40,10 @@ extern crate tracing;
 mod task_queue;
 pub use task_queue::{
     BuildTask, BuildTaskError, CanonicalizeTask, CanonicalizeTaskError, ConsolidateInput,
-    ConsolidateTask, ConsolidateTaskError, DelegatedSafeHeads, Engine, EngineBuildError,
-    EngineResetError, EngineTask, EngineTaskError, EngineTaskErrorSeverity, EngineTaskErrors,
-    ExecutableEngineTask, FinalizeBlockId, FinalizeTask, FinalizeTaskError,
-    InconsistentSafeHeadsError, InsertTask, InsertTaskError, SealTask, SealTaskError,
-    SynchronizeTaskError,
+    ConsolidateTask, ConsolidateTaskError, Engine, EngineBuildError, EngineResetError, EngineTask,
+    EngineTaskError, EngineTaskErrorSeverity, EngineTaskErrors, ExecutableEngineTask,
+    FinalizeBlockId, FinalizeTask, FinalizeTaskError, InconsistentSafeHeadsError, InsertTask,
+    InsertTaskError, SealTask, SealTaskError, SourceSafeHeads, SynchronizeTaskError,
 };
 
 mod attributes;

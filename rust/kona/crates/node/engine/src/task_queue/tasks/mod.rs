@@ -26,8 +26,8 @@ pub use canonicalize::{CanonicalizeTask, CanonicalizeTaskError};
 
 mod consolidate;
 pub use consolidate::{
-    ConsolidateInput, ConsolidateTask, ConsolidateTaskError, DelegatedSafeHeads,
-    InconsistentSafeHeadsError,
+    ConsolidateInput, ConsolidateTask, ConsolidateTaskError, InconsistentSafeHeadsError,
+    SourceSafeHeads,
 };
 
 mod finalize;

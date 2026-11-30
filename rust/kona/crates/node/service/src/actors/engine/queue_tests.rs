@@ -7,7 +7,7 @@ use alloy_rpc_types_engine::{
 use kona_engine::{
     EngineState, EngineSyncStateUpdate, FinalizeBlockId, NoopBlockSink, ResetRequest,
     test_utils::{
-        RpcMock, TestEngineStateBuilder, TestRpcBlock, delegated_safe_heads, expect_sync_start,
+        RpcMock, TestEngineStateBuilder, TestRpcBlock, expect_sync_start, source_safe_heads,
         test_block_info, test_engine_client, test_l2_block, test_rpc_block,
     },
 };
@@ -117,7 +117,7 @@ async fn delegated_safe_head_is_sent_on_every_poll() {
     // accepts the next poll.
     for _ in 0..3 {
         requests
-            .send(EngineActorRequest::ProcessSafeL2Signal(delegated_safe_heads(
+            .send(EngineActorRequest::ProcessSafeL2Signal(source_safe_heads(
                 delegated_safe_head,
                 delegated_safe_head,
             )))
@@ -176,7 +176,7 @@ async fn delegated_poll_during_el_sync_moves_safe_labels_and_skips_finalization(
     // One poll: the safe head, then the finalized block pinned by hash. Each step drains the
     // previous request's task and then accepts the next request.
     requests
-        .send(EngineActorRequest::ProcessSafeL2Signal(delegated_safe_heads(
+        .send(EngineActorRequest::ProcessSafeL2Signal(source_safe_heads(
             delegated_safe_head,
             delegated_safe_head,
         )))
@@ -323,7 +323,7 @@ async fn finalization_target_survives_resets_below_it(#[case] target_kind: Targe
     actor.step().await.unwrap();
     assert!(second_reset_result.try_recv().unwrap().is_ok());
     requests
-        .send(EngineActorRequest::ProcessSafeL2Signal(delegated_safe_heads(
+        .send(EngineActorRequest::ProcessSafeL2Signal(source_safe_heads(
             restored_safe,
             restored_safe,
         )))

@@ -5,8 +5,8 @@ use alloy_primitives::B256;
 use async_trait::async_trait;
 use kona_derive::test_utils::TestChainProvider;
 use kona_engine::{
-    ConsolidateInput, DelegatedSafeHeads, EngineState, EngineSyncState, EngineSyncStateUpdate,
-    FinalizeBlockId,
+    ConsolidateInput, EngineState, EngineSyncState, EngineSyncStateUpdate, FinalizeBlockId,
+    SourceSafeHeads,
 };
 use kona_protocol::{BlockInfo, L2BlockInfo, SyncStatus};
 use rstest::rstest;
@@ -109,14 +109,14 @@ impl Harness {
 enum Forwarded {
     Finalized(FinalizeBlockId),
     Other(String),
-    Safe(Box<DelegatedSafeHeads>),
+    Safe(Box<SourceSafeHeads>),
 }
 
 impl From<EngineActorRequest> for Forwarded {
     fn from(request: EngineActorRequest) -> Self {
         match request {
             EngineActorRequest::ProcessFinalizedL2Block(finalized) => Self::Finalized(*finalized),
-            EngineActorRequest::ProcessSafeL2Signal(ConsolidateInput::Delegated(heads)) => {
+            EngineActorRequest::ProcessSafeL2Signal(ConsolidateInput::Followed(heads)) => {
                 Self::Safe(heads)
             }
             other => Self::Other(format!("{other:?}")),
@@ -128,7 +128,7 @@ impl From<EngineActorRequest> for Forwarded {
 fn forwarded_for(status: &SyncStatus) -> Vec<Forwarded> {
     vec![
         Forwarded::Safe(Box::new(
-            DelegatedSafeHeads::try_new(status.local_safe_l2, status.safe_l2).unwrap(),
+            SourceSafeHeads::new(status.local_safe_l2, status.safe_l2).unwrap(),
         )),
         Forwarded::Finalized(FinalizeBlockId::ByHash(status.finalized_l2.block_info.id())),
     ]
@@ -438,7 +438,7 @@ async fn poll_forwards_local_safe_and_cross_safe_heads_separately(
     harness.actor.step().await.unwrap();
 
     let expected_heads =
-        DelegatedSafeHeads::try_new(l2_block(local_safe, SAFE_ORIGIN), l2_block(safe, SAFE_ORIGIN))
+        SourceSafeHeads::new(l2_block(local_safe, SAFE_ORIGIN), l2_block(safe, SAFE_ORIGIN))
             .unwrap();
     assert_eq!(harness.forwarded()[0], Forwarded::Safe(Box::new(expected_heads)));
 }

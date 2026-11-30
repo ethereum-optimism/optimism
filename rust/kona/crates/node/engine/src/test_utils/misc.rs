@@ -1,4 +1,4 @@
-use crate::{ConsolidateInput, DelegatedSafeHeads};
+use crate::{ConsolidateInput, SourceSafeHeads};
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
 use kona_protocol::{BlockInfo, L2BlockInfo};
@@ -19,11 +19,8 @@ pub fn test_block_info(number: u64) -> L2BlockInfo {
 
 /// Delegated safe heads as a consolidation input. Pass the same block twice for the heads of a
 /// delegate before interop.
-pub fn delegated_safe_heads(
-    local_safe_head: L2BlockInfo,
-    safe_head: L2BlockInfo,
-) -> ConsolidateInput {
-    DelegatedSafeHeads::try_new(local_safe_head, safe_head)
+pub fn source_safe_heads(local_safe_head: L2BlockInfo, safe_head: L2BlockInfo) -> ConsolidateInput {
+    SourceSafeHeads::new(local_safe_head, safe_head)
         .expect("the cross-safe head must be at or below the local-safe head, on its chain")
         .into()
 }
