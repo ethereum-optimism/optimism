@@ -161,36 +161,38 @@ use kona_protocol::L2BlockInfo;
 
 impl ConsolidateTask {
     /// Follows safe heads a source reports. They are injected by the derivation actor while it
-    /// follows the source, and are not coordinated with the engine actor's heads. The scenario is
-    /// picked by where `LS'` sits: behind `LS` (scenario 3), below `U` (scenario 2), or at or above
-    /// `U` (scenario 1).
+    /// follows the source, and are not coordinated with the engine actor's heads. Where `LS'` sits
+    /// picks the scenario of the module docs, by block numbers alone: whether the blocks are on the
+    /// follower's chain is for the scenario to find out.
     pub(super) async fn execute_followed(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let local_safe_number = source.local_safe_head().block_info.number;
         state.sync_state.ensure_respects_finality(source.local_safe_head().block_info.id())?;
+        let engine = &state.sync_state;
         // Labels with the unsafe head below the safe labels take the paths below, which move them
         // back into order; ignoring a lagging source would keep them broken until a finalization
         // above the unsafe head fails.
-        let unsafe_number = state.sync_state.unsafe_head().block_info.number;
-        let are_labels_consistent = unsafe_number >=
-            state.sync_state.local_safe_head().block_info.number &&
-            unsafe_number >= state.sync_state.safe_head().block_info.number;
-        if are_labels_consistent &&
-            local_safe_number < state.sync_state.local_safe_head().block_info.number
+        let are_engine_labels_in_order = engine.unsafe_head().block_info.number >=
+            engine.local_safe_head().block_info.number &&
+            engine.unsafe_head().block_info.number >= engine.safe_head().block_info.number;
+        if are_engine_labels_in_order &&
+            source.local_safe_head().block_info.number <
+                engine.local_safe_head().block_info.number
         {
-            self.follow_lagging_source_safe_heads(state, source).await
-        } else if local_safe_number < state.sync_state.unsafe_head().block_info.number {
-            self.consolidate_followed(state, source).await
+            self.source_behind(state, source).await
+        } else if source.local_safe_head().block_info.number <
+            engine.unsafe_head().block_info.number
+        {
+            self.gossip_ahead(state, source).await
         } else {
-            self.extend_onto_source_safe_heads(state, source).await
+            self.source_ahead(state, source).await
         }
     }
 
-    /// Consolidates source safe heads below the unsafe head against the execution layer's block
-    /// at the local-safe head's height.
+    /// Scenario 2, gossip is ahead of the source: consolidates source safe heads below the unsafe
+    /// head against the execution layer's block at the local-safe head's height.
     #[tracing::instrument(
         name = "consolidate",
         target = "engine",
@@ -198,7 +200,7 @@ impl ConsolidateTask {
         skip_all,
         fields(number = source.local_safe_head().block_info.number)
     )]
-    pub(super) async fn consolidate_followed(
+    pub(super) async fn gossip_ahead(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
@@ -462,10 +464,11 @@ impl ConsolidateTask {
         self.reconcile_to_source_safe_heads(state, source, Some(safe_head)).await
     }
 
-    /// Moves the engine to source safe heads at or above the unsafe head. Only the unsafe head
-    /// itself or its child extends the engine's chain; any other local-safe head has unknown
-    /// ancestry and reorgs, so the safe label follows it and stays an ancestor of the new head.
-    async fn extend_onto_source_safe_heads(
+    /// Scenario 1, the source is at or ahead of `U`: moves the engine to source safe heads at or
+    /// above the unsafe head. Only the unsafe head itself or its child extends the engine's chain;
+    /// any other local-safe head has unknown ancestry and reorgs, so the safe label follows it and
+    /// stays an ancestor of the new head.
+    async fn source_ahead(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
@@ -558,12 +561,12 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// Follows source safe heads below the engine's local-safe head. Only a different block at
-    /// that height in a synced execution layer proves divergence and reorgs; otherwise the
-    /// cross-safe head may only move the safe label. After an L1 reorg on the source whose fork
-    /// point is above its reported head, the labels stay on the abandoned blocks until it passes
-    /// that point.
-    async fn follow_lagging_source_safe_heads(
+    /// Scenario 3, the source is behind: follows source safe heads below the engine's local-safe
+    /// head. Only a different block at that height in a synced execution layer proves divergence
+    /// and reorgs; otherwise the cross-safe head may only move the safe label. After an L1 reorg on
+    /// the source whose fork point is above its reported head, the labels stay on the abandoned
+    /// blocks until it passes that point.
+    async fn source_behind(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,

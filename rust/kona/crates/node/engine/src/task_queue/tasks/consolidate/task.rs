@@ -62,7 +62,7 @@ impl ConsolidateTask {
             ConsolidateInput::Attributes(attributes) => {
                 self.consolidate_derived(state, attributes).await
             }
-            ConsolidateInput::Followed(heads) => self.consolidate_followed(state, heads).await,
+            ConsolidateInput::Followed(heads) => self.gossip_ahead(state, heads).await,
         }
     }
 }
