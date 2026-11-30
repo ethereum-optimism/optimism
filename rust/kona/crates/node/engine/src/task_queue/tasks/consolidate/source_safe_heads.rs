@@ -71,17 +71,20 @@ impl SourceSafeHeads {
         self.cross_safe_head
     }
 
-    /// The cross-safe head when it is above `current_safe_head`, and `None` otherwise: a
-    /// cross-safe head at or below the safe label leaves it where it is.
-    pub(crate) const fn advancing_cross_safe_head(
+    /// The follower's new cross-safe label, once its local-safe label is `new_local_safe`: this
+    /// cross-safe head when it is above the follower's `engine_cross_safe`, or when
+    /// `engine_cross_safe` would otherwise sit above `new_local_safe`, even though this cross-safe
+    /// head is lower then. `None` keeps `engine_cross_safe`.
+    pub(crate) const fn cross_safe_update(
         &self,
-        current_safe_head: &L2BlockInfo,
+        engine_cross_safe: &L2BlockInfo,
+        new_local_safe: &L2BlockInfo,
     ) -> Option<L2BlockInfo> {
-        if self.cross_safe_head.block_info.number > current_safe_head.block_info.number {
-            Some(self.cross_safe_head)
-        } else {
-            None
-        }
+        let is_source_ahead =
+            self.cross_safe_head.block_info.number > engine_cross_safe.block_info.number;
+        let would_break_label_order =
+            engine_cross_safe.block_info.number > new_local_safe.block_info.number;
+        if is_source_ahead || would_break_label_order { Some(self.cross_safe_head) } else { None }
     }
 }
 
@@ -126,17 +129,23 @@ mod tests {
         assert_eq!(heads.is_ok(), accepted, "got {heads:?}");
     }
 
-    /// Only a cross-safe head strictly above the safe label advances it.
+    /// With the cross-safe label at 7, a cross-safe head strictly above it replaces it; one at or
+    /// below it replaces it only when the label would otherwise sit above the new local-safe label.
     #[rstest]
-    #[case::above(8, true)]
-    #[case::same_height(7, false)]
-    #[case::below(6, false)]
-    fn advancing_cross_safe_head_requires_a_higher_block(
-        #[case] safe: u64,
-        #[case] advances: bool,
+    #[case::above(8, 10, true)]
+    #[case::same_height(7, 10, false)]
+    #[case::below(6, 10, false)]
+    #[case::below_with_the_label_above_the_local_safe_label(6, 6, true)]
+    fn cross_safe_update_moves_up_or_below_the_local_safe_label(
+        #[case] source_cross_safe: u64,
+        #[case] local_safe: u64,
+        #[case] updates: bool,
     ) {
-        let heads = SourceSafeHeads::new(test_block_info(10), test_block_info(safe)).unwrap();
+        let heads =
+            SourceSafeHeads::new(test_block_info(10), test_block_info(source_cross_safe)).unwrap();
 
-        assert_eq!(heads.advancing_cross_safe_head(&test_block_info(7)).is_some(), advances);
+        let update = heads.cross_safe_update(&test_block_info(7), &test_block_info(local_safe));
+
+        assert_eq!(update.is_some(), updates);
     }
 }
