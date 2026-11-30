@@ -292,7 +292,12 @@ impl ConsolidateTask {
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
         let local_safe = source.local_safe_head().block_info;
-        let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
+        // Without `E`, the execution layer's block may predate a sync and proves nothing.
+        let el_hash = if state.el_applied_last_forkchoice {
+            self.el_block_hash(local_safe.number).await?
+        } else {
+            None
+        };
         if let Some(el_hash) = el_hash &&
             el_hash != local_safe.hash
         {
@@ -308,6 +313,7 @@ impl ConsolidateTask {
             debug!(
                 target: "engine",
                 ?source,
+                ?el_hash,
                 engine_cross_safe_number = state.sync_state.safe_head().block_info.number,
                 "The source is behind, and its cross-safe head isn't above the safe head; no label changes"
             );
@@ -416,31 +422,14 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// The hash of the execution layer's canonical block at `number`, only while that chain is the
-    /// engine's: the execution layer applied the engine's last forkchoice, and `number` is at or
-    /// below the unsafe head. Otherwise its canonical blocks may predate a sync, or sit above a
-    /// rewound unsafe head, and prove nothing, so `None` without a lookup.
-    async fn el_canonical_hash_at(
-        &self,
-        state: &EngineState,
-        number: u64,
-    ) -> Result<Option<B256>, ConsolidateTaskError> {
-        let is_el_canonical_chain_current = state.el_applied_last_forkchoice &&
-            number <= state.sync_state.unsafe_head().block_info.number;
-        if is_el_canonical_chain_current { self.el_block_hash(number).await } else { Ok(None) }
-    }
-
     /// The hash of the execution layer's canonical block at `number`, or `None` when it has none
     /// there. Only the hash is needed, so the block is fetched without its transactions.
     async fn el_block_hash(&self, number: u64) -> Result<Option<B256>, ConsolidateTaskError> {
-        debug!(target: "engine", number, "Looking up the execution layer's block hash");
         let block = self.client.get_l2_block(number.into()).await.map_err(|err| {
             warn!(target: "engine", ?err, number, "Failed to look up the execution layer's block");
             ConsolidateTaskError::FailedToFetchSourceSafeBlock(number)
         })?;
-        let el_hash = block.map(|block| block.header.hash);
-        debug!(target: "engine", number, ?el_hash, "Looked up the execution layer's block hash");
-        Ok(el_hash)
+        Ok(block.map(|block| block.header.hash))
     }
 }
 
