@@ -191,6 +191,36 @@ impl ConsolidateTask {
         }
     }
 
+    /// Scenario 1, the source is at or ahead of `U`: moves the engine to source safe heads at or
+    /// above the unsafe head. Only the unsafe head itself or its child extends the engine's chain;
+    /// any other local-safe head has unknown ancestry and reorgs, so the safe label follows it and
+    /// stays an ancestor of the new head.
+    async fn source_ahead(
+        &self,
+        state: &mut EngineState,
+        source: &SourceSafeHeads,
+    ) -> Result<(), ConsolidateTaskError> {
+        let unsafe_head = state.sync_state.unsafe_head().block_info;
+        let local_safe = source.local_safe_head().block_info;
+        let is_at_unsafe_height = local_safe.number == unsafe_head.number;
+        if is_at_unsafe_height && local_safe.hash != unsafe_head.hash {
+            return self.reorg_onto_source_safe_heads(state, source).await;
+        }
+        let is_child_of_unsafe_head = local_safe.number == unsafe_head.number + 1 &&
+            local_safe.parent_hash == unsafe_head.hash;
+        let is_unproven_extension = !is_at_unsafe_height && !is_child_of_unsafe_head;
+        let would_lower_safe_label = source.cross_safe_head().block_info.number <
+            state.sync_state.safe_head().block_info.number;
+        if is_unproven_extension &&
+            !(would_lower_safe_label && self.is_safe_label_on_el_chain(state).await?)
+        {
+            return self.reorg_onto_source_safe_heads(state, source).await;
+        }
+
+        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
+        self.reconcile_to_source_safe_heads(state, source, safe_head).await
+    }
+
     /// Scenario 2, gossip is ahead of the source: consolidates source safe heads below the unsafe
     /// head against the execution layer's block at the local-safe head's height.
     #[tracing::instrument(
@@ -278,138 +308,60 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// The hash of the execution layer's canonical block at `number`, or `None` when it has none
-    /// there. Only the hash is needed, so the block is fetched without its transactions.
-    async fn el_block_hash(&self, number: u64) -> Result<Option<B256>, ConsolidateTaskError> {
-        debug!(target: "engine", number, "Looking up the execution layer's block hash");
-        let block = self.client.get_l2_block(number.into()).await.map_err(|err| {
-            warn!(target: "engine", ?err, number, "Failed to look up the execution layer's block");
-            ConsolidateTaskError::FailedToFetchSourceSafeBlock(number)
-        })?;
-        let el_hash = block.map(|block| block.header.hash);
-        debug!(target: "engine", number, ?el_hash, "Looked up the execution layer's block hash");
-        Ok(el_hash)
-    }
-
-    /// The hash of the engine's unsafe or established finalized head at `number`, if one sits at
-    /// that height. Only these two pin the engine's chain: the unsafe head is the head the
-    /// execution layer follows, and finality cannot move, while the safe labels can stay on blocks
-    /// that a source's reorg abandoned.
-    fn chain_pinning_label_hash_at(state: &EngineState, number: u64) -> Option<B256> {
-        let sync_state = &state.sync_state;
-        Some(sync_state.unsafe_head())
-            .filter(|unsafe_head| *unsafe_head != L2BlockInfo::default())
-            .map(|unsafe_head| unsafe_head.block_info.id())
-            .into_iter()
-            .chain(sync_state.established_finalized_head())
-            .find(|label| label.number == number)
-            .map(|label| label.hash)
-    }
-
-    /// The safe label when the cross-safe head cannot be checked against the engine's chain: the
-    /// cross-safe head only when it respects finality and advances the label.
-    fn unverified_advancing_safe_head(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Option<L2BlockInfo> {
-        Self::check_cross_safe_finality(state, source)
-            .ok()
-            .and_then(|()| source.advancing_cross_safe_head(&state.sync_state.safe_head()))
-    }
-
-    /// The one check of the source's cross-safe head against finality.
-    fn check_cross_safe_finality(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<(), FinalityViolation> {
-        state.sync_state.ensure_respects_finality(source.cross_safe_head().block_info.id())
-    }
-
-    /// The safe label when the unsafe head moves onto a chain the current safe label is not proven
-    /// to be on: the cross-safe head, clamped to the finalized head; a conflict with finality
-    /// skips.
-    fn safe_label_off_engine_chain(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<L2BlockInfo, ConsolidateTaskError> {
-        match Self::check_cross_safe_finality(state, source) {
-            Ok(()) => Ok(source.cross_safe_head()),
-            Err(FinalityViolation::BehindFinalizedHead { .. }) => {
-                Ok(state.sync_state.finalized_head())
-            }
-            Err(violation @ FinalityViolation::ConflictsWithFinalizedHead { .. }) => {
-                Err(violation.into())
-            }
-        }
-    }
-
-    /// The safe label for source safe heads whose local-safe head is on the engine's chain: the
-    /// cross-safe head when it advances the label, or when it replaces, at the label's height, a
-    /// safe label that a reorg left on abandoned blocks, and `None`, which keeps the label.
-    async fn safe_label_on_engine_chain(
+    /// Scenario 3, the source is behind: follows source safe heads below the engine's local-safe
+    /// head. Only a different block at that height in a synced execution layer proves divergence
+    /// and reorgs; otherwise the cross-safe head may only move the safe label. After an L1 reorg on
+    /// the source whose fork point is above its reported head, the labels stay on the abandoned
+    /// blocks until it passes that point.
+    async fn source_behind(
         &self,
-        state: &EngineState,
+        state: &mut EngineState,
         source: &SourceSafeHeads,
-    ) -> Result<Option<L2BlockInfo>, ConsolidateTaskError> {
-        if let Err(violation) = Self::check_cross_safe_finality(state, source) {
-            debug!(target: "engine", %violation, ?source, "Delegated cross-safe head breaks finality; keeping the safe label");
-            return Ok(None);
-        }
-        let safe = state.sync_state.safe_head();
-        let cross_safe = source.cross_safe_head();
-        // Below the safe label the cross-safe head can neither advance nor replace it.
-        if cross_safe.block_info.number < safe.block_info.number {
-            return Ok(None);
-        }
-
-        let is_known_on_engine_chain = cross_safe.block_info.id() ==
-            source.local_safe_head().block_info.id() ||
-            cross_safe.block_info.id() == safe.block_info.id();
-        let chain_hash = if is_known_on_engine_chain {
-            Some(cross_safe.block_info.hash)
-        } else {
-            self.engine_chain_hash_at(state, cross_safe.block_info.number).await?
+    ) -> Result<(), ConsolidateTaskError> {
+        let local_safe = source.local_safe_head().block_info;
+        let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
+        let safe_head = match el_hash {
+            Some(el_hash) if el_hash != local_safe.hash => {
+                debug!(target: "engine", ?source, %el_hash, "Delegated local-safe head behind the engine's diverges from the execution layer");
+                return self.reorg_onto_source_safe_heads(state, source).await;
+            }
+            Some(_) => self.safe_label_on_engine_chain(state, source).await?,
+            None => Self::unverified_advancing_safe_head(state, source),
         };
-        if chain_hash.is_some_and(|hash| hash != cross_safe.block_info.hash) {
-            debug!(target: "engine", ?source, "Delegated cross-safe head is not on the chain of its local-safe head; keeping the safe label");
-            return Ok(None);
-        }
-        let is_proven_on_engine_chain = chain_hash.is_some();
-        let replaces_stale_safe_label = is_proven_on_engine_chain &&
-            cross_safe.block_info.number == safe.block_info.number &&
-            cross_safe.block_info.hash != safe.block_info.hash;
-        Ok(if replaces_stale_safe_label {
-            Some(cross_safe)
-        } else {
-            source.advancing_cross_safe_head(&safe)
-        })
+        let Some(safe_head) = safe_head else {
+            debug!(
+                target: "engine",
+                ?source,
+                local_safe_number = state.sync_state.local_safe_head().block_info.number,
+                "Ignoring delegated safe source behind the local-safe head"
+            );
+            return Ok(());
+        };
+        self.apply_source_safe_heads(
+            state,
+            source,
+            EngineSyncStateUpdate { safe_head: Some(safe_head), ..Default::default() },
+            "Updated safe head from a delegate behind the local-safe head",
+        )
+        .await
     }
 
-    /// The hash of the engine's chain at `number`: its unsafe or finalized head when one sits
-    /// there, and otherwise the execution layer's canonical block. `None` when nothing can tell.
-    async fn engine_chain_hash_at(
+    /// Reorgs the engine onto source safe heads whose chain differs from the engine's, moving
+    /// the safe label to the cross-safe head even when lower, since the old safe block may be on
+    /// the abandoned chain, or to the finalized head when the cross-safe head is below it.
+    async fn reorg_onto_source_safe_heads(
         &self,
-        state: &EngineState,
-        number: u64,
-    ) -> Result<Option<B256>, ConsolidateTaskError> {
-        if let Some(label_hash) = Self::chain_pinning_label_hash_at(state, number) {
-            return Ok(Some(label_hash));
-        }
-        self.el_canonical_hash_at(state, number).await
-    }
-
-    /// The hash of the execution layer's canonical block at `number`, only while that chain is the
-    /// engine's: the execution layer applied the engine's last forkchoice, and `number` is at or
-    /// below the unsafe head. Otherwise its canonical blocks may predate a sync, or sit above a
-    /// rewound unsafe head, and prove nothing, so `None` without a lookup.
-    async fn el_canonical_hash_at(
-        &self,
-        state: &EngineState,
-        number: u64,
-    ) -> Result<Option<B256>, ConsolidateTaskError> {
-        let is_el_canonical_chain_current = state.el_applied_last_forkchoice &&
-            number <= state.sync_state.unsafe_head().block_info.number;
-        if is_el_canonical_chain_current { self.el_block_hash(number).await } else { Ok(None) }
+        state: &mut EngineState,
+        source: &SourceSafeHeads,
+    ) -> Result<(), ConsolidateTaskError> {
+        let safe_head = Self::safe_label_off_engine_chain(state, source)?;
+        warn!(
+            target: "engine",
+            local_safe_l2 = %source.local_safe_head(),
+            %safe_head,
+            "Reorging onto the delegate's chain"
+        );
+        self.reconcile_to_source_safe_heads(state, source, Some(safe_head)).await
     }
 
     /// Moves the unsafe and local-safe heads to the source's local-safe head, and the safe label
@@ -444,66 +396,6 @@ impl ConsolidateTask {
             "Updated safe head via follow safe",
         )
         .await
-    }
-
-    /// Reorgs the engine onto source safe heads whose chain differs from the engine's, moving
-    /// the safe label to the cross-safe head even when lower, since the old safe block may be on
-    /// the abandoned chain, or to the finalized head when the cross-safe head is below it.
-    async fn reorg_onto_source_safe_heads(
-        &self,
-        state: &mut EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<(), ConsolidateTaskError> {
-        let safe_head = Self::safe_label_off_engine_chain(state, source)?;
-        warn!(
-            target: "engine",
-            local_safe_l2 = %source.local_safe_head(),
-            %safe_head,
-            "Reorging onto the delegate's chain"
-        );
-        self.reconcile_to_source_safe_heads(state, source, Some(safe_head)).await
-    }
-
-    /// Scenario 1, the source is at or ahead of `U`: moves the engine to source safe heads at or
-    /// above the unsafe head. Only the unsafe head itself or its child extends the engine's chain;
-    /// any other local-safe head has unknown ancestry and reorgs, so the safe label follows it and
-    /// stays an ancestor of the new head.
-    async fn source_ahead(
-        &self,
-        state: &mut EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<(), ConsolidateTaskError> {
-        let unsafe_head = state.sync_state.unsafe_head().block_info;
-        let local_safe = source.local_safe_head().block_info;
-        let is_at_unsafe_height = local_safe.number == unsafe_head.number;
-        if is_at_unsafe_height && local_safe.hash != unsafe_head.hash {
-            return self.reorg_onto_source_safe_heads(state, source).await;
-        }
-        let is_child_of_unsafe_head = local_safe.number == unsafe_head.number + 1 &&
-            local_safe.parent_hash == unsafe_head.hash;
-        let is_unproven_extension = !is_at_unsafe_height && !is_child_of_unsafe_head;
-        let would_lower_safe_label = source.cross_safe_head().block_info.number <
-            state.sync_state.safe_head().block_info.number;
-        if is_unproven_extension &&
-            !(would_lower_safe_label && self.is_safe_label_on_el_chain(state).await?)
-        {
-            return self.reorg_onto_source_safe_heads(state, source).await;
-        }
-
-        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
-        self.reconcile_to_source_safe_heads(state, source, safe_head).await
-    }
-
-    /// Whether the execution layer's canonical chain holds the engine's safe label. A local-safe
-    /// head several blocks above the unsafe head has ancestry the engine cannot check, but a
-    /// source catching up builds on the safe label the execution layer holds, so that label stays
-    /// rather than dropping to a lower cross-safe head.
-    async fn is_safe_label_on_el_chain(
-        &self,
-        state: &EngineState,
-    ) -> Result<bool, ConsolidateTaskError> {
-        let safe = state.sync_state.safe_head().block_info;
-        Ok(self.el_canonical_hash_at(state, safe.number).await? == Some(safe.hash))
     }
 
     /// Moves the safe labels to a source's local-safe head that the syncing execution layer does
@@ -561,42 +453,150 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// Scenario 3, the source is behind: follows source safe heads below the engine's local-safe
-    /// head. Only a different block at that height in a synced execution layer proves divergence
-    /// and reorgs; otherwise the cross-safe head may only move the safe label. After an L1 reorg on
-    /// the source whose fork point is above its reported head, the labels stay on the abandoned
-    /// blocks until it passes that point.
-    async fn source_behind(
+    /// The safe label for source safe heads whose local-safe head is on the engine's chain: the
+    /// cross-safe head when it advances the label, or when it replaces, at the label's height, a
+    /// safe label that a reorg left on abandoned blocks, and `None`, which keeps the label.
+    async fn safe_label_on_engine_chain(
         &self,
-        state: &mut EngineState,
+        state: &EngineState,
         source: &SourceSafeHeads,
-    ) -> Result<(), ConsolidateTaskError> {
-        let local_safe = source.local_safe_head().block_info;
-        let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
-        let safe_head = match el_hash {
-            Some(el_hash) if el_hash != local_safe.hash => {
-                debug!(target: "engine", ?source, %el_hash, "Delegated local-safe head behind the engine's diverges from the execution layer");
-                return self.reorg_onto_source_safe_heads(state, source).await;
+    ) -> Result<Option<L2BlockInfo>, ConsolidateTaskError> {
+        if let Err(violation) = Self::check_cross_safe_finality(state, source) {
+            debug!(target: "engine", %violation, ?source, "Delegated cross-safe head breaks finality; keeping the safe label");
+            return Ok(None);
+        }
+        let safe = state.sync_state.safe_head();
+        let cross_safe = source.cross_safe_head();
+        // Below the safe label the cross-safe head can neither advance nor replace it.
+        if cross_safe.block_info.number < safe.block_info.number {
+            return Ok(None);
+        }
+
+        let is_known_on_engine_chain = cross_safe.block_info.id() ==
+            source.local_safe_head().block_info.id() ||
+            cross_safe.block_info.id() == safe.block_info.id();
+        let chain_hash = if is_known_on_engine_chain {
+            Some(cross_safe.block_info.hash)
+        } else {
+            self.engine_chain_hash_at(state, cross_safe.block_info.number).await?
+        };
+        if chain_hash.is_some_and(|hash| hash != cross_safe.block_info.hash) {
+            debug!(target: "engine", ?source, "Delegated cross-safe head is not on the chain of its local-safe head; keeping the safe label");
+            return Ok(None);
+        }
+        let is_proven_on_engine_chain = chain_hash.is_some();
+        let replaces_stale_safe_label = is_proven_on_engine_chain &&
+            cross_safe.block_info.number == safe.block_info.number &&
+            cross_safe.block_info.hash != safe.block_info.hash;
+        Ok(if replaces_stale_safe_label {
+            Some(cross_safe)
+        } else {
+            source.advancing_cross_safe_head(&safe)
+        })
+    }
+
+    /// The safe label when the cross-safe head cannot be checked against the engine's chain: the
+    /// cross-safe head only when it respects finality and advances the label.
+    fn unverified_advancing_safe_head(
+        state: &EngineState,
+        source: &SourceSafeHeads,
+    ) -> Option<L2BlockInfo> {
+        Self::check_cross_safe_finality(state, source)
+            .ok()
+            .and_then(|()| source.advancing_cross_safe_head(&state.sync_state.safe_head()))
+    }
+
+    /// The safe label when the unsafe head moves onto a chain the current safe label is not proven
+    /// to be on: the cross-safe head, clamped to the finalized head; a conflict with finality
+    /// skips.
+    fn safe_label_off_engine_chain(
+        state: &EngineState,
+        source: &SourceSafeHeads,
+    ) -> Result<L2BlockInfo, ConsolidateTaskError> {
+        match Self::check_cross_safe_finality(state, source) {
+            Ok(()) => Ok(source.cross_safe_head()),
+            Err(FinalityViolation::BehindFinalizedHead { .. }) => {
+                Ok(state.sync_state.finalized_head())
             }
-            Some(_) => self.safe_label_on_engine_chain(state, source).await?,
-            None => Self::unverified_advancing_safe_head(state, source),
-        };
-        let Some(safe_head) = safe_head else {
-            debug!(
-                target: "engine",
-                ?source,
-                local_safe_number = state.sync_state.local_safe_head().block_info.number,
-                "Ignoring delegated safe source behind the local-safe head"
-            );
-            return Ok(());
-        };
-        self.apply_source_safe_heads(
-            state,
-            source,
-            EngineSyncStateUpdate { safe_head: Some(safe_head), ..Default::default() },
-            "Updated safe head from a delegate behind the local-safe head",
-        )
-        .await
+            Err(violation @ FinalityViolation::ConflictsWithFinalizedHead { .. }) => {
+                Err(violation.into())
+            }
+        }
+    }
+
+    /// The one check of the source's cross-safe head against finality.
+    fn check_cross_safe_finality(
+        state: &EngineState,
+        source: &SourceSafeHeads,
+    ) -> Result<(), FinalityViolation> {
+        state.sync_state.ensure_respects_finality(source.cross_safe_head().block_info.id())
+    }
+
+    /// Whether the execution layer's canonical chain holds the engine's safe label. A local-safe
+    /// head several blocks above the unsafe head has ancestry the engine cannot check, but a
+    /// source catching up builds on the safe label the execution layer holds, so that label stays
+    /// rather than dropping to a lower cross-safe head.
+    async fn is_safe_label_on_el_chain(
+        &self,
+        state: &EngineState,
+    ) -> Result<bool, ConsolidateTaskError> {
+        let safe = state.sync_state.safe_head().block_info;
+        Ok(self.el_canonical_hash_at(state, safe.number).await? == Some(safe.hash))
+    }
+
+    /// The hash of the engine's chain at `number`: its unsafe or finalized head when one sits
+    /// there, and otherwise the execution layer's canonical block. `None` when nothing can tell.
+    async fn engine_chain_hash_at(
+        &self,
+        state: &EngineState,
+        number: u64,
+    ) -> Result<Option<B256>, ConsolidateTaskError> {
+        if let Some(label_hash) = Self::chain_pinning_label_hash_at(state, number) {
+            return Ok(Some(label_hash));
+        }
+        self.el_canonical_hash_at(state, number).await
+    }
+
+    /// The hash of the engine's unsafe or established finalized head at `number`, if one sits at
+    /// that height. Only these two pin the engine's chain: the unsafe head is the head the
+    /// execution layer follows, and finality cannot move, while the safe labels can stay on blocks
+    /// that a source's reorg abandoned.
+    fn chain_pinning_label_hash_at(state: &EngineState, number: u64) -> Option<B256> {
+        let sync_state = &state.sync_state;
+        Some(sync_state.unsafe_head())
+            .filter(|unsafe_head| *unsafe_head != L2BlockInfo::default())
+            .map(|unsafe_head| unsafe_head.block_info.id())
+            .into_iter()
+            .chain(sync_state.established_finalized_head())
+            .find(|label| label.number == number)
+            .map(|label| label.hash)
+    }
+
+    /// The hash of the execution layer's canonical block at `number`, only while that chain is the
+    /// engine's: the execution layer applied the engine's last forkchoice, and `number` is at or
+    /// below the unsafe head. Otherwise its canonical blocks may predate a sync, or sit above a
+    /// rewound unsafe head, and prove nothing, so `None` without a lookup.
+    async fn el_canonical_hash_at(
+        &self,
+        state: &EngineState,
+        number: u64,
+    ) -> Result<Option<B256>, ConsolidateTaskError> {
+        let is_el_canonical_chain_current = state.el_applied_last_forkchoice &&
+            number <= state.sync_state.unsafe_head().block_info.number;
+        if is_el_canonical_chain_current { self.el_block_hash(number).await } else { Ok(None) }
+    }
+
+    /// The hash of the execution layer's canonical block at `number`, or `None` when it has none
+    /// there. Only the hash is needed, so the block is fetched without its transactions.
+    async fn el_block_hash(&self, number: u64) -> Result<Option<B256>, ConsolidateTaskError> {
+        debug!(target: "engine", number, "Looking up the execution layer's block hash");
+        let block = self.client.get_l2_block(number.into()).await.map_err(|err| {
+            warn!(target: "engine", ?err, number, "Failed to look up the execution layer's block");
+            ConsolidateTaskError::FailedToFetchSourceSafeBlock(number)
+        })?;
+        let el_hash = block.map(|block| block.header.hash);
+        debug!(target: "engine", number, ?el_hash, "Looked up the execution layer's block hash");
+        Ok(el_hash)
     }
 }
 
