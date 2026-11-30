@@ -212,8 +212,8 @@ impl ConsolidateTask {
             return self.reorg(state, source).await;
         }
 
-        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
-        self.move_unsafe_head_to_source(state, source, safe_head).await
+        let cross_safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
+        self.move_unsafe_head_to_source(state, source, cross_safe_head).await
     }
 
     /// Scenario 2, gossip is ahead of the source: consolidates source safe heads below the unsafe
@@ -277,7 +277,7 @@ impl ConsolidateTask {
             }
         };
 
-        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
+        let cross_safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
@@ -285,7 +285,7 @@ impl ConsolidateTask {
         // lost, so it is always sent.
         let update = EngineSyncStateUpdate {
             local_safe_head: Some(block_info),
-            safe_head,
+            safe_head: cross_safe_head,
             ..Default::default()
         };
         synchronize_unconditionally(self.client.as_ref(), state, update).await.map_err(|e| {
@@ -321,8 +321,8 @@ impl ConsolidateTask {
             debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
             return self.reorg(state, source).await;
         }
-        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
-        let Some(safe_head) = safe_head else {
+        let cross_safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
+        let Some(cross_safe_head) = cross_safe_head else {
             debug!(
                 target: "engine",
                 ?source,
@@ -334,7 +334,7 @@ impl ConsolidateTask {
         self.update_labels(
             state,
             source,
-            EngineSyncStateUpdate { safe_head: Some(safe_head), ..Default::default() },
+            EngineSyncStateUpdate { safe_head: Some(cross_safe_head), ..Default::default() },
             "Updated safe head from a source behind the local-safe head",
         )
         .await
@@ -348,28 +348,27 @@ impl ConsolidateTask {
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let safe_head = source.cross_safe_head();
         warn!(
             target: "engine",
             local_safe_l2 = %source.local_safe_head(),
-            %safe_head,
+            safe_head = %source.cross_safe_head(),
             "Reorging onto the source's chain"
         );
-        self.move_unsafe_head_to_source(state, source, Some(safe_head)).await
+        self.move_unsafe_head_to_source(state, source, Some(source.cross_safe_head())).await
     }
 
-    /// `U = LS = LS'`, and `CS = safe_head` when it's given.
+    /// `U = LS = LS'`, and `CS = cross_safe_head` when it's given.
     async fn move_unsafe_head_to_source(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
-        safe_head: Option<L2BlockInfo>,
+        cross_safe_head: Option<L2BlockInfo>,
     ) -> Result<(), ConsolidateTaskError> {
         debug!(
             target: "engine",
             local_safe_l2 = %source.local_safe_head(),
             safe_l2 = %source.cross_safe_head(),
-            ?safe_head,
+            safe_head = ?cross_safe_head,
             "Apply safe head"
         );
 
@@ -382,7 +381,7 @@ impl ConsolidateTask {
             source,
             EngineSyncStateUpdate {
                 local_safe_head: Some(source.local_safe_head()),
-                safe_head,
+                safe_head: cross_safe_head,
                 unsafe_head: Some(source.local_safe_head()),
                 ..Default::default()
             },
@@ -405,13 +404,13 @@ impl ConsolidateTask {
             "Execution layer does not have the source's safe head yet; keeping its sync target"
         );
 
-        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
+        let cross_safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         self.update_labels(
             state,
             source,
             EngineSyncStateUpdate {
                 local_safe_head: Some(source.local_safe_head()),
-                safe_head,
+                safe_head: cross_safe_head,
                 ..Default::default()
             },
             "Updated safe head while the execution layer syncs",
