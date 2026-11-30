@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 pub enum EngineActorRequest {
     /// Request to start building a block.
     Build(Box<BuildRequest>),
-    /// Request to process derived attributes or delegated safe block information.
+    /// Request to process derived attributes or a source's safe heads.
     ProcessSafeL2Signal(ConsolidateInput),
     /// Request to process the finalized L2 block.
     ProcessFinalizedL2Block(Box<FinalizeBlockId>),

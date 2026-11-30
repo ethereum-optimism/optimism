@@ -17,10 +17,13 @@ pub fn test_block_info(number: u64) -> L2BlockInfo {
     }
 }
 
-/// Delegated safe heads as a consolidation input. Pass the same block twice for the heads of a
-/// delegate before interop.
-pub fn source_safe_heads(local_safe_head: L2BlockInfo, safe_head: L2BlockInfo) -> ConsolidateInput {
-    SourceSafeHeads::new(local_safe_head, safe_head)
+/// A source's safe heads as a consolidation input. Pass the same block twice for a source before
+/// interop.
+pub fn source_safe_heads(
+    local_safe_head: L2BlockInfo,
+    cross_safe_head: L2BlockInfo,
+) -> ConsolidateInput {
+    SourceSafeHeads::new(local_safe_head, cross_safe_head)
         .expect("the cross-safe head must be at or below the local-safe head, on its chain")
         .into()
 }
