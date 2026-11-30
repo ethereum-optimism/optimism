@@ -81,9 +81,11 @@ here, fastest-signal/highest-cost first:
   Treat as a staging area for a check not yet trusted to block, not a permanent
   home — non-blocking failures get ignored. Have a plan to promote it to blocking
   or move it off the PR.
-- **develop-only** — `filters:` restricting to the `develop`/`main` branch; runs
-  post-merge. For checks too slow, flaky, or expensive to block every PR but where
-  you still want fast signal on the integration branch.
+- **Merge queue only** — `filters: *develop_or_queue` (the develop merge queue, or
+  develop in repos without one), plus the job in its gate's `requires:`. Runs on
+  every queue entry and blocks the merge. For checks too slow or expensive to run on
+  every PR push. In this repo develop runs only Rust CI and publishing, so an
+  `only: develop` filter on a `main` or `contracts-feature-tests` job never runs.
 - **Scheduled** — a `scheduled-*` workflow gated on a `c-run_scheduled_*` param and
   dispatched by the schedule-name mapping in `routing.yml` (`build_four_hours` /
   `build_daily` / `build_weekly`). For exhaustive/expensive suites (full Cannon,
@@ -91,7 +93,7 @@ here, fastest-signal/highest-cost first:
   mapping never fires — verify the wiring, not just the workflow definition.
 
 Default heuristic: block if fast + deterministic + guards a real regression;
-otherwise push to develop-only or scheduled by cost and how quickly the signal is
+otherwise push to the merge queue or scheduled by cost and how quickly the signal is
 needed.
 
 ## Repo-specific checklist (high priority)

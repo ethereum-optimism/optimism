@@ -1726,7 +1726,7 @@ jobs:
           condition:
             or:
               - equal: ["", << pipeline.git.branch >>]
-              # PR branches targeting proposal/* still fetch develop's. Tests develop lacks get the 1m default.
+              # PR branches targeting proposal/* still fetch the develop queue's. Tests it lacks get the 1m default.
               - matches:
                   pattern: "^proposal/.*$"
                   value: << pipeline.git.branch >>
@@ -1756,7 +1756,7 @@ jobs:
                   cd "$(mktemp -d)"
                   # Runs come newest first.
                   "${CURL[@]}" -o runs.json "$API/insights/$SLUG/workflows/<< parameters.workflow >>?all-branches=true"
-                  wid=$(jq -r '[.items[] | select(.status == "success" and (.branch | startswith("gh-readonly-queue/develop/")))][0].id // empty' runs.json)
+                  wid=$(jq -r '[.items[] | select(.status == "success" and ((.branch // "") | startswith("gh-readonly-queue/develop/")))][0].id // empty' runs.json)
                   if [ -z "$wid" ]; then echo "No green queue run of << parameters.workflow >>"; exit 0; fi
                   : > jobs.jsonl
                   token=
@@ -2661,9 +2661,9 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
       # One job on every branch: -short gates only a handful of tests, and a
-      # single job name lets CircleCI reuse timing data across branches (develop
-      # runs keep the store fresh). Slack notify fires on develop only
-      # (branch_pattern in notify-failures-on-develop).
+      # single job name lets shard-timings reuse the queue's timing data on every
+      # branch. Slack notify fires on develop only (branch_pattern in
+      # notify-failures-on-develop), so only repos without a merge queue post.
       - go-tests:
           name: go-tests
           image: <<pipeline.parameters.c-rust_base_image>>
