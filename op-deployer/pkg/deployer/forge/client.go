@@ -192,7 +192,7 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	}
 
 	buf := new(bytes.Buffer)
-	cliOpts := []string{"script", "--root", root, "--config-path", configPath, "--cache-path", cacheDir}
+	cliOpts := []string{"script", "--root", root, "--cache-path", cacheDir}
 	cliOpts = append(cliOpts, opts...)
 	// Only the unlocked sends to an L1 fork broadcast with forge. --slow: forge otherwise waits
 	// forever on a receipt when the node drops one of several transactions sent at once. The node's
@@ -209,7 +209,7 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 		return "", nil, err
 	}
 	defer release()
-	run := c.WithEnv("FOUNDRY_BROADCAST="+filepath.Join(scratch, "broadcast"), "FOUNDRY_PROFILE=default")
+	run := c.WithEnv("FOUNDRY_CONFIG="+configPath, "FOUNDRY_BROADCAST="+filepath.Join(scratch, "broadcast"), "FOUNDRY_PROFILE=default")
 	// forge compiles before it runs the script, so a stop at the compile precedes any broadcast.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -297,9 +297,9 @@ var solcVersionRegexp = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // project, so its config is not trusted. It keeps only the sandboxKeys and a pinned compiler version
 // of the project's default profile, with AnyCacheProfile the compile settings of the profile that
 // the compile cache was built with, so no extends, RPC URL or sender, and it turns ffi off, grants
-// only FsPermissions, denies nothing and makes libs absolute. It sets root, because forge otherwise
-// takes the root from the config's directory and recompiles; forge warns that root is unknown, but
-// uses it. It also returns which profile the compile cache matches, if it can tell.
+// only FsPermissions and denies nothing. forge reads it through FOUNDRY_CONFIG: unlike with
+// --config-path, the project stays the root, and forge does not apply the config to the libraries'
+// own configs. It also returns which profile the compile cache matches, if it can tell.
 func (c *Client) sandboxConfig(root string, dir string) (string, string, error) {
 	if err := c.checkFsPermissions(root); err != nil {
 		return "", "", err
@@ -314,7 +314,6 @@ func (c *Client) sandboxConfig(root string, dir string) (string, string, error) 
 	cache, _ := os.ReadFile(filepath.Join(dir, compileCacheFile))
 	settings, built := compileProfile(project.Profile, cache, c.AnyCacheProfile)
 	profile := map[string]any{
-		"root":           root,
 		"ffi":            false,
 		"fs_permissions": append([]FsPermission{}, c.FsPermissions...),
 		// forge ignores its compile cache when it denies warnings, so it would compile the project.
@@ -330,37 +329,6 @@ func (c *Client) sandboxConfig(root string, dir string) (string, string, error) 
 		}
 		profile[key] = value
 	}
-	// forge detects the remappings of relative libs from the config's directory, not the root; without
-	// them it finds the compile cache stale and compiles.
-	libs := []any{"lib"} // forge's default when the project has a lib directory
-	if value, set := profile["libs"]; set {
-		var ok bool
-		if libs, ok = value.([]any); !ok {
-			return "", "", fmt.Errorf("the forge config of the project sets libs to %v; only a list of paths is allowed", value)
-		}
-	}
-	// forge resolves links in the root, so the libs must too.
-	libRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to resolve the forge project: %w", err)
-	}
-	// forge splits a remapping at its first '=', so the absolute libs would garble the remappings it
-	// detects in a library's context, find the compile cache stale and compile.
-	if strings.Contains(libRoot, "=") {
-		return "", "", fmt.Errorf("the path of the forge project %s holds a '=', which forge cannot run scripts in; move the project, or use a cache directory without one", libRoot)
-	}
-	absLibs := make([]string, 0, len(libs))
-	for _, lib := range libs {
-		lib, ok := lib.(string)
-		if !ok {
-			return "", "", fmt.Errorf("the forge config of the project sets libs to %v; only a list of paths is allowed", profile["libs"])
-		}
-		if !filepath.IsAbs(lib) {
-			lib = filepath.Join(libRoot, lib)
-		}
-		absLibs = append(absLibs, lib)
-	}
-	profile["libs"] = absLibs
 
 	path := filepath.Join(dir, "foundry.toml")
 	f, err := os.Create(path)
