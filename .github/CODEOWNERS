@@ -26,6 +26,7 @@
 # CI workflows
 /.github/workflows/ @ethereum-optimism/cloud-security
 /.github/actions/   @ethereum-optimism/cloud-security
+/.github/chainguard/ @ethereum-optimism/cloud-security
 
 # Must come last to avoid being overridden
 /.github/CODEOWNERS  @ethereum-optimism/cloud-security
