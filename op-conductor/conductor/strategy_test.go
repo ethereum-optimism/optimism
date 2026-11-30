@@ -21,8 +21,7 @@ func voters(ids ...string) *consensus.ClusterMembership {
 	return m
 }
 
-func targetIDs(t *testing.T, servers []consensus.ServerInfo) []string {
-	t.Helper()
+func targetIDs(servers []consensus.ServerInfo) []string {
 	out := make([]string, 0, len(servers))
 	for _, s := range servers {
 		out = append(out, s.ID)
@@ -47,7 +46,8 @@ func TestRoundRobinTransferStrategy_RingOrder(t *testing.T) {
 		t.Run(tc.self, func(t *testing.T) {
 			got, err := s.SelectTargets(context.Background(), tc.self, m)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, targetIDs(t, got))
+			require.Equal(t, tc.want, targetIDs(got.Targets))
+			require.True(t, got.AllowRaftFallback)
 		})
 	}
 }
@@ -62,7 +62,7 @@ func TestRoundRobinTransferStrategy_OrderIsIndependentOfMembershipOrder(t *testi
 	reversed, err := s.SelectTargets(context.Background(), "seq2", voters("seq3", "seq2", "seq1"))
 	require.NoError(t, err)
 
-	require.Equal(t, targetIDs(t, forward), targetIDs(t, reversed))
+	require.Equal(t, targetIDs(forward.Targets), targetIDs(reversed.Targets))
 }
 
 func TestRoundRobinTransferStrategy_SkipsNonVoters(t *testing.T) {
@@ -75,15 +75,13 @@ func TestRoundRobinTransferStrategy_SkipsNonVoters(t *testing.T) {
 
 	got, err := RoundRobinTransferStrategy{}.SelectTargets(context.Background(), "seq1", m)
 	require.NoError(t, err)
-	require.Equal(t, []string{"seq2"}, targetIDs(t, got))
+	require.Equal(t, []string{"seq2"}, targetIDs(got.Targets))
 }
 
-// With nobody else to hand off to, returning no targets lets the caller fall
-// back to the consensus layer rather than failing.
 func TestRoundRobinTransferStrategy_SingleVoterHasNoTargets(t *testing.T) {
 	got, err := RoundRobinTransferStrategy{}.SelectTargets(context.Background(), "seq1", voters("seq1"))
 	require.NoError(t, err)
-	require.Empty(t, got)
+	require.Zero(t, got)
 }
 
 func TestRoundRobinTransferStrategy_ErrorsWhenSelfMissing(t *testing.T) {

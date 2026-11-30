@@ -34,6 +34,8 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/sources"
 )
 
+const transferTargetSelectionTimeout = time.Second
+
 var (
 	ErrResumeTimeout      = errors.New("timeout to resume conductor")
 	ErrPauseTimeout       = errors.New("timeout to pause conductor")
@@ -844,7 +846,10 @@ func (oc *OpConductor) action() {
 // transferLeader tries to transfer leadership to another server.
 func (oc *OpConductor) transferLeader() error {
 	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
-	err := oc.executeTransfer()
+	attempted, err := oc.executeTransfer()
+	if !attempted && err == nil {
+		return nil
+	}
 	oc.metrics.RecordLeaderTransfer(err == nil)
 	if err == nil {
 		oc.leader.Store(false)
@@ -862,65 +867,75 @@ func (oc *OpConductor) transferLeader() error {
 	}
 }
 
-// executeTransfer asks the configured TransferStrategy for an ordered list of
-// candidates and attempts each in turn. Candidates can be rejected by raft for
-// reasons the strategy cannot see (unreachable, log too far behind), so a failed
-// attempt moves on to the next one rather than aborting.
-//
-// If the strategy yields no candidates, or none of them accept, this falls back
-// to the consensus layer's own selection.
-func (oc *OpConductor) executeTransfer() error {
+// executeTransfer reports whether it attempted a handoff. A skipped handoff
+// leaves the conductor's leadership state alone.
+func (oc *OpConductor) executeTransfer() (bool, error) {
 	if oc.transferStrategy == nil {
-		return oc.cons.TransferLeader()
+		return true, oc.cons.TransferLeader()
 	}
 
-	targets, err := oc.selectTransferTargets()
+	plan, err := oc.selectTransferTargets()
 	if err != nil {
-		oc.log.Warn("failed to select leadership transfer targets, falling back to default selection", "err", err)
-		return oc.cons.TransferLeader()
-	}
-	if len(targets) == 0 {
-		return oc.cons.TransferLeader()
+		return false, err
 	}
 
 	self := oc.cons.ServerID()
-	for i, target := range targets {
+	var lastErr error
+	for i, target := range plan.Targets {
 		oc.log.Info("transferring leadership to target",
 			"from", self,
 			"to", target.ID,
 			"targetAddr", target.Addr,
 			"attempt", i+1,
-			"totalTargets", len(targets),
+			"totalTargets", len(plan.Targets),
 		)
 
 		err := oc.cons.TransferLeaderTo(target.ID, target.Addr)
 		if err == nil {
-			return nil
+			return true, nil
 		}
 
 		// A transfer is already underway; let it finish rather than piling on.
 		if errors.Is(err, raft.ErrLeadershipTransferInProgress) {
 			oc.log.Debug("leadership transfer already in progress, waiting for completion")
-			return nil
+			return true, nil
 		}
 
-		oc.log.Warn("failed to transfer leadership to target, trying next",
+		oc.log.Warn("failed to transfer leadership to target",
 			"target", target.ID,
 			"err", err,
 			"attempt", i+1,
 		)
+		lastErr = err
 	}
 
-	oc.log.Warn("all strategy targets failed, falling back to default leader transfer")
-	return oc.cons.TransferLeader()
+	if plan.AllowRaftFallback {
+		oc.log.Info("no strategy target accepted, falling back to default leader transfer")
+		return true, oc.cons.TransferLeader()
+	}
+	if lastErr != nil {
+		return true, fmt.Errorf("all strategy targets failed: %w", lastErr)
+	}
+	oc.log.Debug("no leadership transfer targets selected, skipping")
+	return false, nil
 }
 
-func (oc *OpConductor) selectTransferTargets() ([]consensus.ServerInfo, error) {
+func (oc *OpConductor) selectTransferTargets() (TransferPlan, error) {
 	membership, err := oc.cons.ClusterMembership()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cluster membership: %w", err)
+		return TransferPlan{}, fmt.Errorf("failed to get cluster membership: %w", err)
 	}
-	return oc.transferStrategy.SelectTargets(oc.shutdownCtx, oc.cons.ServerID(), membership)
+
+	ctx, cancel := context.WithTimeout(oc.shutdownCtx, transferTargetSelectionTimeout)
+	defer cancel()
+	plan, err := oc.transferStrategy.SelectTargets(ctx, oc.cons.ServerID(), membership)
+	if err != nil {
+		return TransferPlan{}, fmt.Errorf("failed to select leadership transfer targets: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return TransferPlan{}, fmt.Errorf("leadership transfer target selection canceled: %w", err)
+	}
+	return plan, nil
 }
 
 func (oc *OpConductor) stopSequencer() error {
