@@ -1088,6 +1088,25 @@ workflows:
           directory: rust
           context: *rust-ci-context
 
+      # Warm sccache for main's Rust builds, which don't run on develop. Only develop can write it,
+      # and these package-scoped builds have keys the workspace builds here don't produce.
+      - rust-kona-binaries:
+          context: *rust-ci-context
+          filters: &rust-develop-only
+            branches:
+              only: develop
+      - rust-op-reth-binary:
+          context: *rust-ci-context
+          filters: *rust-develop-only
+      - rust-build-sp1-super-range-executor:
+          name: rust-sp1-super-range-executor
+          context: *rust-ci-context
+          filters: *rust-develop-only
+      - kona-build-sp1-elfs:
+          features: test-config-fallback
+          context: *rust-ci-context
+          filters: *rust-develop-only
+
       # `just test` also runs the doc tests (test-docs), so no separate doc test job.
       - rust-ci-cargo-tests:
           name: rust-tests

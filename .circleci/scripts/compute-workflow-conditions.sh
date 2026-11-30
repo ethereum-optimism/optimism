@@ -109,8 +109,10 @@ case "${TRIGGER_SOURCE}" in
       fi
 
     # 3. After merge (develop push)
-    #    Runs after the merge queue completes and pushes to develop.
-    #    Adds expensive post-merge jobs: fault proofs, kontrol, prestate publishing.
+    #    Runs after the merge queue completes and pushes to develop. The queue
+    #    already tested this commit, so this only publishes prestates and runs
+    #    Rust CI, whose sccache writes only develop may make. Repos sharing this
+    #    config have no merge queue, so they still test here.
     #
     #    Nothing here is path-gated. Change detection diffs against
     #    origin/${BASE_REVISION}, and BASE_REVISION is develop, so on a develop
@@ -119,15 +121,14 @@ case "${TRIGGER_SOURCE}" in
     #    code rather than a conditional.
     # ---------------------------------------------------------
     elif [[ "${BRANCH}" == "develop" ]]; then
-      run main
-      run release
-      run develop_fault_proofs
-      run develop_kontrol_tests
-      run contracts_feature_tests
+      if [[ "${CIRCLE_PROJECT_USERNAME:-}/${CIRCLE_PROJECT_REPONAME:-}" != "ethereum-optimism/optimism" ]]; then
+        run main
+        run release
+        run contracts_feature_tests
+      fi
       run rust_ci
       run rust_e2e_ci
       run kona_publish_prestates
-      run circleci_schedule_trigger_check
     fi
     ;;
 

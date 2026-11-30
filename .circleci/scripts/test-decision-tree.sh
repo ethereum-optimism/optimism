@@ -163,7 +163,7 @@ run_scenario \
   ci_gate_skip contracts_feature_tests_short rust_ci_gate_short rust_e2e_gate_skip \
   --not main release contracts_feature_tests rust_ci rust_e2e_ci
 
-# Develop runs the full post-merge set unconditionally. The two scenarios below
+# Develop runs its post-merge set unconditionally. The two scenarios below
 # seed opposite change-detection results and assert an identical routing, which
 # is what pins that behaviour: on a develop push the changed-file list is always
 # empty (BASE_REVISION is develop, so HEAD is the base), so any path gating here
@@ -172,24 +172,26 @@ run_scenario \
   "After merge (develop), empty change set (production reality)" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": false, "c-contracts_changed": false, "c-circleci_changed": false, "c-docs_changes_detected": false, "c-only_docs_changes": false}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci kona_publish_prestates circleci_schedule_trigger_check \
-  --not rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
+  rust_ci rust_e2e_ci kona_publish_prestates \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests circleci_schedule_trigger_check \
+  rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
 run_scenario \
   "After merge (develop), change detection must not alter routing" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": true, "c-contracts_changed": true, "c-circleci_changed": true, "c-docs_changes_detected": true, "c-only_docs_changes": true}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci kona_publish_prestates circleci_schedule_trigger_check \
-  --not rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
+  rust_ci rust_e2e_ci kona_publish_prestates \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests circleci_schedule_trigger_check \
+  rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
-# Other repos sharing this config run the same post-merge set minus the
-# routing.yml public_repo_only workflows.
+# Other repos sharing this config have no merge queue, so they still test after
+# merge, minus the routing.yml public_repo_only workflows.
 REPO="ethereum-optimism/other" run_scenario \
   "After merge (develop), outside the public repo" \
   "webhook" "develop" "" "" \
   '{}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci \
-  --not kona_publish_prestates circleci_schedule_trigger_check
+  main release contracts_feature_tests rust_ci rust_e2e_ci \
+  --not develop_fault_proofs develop_kontrol_tests kona_publish_prestates circleci_schedule_trigger_check
 
 REPO="ethereum-optimism/other" run_scenario \
   "PR (feature branch), CircleCI changed, outside the public repo" \
