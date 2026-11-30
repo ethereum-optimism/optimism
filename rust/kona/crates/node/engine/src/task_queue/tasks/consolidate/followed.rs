@@ -145,6 +145,7 @@ use crate::{
     ConsolidateTaskError, EngineState, SourceSafeHeads, state::EngineSyncStateUpdate,
     task_queue::synchronize_unconditionally,
 };
+use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
 use kona_protocol::L2BlockInfo;
 
@@ -196,10 +197,13 @@ impl ConsolidateTask {
         let local_safe = source.local_safe_head().block_info;
         let is_at_unsafe_height = local_safe.number == unsafe_head.number;
         let is_right_after_unsafe_height = local_safe.number == unsafe_head.number + 1;
-        if (is_at_unsafe_height && local_safe.hash != unsafe_head.hash) ||
-            (is_right_after_unsafe_height && local_safe.parent_hash != unsafe_head.hash)
-        {
-            return self.reorg(state, source).await;
+        if is_at_unsafe_height && local_safe.hash != unsafe_head.hash {
+            let divergence = "The source's local-safe head is another block at the unsafe height";
+            return self.reorg(state, source, divergence, unsafe_head.id()).await;
+        }
+        if is_right_after_unsafe_height && local_safe.parent_hash != unsafe_head.hash {
+            let divergence = "The source's local-safe head doesn't build on the unsafe head";
+            return self.reorg(state, source, divergence, unsafe_head.id()).await;
         }
         let cross_safe_head =
             source.cross_safe_update(&state.sync_state.safe_head(), &source.local_safe_head());
@@ -237,13 +241,10 @@ impl ConsolidateTask {
             if !state.el_applied_last_forkchoice {
                 return self.move_local_safe_to_source(state, source).await;
             }
-            debug!(
-                target: "engine",
-                input = ?self.input,
-                block_hash = %block_hash,
-                "ConsolidateInput mismatch! Initiating reorg",
-            );
-            return self.reorg(state, source).await;
+            let divergence =
+                "The execution layer has another block at the source's local-safe height";
+            let el_block = BlockNumHash { number: block_num, hash: block_hash };
+            return self.reorg(state, source, divergence, el_block).await;
         }
 
         trace!(
@@ -309,8 +310,10 @@ impl ConsolidateTask {
         if let Some(el_hash) = el_hash &&
             el_hash != local_safe.hash
         {
-            debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
-            return self.reorg(state, source).await;
+            let divergence =
+                "The execution layer has another block at the source's local-safe height";
+            let el_block = BlockNumHash { number: local_safe.number, hash: el_hash };
+            return self.reorg(state, source, divergence, el_block).await;
         }
         // `LS` stays, so the safe label is checked against the follower's own local-safe label.
         let cross_safe_head = source
@@ -319,8 +322,8 @@ impl ConsolidateTask {
             debug!(
                 target: "engine",
                 ?source,
-                local_safe_number = state.sync_state.local_safe_head().block_info.number,
-                "Ignoring source safe heads behind the local-safe head"
+                engine_cross_safe_number = state.sync_state.safe_head().block_info.number,
+                "The source is behind, and its cross-safe head isn't above the safe head; no label changes"
             );
             return Ok(());
         };
@@ -335,17 +338,21 @@ impl ConsolidateTask {
 
     /// The reorg of the module docs, onto source safe heads whose chain differs from the engine's:
     /// `U = LS = LS'`, and `CS = CS'` even when lower, since the old `CS` may be on the abandoned
-    /// chain.
+    /// chain. `divergence` says how kona found the chains differ, and `engine_block` is the
+    /// follower's block it found differing.
     async fn reorg(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
+        divergence: &str,
+        engine_block: BlockNumHash,
     ) -> Result<(), ConsolidateTaskError> {
         warn!(
             target: "engine",
-            local_safe_l2 = %source.local_safe_head(),
-            safe_head = %source.cross_safe_head(),
-            "Reorging onto the source's chain"
+            source_local_safe = %source.local_safe_head(),
+            source_cross_safe = %source.cross_safe_head(),
+            ?engine_block,
+            "{divergence}; reorging onto the source's chain"
         );
         self.move_unsafe_head_to_source(state, source, Some(source.cross_safe_head())).await
     }
