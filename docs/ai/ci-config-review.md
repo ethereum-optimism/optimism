@@ -83,9 +83,11 @@ here, fastest-signal/highest-cost first:
   or move it off the PR.
 - **Merge queue only** — `filters: *develop_or_queue` (the develop merge queue, or
   develop in repos without one), plus the job in its gate's `requires:`. Runs on
-  every queue entry and blocks the merge. For checks too slow or expensive to run on
-  every PR push. In this repo develop runs only Rust CI and publishing, so an
-  `only: develop` filter on a `main` or `contracts-feature-tests` job never runs.
+  every queue entry that isn't docs-only, and blocks the merge. A check docs-only
+  changes need goes in `ci-gate-skip` too. For checks too slow or expensive to run on
+  every PR push. In this repo a push to develop runs only Rust CI and publishing, so
+  an `only: develop` job in `main` or `contracts-feature-tests` runs only on API
+  dispatch.
 - **Scheduled** — a `scheduled-*` workflow gated on a `c-run_scheduled_*` param and
   dispatched by the schedule-name mapping in `routing.yml` (`build_four_hours` /
   `build_daily` / `build_weekly`). For exhaustive/expensive suites (full Cannon,

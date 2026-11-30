@@ -2663,7 +2663,7 @@ workflows:
       # One job on every branch: -short gates only a handful of tests, and a
       # single job name lets shard-timings reuse the queue's timing data on every
       # branch. Slack notify fires on develop only (branch_pattern in
-      # notify-failures-on-develop), so only repos without a merge queue post.
+      # notify-failures-on-develop), so in this repo only API-dispatched runs post.
       - go-tests:
           name: go-tests
           image: <<pipeline.parameters.c-rust_base_image>>
