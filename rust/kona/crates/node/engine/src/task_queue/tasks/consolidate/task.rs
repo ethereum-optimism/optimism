@@ -54,17 +54,6 @@ impl ConsolidateTask {
     ) -> Self {
         Self { client, cfg, input, block_sink }
     }
-
-    /// Attempts consolidation on the engine state: derived attributes against the execution
-    /// layer's block at their height, or source safe heads below the unsafe head.
-    pub async fn consolidate(&self, state: &mut EngineState) -> Result<(), ConsolidateTaskError> {
-        match &self.input {
-            ConsolidateInput::Attributes(attributes) => {
-                self.consolidate_derived(state, attributes).await
-            }
-            ConsolidateInput::Followed(heads) => self.gossip_ahead(state, heads).await,
-        }
-    }
 }
 
 #[async_trait]
@@ -82,50 +71,5 @@ impl ExecutableEngineTask for ConsolidateTask {
             }
             ConsolidateInput::Followed(heads) => self.execute_followed(state, heads).await,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        task_queue::tasks::consolidate::test_helpers::{RecordingSink, genesis_pinned_block},
-        test_utils::{source_safe_heads, test_engine_client},
-    };
-
-    use alloy_rpc_types_engine::{ForkchoiceUpdated, PayloadStatus, PayloadStatusEnum};
-
-    use kona_protocol::{BlockInfo, L2BlockInfo};
-
-    use std::sync::Arc;
-
-    #[tokio::test]
-    async fn consolidated_blocks_are_handed_to_the_block_sink() {
-        // Consolidation reads the unsafe block in full to compare it against the derived
-        // attributes; the next attributes built ask for this same block's system config, so it
-        // must reach the sink rather than being dropped.
-        let (block, cfg) = genesis_pinned_block(0);
-        let block_hash = block.header.hash;
-        let (client, l1, l2) = test_engine_client(cfg.clone());
-        l2.expect_params("eth_getBlockByNumber", serde_json::json!(["0x0", true]), block);
-        l2.expect(
-            "engine_forkchoiceUpdatedV3",
-            ForkchoiceUpdated::new(PayloadStatus::from_status(PayloadStatusEnum::Valid)),
-        );
-        let client = Arc::new(client);
-
-        let safe_l2 = L2BlockInfo {
-            block_info: BlockInfo { hash: block_hash, number: 0, ..Default::default() },
-            ..Default::default()
-        };
-        let sink = Arc::new(RecordingSink::default());
-        let task =
-            ConsolidateTask::new(client, cfg, source_safe_heads(safe_l2, safe_l2), sink.clone());
-
-        task.consolidate(&mut EngineState::default()).await.unwrap();
-
-        assert_eq!(sink.0.lock().unwrap().as_slice(), &[block_hash]);
-        l1.assert_finished();
-        l2.assert_finished();
     }
 }

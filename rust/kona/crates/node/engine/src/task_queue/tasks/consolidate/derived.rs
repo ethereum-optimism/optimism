@@ -56,7 +56,7 @@ impl ConsolidateTask {
         skip_all,
         fields(number = attributes.block_number())
     )]
-    pub(super) async fn consolidate_derived(
+    async fn consolidate_derived(
         &self,
         state: &mut EngineState,
         attributes: &OpAttributesWithParent,
@@ -162,7 +162,7 @@ mod tests {
         ConsolidateInput, EngineClient, EngineTaskError, ExecutableEngineTask, NoopBlockSink,
         SealTaskError,
         task_queue::tasks::consolidate::test_helpers::{
-            block_info_of, engine_state_with_safe_head, with_safe_head,
+            RecordingSink, block_info_of, engine_state_with_safe_head, with_safe_head,
         },
         test_utils::{TestAttributesBuilder, l1_info_deposit, test_block_info, test_engine_client},
     };
@@ -397,6 +397,37 @@ mod tests {
         task.execute(&mut state).await.unwrap();
 
         assert_eq!(state.sync_state, expected_sync_state);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A consolidated derived block reaches the block sink: the next attributes built are its
+    /// child, and ask for its system config.
+    #[tokio::test]
+    async fn consolidated_blocks_are_handed_to_the_block_sink() {
+        let cfg = Arc::new(RollupConfig::default());
+        let attributes = derived_attributes(true);
+        let block = unsafe_block_matching(&attributes);
+        let consolidated = block_info_of(&cfg, &block);
+        let mut state = engine_state_with_safe_head(attributes.parent);
+        let expected_sync_state = with_safe_head(&state, consolidated);
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_params("eth_getBlockByNumber", serde_json::json!(["0xa", true]), block);
+        l2.expect_forkchoice_updated(
+            expected_sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Valid,
+        );
+        let sink = Arc::new(RecordingSink::default());
+        let task = ConsolidateTask::new(
+            Arc::new(client),
+            cfg,
+            ConsolidateInput::Attributes(Box::new(attributes)),
+            sink.clone(),
+        );
+
+        task.execute(&mut state).await.unwrap();
+
+        assert_eq!(sink.0.lock().unwrap().as_slice(), &[consolidated.block_info.hash]);
         l1.assert_finished();
         l2.assert_finished();
     }
