@@ -6,7 +6,7 @@
 //!   they match the block the execution layer already has at that height, usually from gossip, the
 //!   block becomes safe without being executed again. A mismatch builds the block from the
 //!   attributes, which reorgs the unsafe chain.
-//! - **Followed** ([`ConsolidateInput::Delegated`]): in Light CL mode (`--l2-follow-source`), the
+//! - **Followed** ([`ConsolidateInput::Followed`]): in Light CL mode (`--l2-follow-source`), the
 //!   safe heads a source CL reports through `optimism_syncStatus`. The follower derives nothing
 //!   itself: it reads no batch data from L1, and takes from the source which blocks are safe. It
 //!   also checks no cross-chain messages, so under interop the source must be an op-supernode.
@@ -25,8 +25,8 @@
 //!
 //! [interop spec]: https://specs.optimism.io/interop/messaging.html#resolving-cross-chain-safety
 
-mod delegated_safe_heads;
-pub use delegated_safe_heads::{DelegatedSafeHeads, InconsistentSafeHeadsError};
+mod source_safe_heads;
+pub use source_safe_heads::{InconsistentSafeHeadsError, SourceSafeHeads};
 
 mod error;
 pub use error::ConsolidateTaskError;

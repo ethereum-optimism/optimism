@@ -4,7 +4,7 @@ use alloy_primitives::B256;
 use alloy_rpc_types_engine::{ForkchoiceUpdated, PayloadStatus, PayloadStatusEnum};
 use kona_engine::{
     Engine, EngineActorRequest, EngineState, EngineSyncStateUpdate, FinalizeBlockId, NoopBlockSink,
-    test_utils::{TestAttributesBuilder, delegated_safe_heads, test_engine_client},
+    test_utils::{TestAttributesBuilder, source_safe_heads, test_engine_client},
 };
 use kona_genesis::RollupConfig;
 use kona_protocol::{BlockInfo, L2BlockInfo};
@@ -76,7 +76,7 @@ async fn invalid_forkchoice_resets_and_resumes(#[case] rebuild: bool, #[case] ho
             .build()
             .into()
     } else {
-        delegated_safe_heads(l2_block(1), l2_block(1))
+        source_safe_heads(l2_block(1), l2_block(1))
     };
     requests.send(EngineActorRequest::ProcessSafeL2Signal(signal)).await.unwrap();
     actor.step().await.unwrap();
@@ -102,7 +102,7 @@ async fn invalid_forkchoice_resets_and_resumes(#[case] rebuild: bool, #[case] ho
     );
     let recovered = l2_block(2);
     requests
-        .send(EngineActorRequest::ProcessSafeL2Signal(delegated_safe_heads(recovered, recovered)))
+        .send(EngineActorRequest::ProcessSafeL2Signal(source_safe_heads(recovered, recovered)))
         .await
         .unwrap();
     actor.step().await.unwrap();

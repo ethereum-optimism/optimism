@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use jsonrpsee::core::ClientError;
 use kona_derive::{ChainProvider, Signal};
 use kona_engine::{
-    DelegatedSafeHeads, EngineState, FinalityViolation, FinalizeBlockId, InconsistentSafeHeadsError,
+    EngineState, FinalityViolation, FinalizeBlockId, InconsistentSafeHeadsError, SourceSafeHeads,
 };
 use kona_protocol::{BlockInfo, L2BlockInfo, SyncStatus};
 use kona_rpc::RollupNodeApiClient;
@@ -92,7 +92,7 @@ where
     /// engine's forkchoice, with the engine's local-safe and safe heads at the time. The engine
     /// checks such heads against its execution layer once; until either side changes, sending
     /// them again repeats that lookup to the same answer.
-    forwarded_lagging_safe_heads: Option<(DelegatedSafeHeads, BlockNumHash, BlockNumHash)>,
+    forwarded_lagging_safe_heads: Option<(SourceSafeHeads, BlockNumHash, BlockNumHash)>,
     /// The last rejection of a delegate status, so a delegate stuck on one inconsistency is
     /// warned about once rather than on every poll.
     last_rejection: Option<String>,
@@ -212,13 +212,13 @@ where
     /// let a stale safe head sit below finality. Returns its safe heads otherwise.
     fn validate_label_order(
         status: &SyncStatus,
-    ) -> Result<DelegatedSafeHeads, DerivationDelegationError> {
+    ) -> Result<SourceSafeHeads, DerivationDelegationError> {
         let finalized = status.finalized_l2.block_info.number;
         let safe = status.safe_l2.block_info.number;
         if finalized > safe {
             return Err(DerivationDelegationError::FinalizedAheadOfSafe { finalized, safe });
         }
-        Ok(DelegatedSafeHeads::try_new(Self::reported_local_safe_head(status), status.safe_l2)?)
+        Ok(SourceSafeHeads::new(Self::reported_local_safe_head(status), status.safe_l2)?)
     }
 
     /// Verifies that the labels reported by the derivation delegate are in order, that its
@@ -231,7 +231,7 @@ where
     async fn validate_sync_status(
         &mut self,
         v: &SyncStatus,
-    ) -> Result<DelegatedSafeHeads, DerivationDelegationError> {
+    ) -> Result<SourceSafeHeads, DerivationDelegationError> {
         let safe_heads = Self::validate_label_order(v)?;
         self.engine_state_rx
             .borrow()
@@ -278,8 +278,8 @@ where
     /// engine must always see.
     fn lagging_safe_heads_to_remember(
         &self,
-        safe_heads: DelegatedSafeHeads,
-    ) -> Option<(DelegatedSafeHeads, BlockNumHash, BlockNumHash)> {
+        safe_heads: SourceSafeHeads,
+    ) -> Option<(SourceSafeHeads, BlockNumHash, BlockNumHash)> {
         let engine_state = self.engine_state_rx.borrow();
         let labels = &engine_state.sync_state;
         let engine_local_safe = labels.local_safe_head().block_info;

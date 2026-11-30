@@ -3,7 +3,7 @@
 //! | Letter | Meaning |
 //! |---|---|
 //! | `U`, `LS`, `CS`, `F` | the follower's unsafe, local-safe, cross-safe and finalized heads |
-//! | `LS'`, `CS'` | the source's local-safe and cross-safe heads ([`DelegatedSafeHeads`]) |
+//! | `LS'`, `CS'` | the source's local-safe and cross-safe heads ([`SourceSafeHeads`]) |
 //! | `E` | the execution layer accepted the heads kona last sent it |
 //!
 //! kona sends `U`, `CS` and `F` to the execution layer together, as one update. If the execution
@@ -153,7 +153,7 @@
 
 use super::ConsolidateTask;
 use crate::{
-    ConsolidateTaskError, DelegatedSafeHeads, EngineState, FinalityViolation,
+    ConsolidateTaskError, EngineState, FinalityViolation, SourceSafeHeads,
     state::EngineSyncStateUpdate, task_queue::synchronize_unconditionally,
 };
 use alloy_primitives::B256;
@@ -167,12 +167,12 @@ impl ConsolidateTask {
     pub(super) async fn execute_followed(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let local_safe_number = heads.local_safe_head().block_info.number;
-        state.sync_state.ensure_respects_finality(heads.local_safe_head().block_info.id())?;
+        let local_safe_number = source.local_safe_head().block_info.number;
+        state.sync_state.ensure_respects_finality(source.local_safe_head().block_info.id())?;
         // Labels with the unsafe head below the safe labels take the paths below, which move them
-        // back into order; ignoring a lagging delegate would keep them broken until a finalization
+        // back into order; ignoring a lagging source would keep them broken until a finalization
         // above the unsafe head fails.
         let unsafe_number = state.sync_state.unsafe_head().block_info.number;
         let are_labels_consistent = unsafe_number >=
@@ -181,44 +181,44 @@ impl ConsolidateTask {
         if are_labels_consistent &&
             local_safe_number < state.sync_state.local_safe_head().block_info.number
         {
-            self.follow_lagging_delegated_safe_heads(state, heads).await
+            self.follow_lagging_source_safe_heads(state, source).await
         } else if local_safe_number < state.sync_state.unsafe_head().block_info.number {
-            self.consolidate_followed(state, heads).await
+            self.consolidate_followed(state, source).await
         } else {
-            self.extend_onto_delegated_safe_heads(state, heads).await
+            self.extend_onto_source_safe_heads(state, source).await
         }
     }
 
-    /// Consolidates delegated safe heads below the unsafe head against the execution layer's block
+    /// Consolidates source safe heads below the unsafe head against the execution layer's block
     /// at the local-safe head's height.
     #[tracing::instrument(
         name = "consolidate",
         target = "engine",
         level = "info",
         skip_all,
-        fields(number = heads.local_safe_head().block_info.number)
+        fields(number = source.local_safe_head().block_info.number)
     )]
     pub(super) async fn consolidate_followed(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
         // Fetch the unsafe L2 block
-        let block_num = heads.local_safe_head().block_info.number;
+        let block_num = source.local_safe_head().block_info.number;
         let block = match self.client.l2_block_by_label(block_num.into()).await {
             Ok(Some(block)) => block,
-            Ok(None) => return self.follow_safe_head_during_el_sync(state, heads).await,
+            Ok(None) => return self.follow_safe_head_during_el_sync(state, source).await,
             Err(_) => {
                 return Err(ConsolidateTaskError::FailedToFetchUnsafeL2Block);
             }
         };
         let block_hash = block.header.hash;
 
-        if block_hash != heads.local_safe_head().block_info.hash {
+        if block_hash != source.local_safe_head().block_info.hash {
             // A different block from an execution layer that has not applied the engine's
-            // forkchoice may be from before its sync, so it does not prove the delegate diverged.
+            // forkchoice may be from before its sync, so it does not prove the source diverged.
             if !state.el_applied_last_forkchoice {
-                return self.follow_safe_head_during_el_sync(state, heads).await;
+                return self.follow_safe_head_during_el_sync(state, source).await;
             }
             debug!(
                 target: "engine",
@@ -226,7 +226,7 @@ impl ConsolidateTask {
                 block_hash = %block_hash,
                 "ConsolidateInput mismatch! Initiating reorg",
             );
-            return self.reorg_onto_delegated_safe_heads(state, heads).await;
+            return self.reorg_onto_source_safe_heads(state, source).await;
         }
 
         trace!(
@@ -242,19 +242,19 @@ impl ConsolidateTask {
             &self.cfg.genesis,
         ) {
             Ok(block_info) => block_info,
-            // The block matches the delegated local-safe head by hash, so the delegate's info
+            // The block matches the source's local-safe head by hash, so the source's info
             // describes it, and the block stays where it is on the engine's chain.
             Err(e) => {
                 warn!(target: "engine", ?e, "Failed to construct L2BlockInfo, using the delegated local-safe head's");
-                heads.local_safe_head()
+                source.local_safe_head()
             }
         };
 
-        let safe_head = self.safe_label_on_engine_chain(state, heads).await?;
+        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
-        // A delegated safe head can repeat a forkchoice the execution layer answered `SYNCING` or
+        // A source's safe head can repeat a forkchoice the execution layer answered `SYNCING` or
         // lost, so it is always sent.
         let update = EngineSyncStateUpdate {
             local_safe_head: Some(block_info),
@@ -282,7 +282,7 @@ impl ConsolidateTask {
         debug!(target: "engine", number, "Looking up the execution layer's block hash");
         let block = self.client.get_l2_block(number.into()).await.map_err(|err| {
             warn!(target: "engine", ?err, number, "Failed to look up the execution layer's block");
-            ConsolidateTaskError::FailedToFetchDelegatedSafeBlock(number)
+            ConsolidateTaskError::FailedToFetchSourceSafeBlock(number)
         })?;
         let el_hash = block.map(|block| block.header.hash);
         debug!(target: "engine", number, ?el_hash, "Looked up the execution layer's block hash");
@@ -292,7 +292,7 @@ impl ConsolidateTask {
     /// The hash of the engine's unsafe or established finalized head at `number`, if one sits at
     /// that height. Only these two pin the engine's chain: the unsafe head is the head the
     /// execution layer follows, and finality cannot move, while the safe labels can stay on blocks
-    /// that a delegate's reorg abandoned.
+    /// that a source's reorg abandoned.
     fn chain_pinning_label_hash_at(state: &EngineState, number: u64) -> Option<B256> {
         let sync_state = &state.sync_state;
         Some(sync_state.unsafe_head())
@@ -308,19 +308,19 @@ impl ConsolidateTask {
     /// cross-safe head only when it respects finality and advances the label.
     fn unverified_advancing_safe_head(
         state: &EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Option<L2BlockInfo> {
-        Self::check_cross_safe_finality(state, heads)
+        Self::check_cross_safe_finality(state, source)
             .ok()
-            .and_then(|()| heads.advancing_safe_head(&state.sync_state.safe_head()))
+            .and_then(|()| source.advancing_cross_safe_head(&state.sync_state.safe_head()))
     }
 
-    /// The one check of the delegated cross-safe head against finality.
+    /// The one check of the source's cross-safe head against finality.
     fn check_cross_safe_finality(
         state: &EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), FinalityViolation> {
-        state.sync_state.ensure_respects_finality(heads.safe_head().block_info.id())
+        state.sync_state.ensure_respects_finality(source.cross_safe_head().block_info.id())
     }
 
     /// The safe label when the unsafe head moves onto a chain the current safe label is not proven
@@ -328,10 +328,10 @@ impl ConsolidateTask {
     /// skips.
     fn safe_label_off_engine_chain(
         state: &EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<L2BlockInfo, ConsolidateTaskError> {
-        match Self::check_cross_safe_finality(state, heads) {
-            Ok(()) => Ok(heads.safe_head()),
+        match Self::check_cross_safe_finality(state, source) {
+            Ok(()) => Ok(source.cross_safe_head()),
             Err(FinalityViolation::BehindFinalizedHead { .. }) => {
                 Ok(state.sync_state.finalized_head())
             }
@@ -341,27 +341,27 @@ impl ConsolidateTask {
         }
     }
 
-    /// The safe label for delegated safe heads whose local-safe head is on the engine's chain: the
+    /// The safe label for source safe heads whose local-safe head is on the engine's chain: the
     /// cross-safe head when it advances the label, or when it replaces, at the label's height, a
     /// safe label that a reorg left on abandoned blocks, and `None`, which keeps the label.
     async fn safe_label_on_engine_chain(
         &self,
         state: &EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<Option<L2BlockInfo>, ConsolidateTaskError> {
-        if let Err(violation) = Self::check_cross_safe_finality(state, heads) {
-            debug!(target: "engine", %violation, ?heads, "Delegated cross-safe head breaks finality; keeping the safe label");
+        if let Err(violation) = Self::check_cross_safe_finality(state, source) {
+            debug!(target: "engine", %violation, ?source, "Delegated cross-safe head breaks finality; keeping the safe label");
             return Ok(None);
         }
         let safe = state.sync_state.safe_head();
-        let cross_safe = heads.safe_head();
+        let cross_safe = source.cross_safe_head();
         // Below the safe label the cross-safe head can neither advance nor replace it.
         if cross_safe.block_info.number < safe.block_info.number {
             return Ok(None);
         }
 
         let is_known_on_engine_chain = cross_safe.block_info.id() ==
-            heads.local_safe_head().block_info.id() ||
+            source.local_safe_head().block_info.id() ||
             cross_safe.block_info.id() == safe.block_info.id();
         let chain_hash = if is_known_on_engine_chain {
             Some(cross_safe.block_info.hash)
@@ -369,7 +369,7 @@ impl ConsolidateTask {
             self.engine_chain_hash_at(state, cross_safe.block_info.number).await?
         };
         if chain_hash.is_some_and(|hash| hash != cross_safe.block_info.hash) {
-            debug!(target: "engine", ?heads, "Delegated cross-safe head is not on the chain of its local-safe head; keeping the safe label");
+            debug!(target: "engine", ?source, "Delegated cross-safe head is not on the chain of its local-safe head; keeping the safe label");
             return Ok(None);
         }
         let is_proven_on_engine_chain = chain_hash.is_some();
@@ -379,7 +379,7 @@ impl ConsolidateTask {
         Ok(if replaces_stale_safe_label {
             Some(cross_safe)
         } else {
-            heads.advancing_safe_head(&safe)
+            source.advancing_cross_safe_head(&safe)
         })
     }
 
@@ -410,18 +410,18 @@ impl ConsolidateTask {
         if is_el_canonical_chain_current { self.el_block_hash(number).await } else { Ok(None) }
     }
 
-    /// Moves the unsafe and local-safe heads to the delegated local-safe head, and the safe label
+    /// Moves the unsafe and local-safe heads to the source's local-safe head, and the safe label
     /// to `safe_head`.
-    async fn reconcile_to_delegated_safe_heads(
+    async fn reconcile_to_source_safe_heads(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
         safe_head: Option<L2BlockInfo>,
     ) -> Result<(), ConsolidateTaskError> {
         debug!(
             target: "engine",
-            local_safe_l2 = %heads.local_safe_head(),
-            safe_l2 = %heads.safe_head(),
+            local_safe_l2 = %source.local_safe_head(),
+            safe_l2 = %source.cross_safe_head(),
             ?safe_head,
             "Apply safe head"
         );
@@ -430,13 +430,13 @@ impl ConsolidateTask {
         // a self-consistent head state. This is required to correctly handle reorgs (where unsafe
         // may be ahead on a non-canonical fork) and to trigger EL sync when the local unsafe head
         // lags behind the safe head.
-        self.apply_delegated_safe_heads(
+        self.apply_source_safe_heads(
             state,
-            heads,
+            source,
             EngineSyncStateUpdate {
-                local_safe_head: Some(heads.local_safe_head()),
+                local_safe_head: Some(source.local_safe_head()),
                 safe_head,
-                unsafe_head: Some(heads.local_safe_head()),
+                unsafe_head: Some(source.local_safe_head()),
                 ..Default::default()
             },
             "Updated safe head via follow safe",
@@ -444,56 +444,56 @@ impl ConsolidateTask {
         .await
     }
 
-    /// Reorgs the engine onto delegated safe heads whose chain differs from the engine's, moving
+    /// Reorgs the engine onto source safe heads whose chain differs from the engine's, moving
     /// the safe label to the cross-safe head even when lower, since the old safe block may be on
     /// the abandoned chain, or to the finalized head when the cross-safe head is below it.
-    async fn reorg_onto_delegated_safe_heads(
+    async fn reorg_onto_source_safe_heads(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let safe_head = Self::safe_label_off_engine_chain(state, heads)?;
+        let safe_head = Self::safe_label_off_engine_chain(state, source)?;
         warn!(
             target: "engine",
-            local_safe_l2 = %heads.local_safe_head(),
+            local_safe_l2 = %source.local_safe_head(),
             %safe_head,
             "Reorging onto the delegate's chain"
         );
-        self.reconcile_to_delegated_safe_heads(state, heads, Some(safe_head)).await
+        self.reconcile_to_source_safe_heads(state, source, Some(safe_head)).await
     }
 
-    /// Moves the engine to delegated safe heads at or above the unsafe head. Only the unsafe head
+    /// Moves the engine to source safe heads at or above the unsafe head. Only the unsafe head
     /// itself or its child extends the engine's chain; any other local-safe head has unknown
     /// ancestry and reorgs, so the safe label follows it and stays an ancestor of the new head.
-    async fn extend_onto_delegated_safe_heads(
+    async fn extend_onto_source_safe_heads(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
         let unsafe_head = state.sync_state.unsafe_head().block_info;
-        let local_safe = heads.local_safe_head().block_info;
+        let local_safe = source.local_safe_head().block_info;
         let is_at_unsafe_height = local_safe.number == unsafe_head.number;
         if is_at_unsafe_height && local_safe.hash != unsafe_head.hash {
-            return self.reorg_onto_delegated_safe_heads(state, heads).await;
+            return self.reorg_onto_source_safe_heads(state, source).await;
         }
         let is_child_of_unsafe_head = local_safe.number == unsafe_head.number + 1 &&
             local_safe.parent_hash == unsafe_head.hash;
         let is_unproven_extension = !is_at_unsafe_height && !is_child_of_unsafe_head;
-        let would_lower_safe_label =
-            heads.safe_head().block_info.number < state.sync_state.safe_head().block_info.number;
+        let would_lower_safe_label = source.cross_safe_head().block_info.number <
+            state.sync_state.safe_head().block_info.number;
         if is_unproven_extension &&
             !(would_lower_safe_label && self.is_safe_label_on_el_chain(state).await?)
         {
-            return self.reorg_onto_delegated_safe_heads(state, heads).await;
+            return self.reorg_onto_source_safe_heads(state, source).await;
         }
 
-        let safe_head = self.safe_label_on_engine_chain(state, heads).await?;
-        self.reconcile_to_delegated_safe_heads(state, heads, safe_head).await
+        let safe_head = self.safe_label_on_engine_chain(state, source).await?;
+        self.reconcile_to_source_safe_heads(state, source, safe_head).await
     }
 
     /// Whether the execution layer's canonical chain holds the engine's safe label. A local-safe
     /// head several blocks above the unsafe head has ancestry the engine cannot check, but a
-    /// delegate catching up builds on the safe label the execution layer holds, so that label stays
+    /// source catching up builds on the safe label the execution layer holds, so that label stays
     /// rather than dropping to a lower cross-safe head.
     async fn is_safe_label_on_el_chain(
         &self,
@@ -503,26 +503,26 @@ impl ConsolidateTask {
         Ok(self.el_canonical_hash_at(state, safe.number).await? == Some(safe.hash))
     }
 
-    /// Moves the safe labels to a delegated local-safe head that the syncing execution layer does
+    /// Moves the safe labels to a source's local-safe head that the syncing execution layer does
     /// not have yet, keeping the unsafe head as its sync target; the cross-safe head only advances.
     async fn follow_safe_head_during_el_sync(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
         warn!(
             target: "engine",
-            local_safe_l2 = %heads.local_safe_head(),
+            local_safe_l2 = %source.local_safe_head(),
             unsafe_number = state.sync_state.unsafe_head().block_info.number,
             "Execution layer does not have the delegated safe head yet; keeping its sync target"
         );
 
-        let safe_head = Self::unverified_advancing_safe_head(state, heads);
-        self.apply_delegated_safe_heads(
+        let safe_head = Self::unverified_advancing_safe_head(state, source);
+        self.apply_source_safe_heads(
             state,
-            heads,
+            source,
             EngineSyncStateUpdate {
-                local_safe_head: Some(heads.local_safe_head()),
+                local_safe_head: Some(source.local_safe_head()),
                 safe_head,
                 ..Default::default()
             },
@@ -531,25 +531,25 @@ impl ConsolidateTask {
         .await
     }
 
-    /// Applies `update`, whose labels follow the delegated `heads`, and always sends its
+    /// Applies `update`, whose labels follow the `source`, and always sends its
     /// forkchoice update: the execution layer may have answered `SYNCING` to the same labels
     /// before, or lost them in a restart.
-    async fn apply_delegated_safe_heads(
+    async fn apply_source_safe_heads(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
         update: EngineSyncStateUpdate,
         outcome: &'static str,
     ) -> Result<(), ConsolidateTaskError> {
         synchronize_unconditionally(self.client.as_ref(), state, update).await.map_err(|e| {
-            warn!(target: "engine", ?e, ?heads, "Applying the delegated safe heads failed");
+            warn!(target: "engine", ?e, ?source, "Applying the delegated safe source failed");
             e
         })?;
 
         info!(
             target: "engine",
-            local_safe_hash = %heads.local_safe_head().block_info.hash,
-            local_safe_number = heads.local_safe_head().block_info.number,
+            local_safe_hash = %source.local_safe_head().block_info.hash,
+            local_safe_number = source.local_safe_head().block_info.number,
             safe_hash = %state.sync_state.safe_head().block_info.hash,
             safe_number = state.sync_state.safe_head().block_info.number,
             "{outcome}"
@@ -558,37 +558,38 @@ impl ConsolidateTask {
         Ok(())
     }
 
-    /// Follows delegated safe heads below the engine's local-safe head. Only a different block at
+    /// Follows source safe heads below the engine's local-safe head. Only a different block at
     /// that height in a synced execution layer proves divergence and reorgs; otherwise the
-    /// cross-safe head may only move the safe label. After a delegate L1 reorg whose fork point is
-    /// above its reported head, the labels stay on the abandoned blocks until it passes that point.
-    async fn follow_lagging_delegated_safe_heads(
+    /// cross-safe head may only move the safe label. After an L1 reorg on the source whose fork
+    /// point is above its reported head, the labels stay on the abandoned blocks until it passes
+    /// that point.
+    async fn follow_lagging_source_safe_heads(
         &self,
         state: &mut EngineState,
-        heads: &DelegatedSafeHeads,
+        source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let local_safe = heads.local_safe_head().block_info;
+        let local_safe = source.local_safe_head().block_info;
         let el_hash = self.el_canonical_hash_at(state, local_safe.number).await?;
         let safe_head = match el_hash {
             Some(el_hash) if el_hash != local_safe.hash => {
-                debug!(target: "engine", ?heads, %el_hash, "Delegated local-safe head behind the engine's diverges from the execution layer");
-                return self.reorg_onto_delegated_safe_heads(state, heads).await;
+                debug!(target: "engine", ?source, %el_hash, "Delegated local-safe head behind the engine's diverges from the execution layer");
+                return self.reorg_onto_source_safe_heads(state, source).await;
             }
-            Some(_) => self.safe_label_on_engine_chain(state, heads).await?,
-            None => Self::unverified_advancing_safe_head(state, heads),
+            Some(_) => self.safe_label_on_engine_chain(state, source).await?,
+            None => Self::unverified_advancing_safe_head(state, source),
         };
         let Some(safe_head) = safe_head else {
             debug!(
                 target: "engine",
-                ?heads,
+                ?source,
                 local_safe_number = state.sync_state.local_safe_head().block_info.number,
-                "Ignoring delegated safe heads behind the local-safe head"
+                "Ignoring delegated safe source behind the local-safe head"
             );
             return Ok(());
         };
-        self.apply_delegated_safe_heads(
+        self.apply_source_safe_heads(
             state,
-            heads,
+            source,
             EngineSyncStateUpdate { safe_head: Some(safe_head), ..Default::default() },
             "Updated safe head from a delegate behind the local-safe head",
         )
@@ -607,8 +608,7 @@ mod tests {
             with_safe_head,
         },
         test_utils::{
-            RpcMock, TestEngineStateBuilder, delegated_safe_heads, test_block_info,
-            test_engine_client,
+            RpcMock, TestEngineStateBuilder, source_safe_heads, test_block_info, test_engine_client,
         },
     };
 
@@ -661,7 +661,7 @@ mod tests {
         let task = ConsolidateTask::new(
             Arc::new(client),
             cfg,
-            delegated_safe_heads(delegated_safe_head, delegated_safe_head),
+            source_safe_heads(delegated_safe_head, delegated_safe_head),
             sink.clone(),
         );
 
@@ -814,7 +814,7 @@ mod tests {
         let task = ConsolidateTask::new(
             Arc::new(client),
             cfg,
-            delegated_safe_heads(local_safe, cross_safe),
+            source_safe_heads(local_safe, cross_safe),
             Arc::new(NoopBlockSink),
         );
 
@@ -1438,7 +1438,7 @@ mod tests {
         let task = ConsolidateTask::new(
             Arc::new(client),
             cfg,
-            delegated_safe_heads(local_safe, local_safe),
+            source_safe_heads(local_safe, local_safe),
             Arc::new(NoopBlockSink),
         );
 
