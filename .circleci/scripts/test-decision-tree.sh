@@ -249,6 +249,28 @@ run_scenario \
   '{"c-main_dispatch": false, "c-rust_advisories_dispatch": true}' \
   release scheduled_rust_advisories
 
+# The docs-only fast path covers doc formats only. Code under docs/ (Go that
+# go-lint builds, Solidity that semgrep scans) must run main.
+DOCS_ONLY=$(yq -r '.change_patterns.all.only_docs_changes' "${SCRIPT_DIR}/../routing.yml")
+check_docs_only() {
+  local path="${1}" want="${2}" got=false
+  if grep -qE "${DOCS_ONLY}" <<< "${path}"; then got=true; fi
+  if [[ "${got}" == "${want}" ]]; then
+    echo "PASS: docs-only fast path for ${path} is ${want}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: docs-only fast path for ${path} is ${got}, want ${want}"
+    FAIL=$((FAIL + 1))
+  fi
+}
+check_docs_only docs/public-docs/index.mdx true
+check_docs_only docs/security-reviews/report.pdf true
+check_docs_only docs/public-docs/public/img/logo.png true
+check_docs_only docs/public-docs/scripts/gen-flags/main.go false
+check_docs_only docs/public-docs/create-l2-rollup-example/scripts/setup.sh false
+check_docs_only docs/public-docs/snippets/Example.sol false
+check_docs_only docs/public-docs/create-l2-rollup-example/Makefile false
+
 # --- Summary ---
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="

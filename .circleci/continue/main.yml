@@ -3412,16 +3412,24 @@ workflows:
 
   # ============================================================================
   # ci-gate (skip) — runs only on the docs-only fast path.
-  # Produces the ci-gate and ci-gate-proposals required status checks with
-  # always-succeed so docs-only PRs (which skip the full `main` workflow) aren't
-  # blocked by a missing check. The real gates still run in `main` for every
-  # other path.
+  # Produces the ci-gate and ci-gate-proposals required status checks so
+  # docs-only PRs (which skip the full `main` workflow) aren't blocked by a
+  # missing check. ci-gate still waits on the TODO check, the one `main` job
+  # that reads doc files. The real gates still run in `main` for every other
+  # path.
   # ============================================================================
   ci-gate-skip:
     when: << pipeline.parameters.c-run_ci_gate_skip >>
     jobs:
+      - todo-issues:
+          name: todo-issues-check
+          check_closed: false
+          context:
+            - circleci-repo-readonly-authenticated-github-token
+            - slack
       - ci-gate:
-          always-succeed: true
+          requires:
+            - todo-issues-check: terminal
           context:
             - circleci-api-token
       - ci-gate:
