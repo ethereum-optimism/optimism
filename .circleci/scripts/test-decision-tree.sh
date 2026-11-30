@@ -249,8 +249,8 @@ run_scenario \
   '{"c-main_dispatch": false, "c-rust_advisories_dispatch": true}' \
   release scheduled_rust_advisories
 
-# The docs-only fast path skips main, so Go under docs/, which go-lint checks,
-# must not take it.
+# The docs-only fast path skips main, so only doc formats may take it. Code and
+# config under docs/ (Go, go.mod, shell, manifests) run main.
 DOCS_ONLY=$(yq -r '.change_patterns.all.only_docs_changes' "${SCRIPT_DIR}/../routing.yml")
 check_docs_only() {
   local path="${1}" want="${2}" got=false
@@ -265,10 +265,11 @@ check_docs_only() {
 }
 check_docs_only docs/public-docs/index.mdx true
 check_docs_only docs/security-reviews/report.pdf true
-check_docs_only docs/public-docs/public/tutorials/Greeter.sol true
-check_docs_only docs/public-docs/create-l2-rollup-example/Makefile true
+check_docs_only docs/public-docs/public/img/logo.png true
 check_docs_only docs/public-docs/scripts/gen-flags/main.go false
-check_docs_only docs/public-docs/scripts/gen-deploy-config/main.go false
+check_docs_only docs/public-docs/scripts/gen-flags/go.mod false
+check_docs_only docs/handbook/check.sh false
+check_docs_only docs/public-docs/package.json false
 check_docs_only op-node/node.mdx false
 
 # --- Summary ---
