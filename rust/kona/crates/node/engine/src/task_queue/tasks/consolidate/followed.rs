@@ -74,16 +74,13 @@
 //! | 1a | `LS'` is `U` | `U = LS = LS'`; `CS = CS'` if higher |
 //! | 1b | `LS'`'s parent is `U` | same as above |
 //! | 1c | another block at `U`'s height | reorg |
-//! | 1d | further up | `U = LS = LS'`; `CS = CS'` |
-//! | 1e | right after `U`'s height, with another parent | same as above, for now |
+//! | 1d | right after `U`'s height, with another parent | reorg |
+//! | 1e | further up | `U = LS = LS'`; `CS = CS'` |
 //!
-//! In 1d and 1e, `LS'` becomes the sync target, and a lower `CS'` would move the safe label
+//! In 1e, `LS'` becomes the sync target, and a lower `CS'` would move the safe label
 //! back. While `E` holds, kona keeps `CS` instead, assuming the source's cross-safe head only lags,
 //! and the execution layer refuses `CS` later if the source's chain doesn't contain it. Without
 //! `E`, kona can't tell whether `CS` is on its own chain, so it takes `CS'`.
-//!
-//! 1e is subject to change. A parent other than `U` shows that the source's chain left
-//! the follower's at or below `U`, but kona doesn't use that yet. It should be a reorg.
 //!
 //! ## 2. Gossip is ahead of the source: `LS ≤ LS' < U`
 //!
@@ -187,9 +184,10 @@ impl ConsolidateTask {
     }
 
     /// Scenario 1, the source is at or ahead of `U`: moves the engine to source safe heads at or
-    /// above the unsafe head. Only the unsafe head itself or its child extends the engine's chain;
-    /// any other local-safe head has unknown ancestry and reorgs, so the safe label follows it and
-    /// stays an ancestor of the new head.
+    /// above the unsafe head. `LS'` extends the engine's chain when it is `U` or `U`'s child.
+    /// Another block at `U`'s height, or a parent other than `U` right after it, shows that the
+    /// source's chain left the follower's, and reorgs. Further up, `LS'`'s ancestry is unknown, and
+    /// it reorgs too, unless `CS'` is lower and the execution layer holds `CS`.
     async fn source_ahead(
         &self,
         state: &mut EngineState,
@@ -198,15 +196,16 @@ impl ConsolidateTask {
         let unsafe_head = state.sync_state.unsafe_head().block_info;
         let local_safe = source.local_safe_head().block_info;
         let is_at_unsafe_height = local_safe.number == unsafe_head.number;
-        if is_at_unsafe_height && local_safe.hash != unsafe_head.hash {
+        let is_right_after_unsafe_height = local_safe.number == unsafe_head.number + 1;
+        if (is_at_unsafe_height && local_safe.hash != unsafe_head.hash) ||
+            (is_right_after_unsafe_height && local_safe.parent_hash != unsafe_head.hash)
+        {
             return self.reorg(state, source).await;
         }
-        let is_child_of_unsafe_head = local_safe.number == unsafe_head.number + 1 &&
-            local_safe.parent_hash == unsafe_head.hash;
-        let is_unproven_extension = !is_at_unsafe_height && !is_child_of_unsafe_head;
+        let is_further_up = !is_at_unsafe_height && !is_right_after_unsafe_height;
         let would_lower_safe_label = source.cross_safe_head().block_info.number <
             state.sync_state.safe_head().block_info.number;
-        if is_unproven_extension &&
+        if is_further_up &&
             !(would_lower_safe_label && self.is_safe_label_on_el_chain(state).await?)
         {
             return self.reorg(state, source).await;
@@ -923,7 +922,7 @@ mod tests {
     /// - 10 (`lagging_local_safe`): scenario 3d;
     /// - 18 (`local_safe_below_unsafe`): scenario 2d;
     /// - 20 (`local_safe_at_unsafe`): scenario 1c;
-    /// - 25 (`local_safe_above_unsafe`): scenario 1d, with `CS' < CS`. The execution layer has
+    /// - 25 (`local_safe_above_unsafe`): scenario 1e, with `CS' < CS`. The execution layer has
     ///   another block at `CS`'s height while `E` holds, as when its state changed since it
     ///   accepted kona's last update, so kona takes `CS'`.
     #[rstest::rstest]
@@ -1065,6 +1064,39 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
+    /// The other chain's block at 21: right after `U`'s height, but its parent isn't `U`.
+    fn right_after_unsafe_height_with_another_parent() -> L2BlockInfo {
+        L2BlockInfo {
+            block_info: BlockInfo {
+                parent_hash: other_chain_block(20).block_info.hash,
+                ..other_chain_block(21).block_info
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Scenario 1d: `F = 5`, `CS = LS = 15`, `U = 20`, and `CS' = 12` and `LS' = 21` on the
+    /// source's chain, where `LS'`'s parent isn't `U`. The source's chain left the follower's at or
+    /// below `U`, so kona reorgs: `U = LS = 21` and `CS = 12`, without a lookup at `CS`.
+    #[tokio::test]
+    async fn source_right_after_the_unsafe_height_with_another_parent_reorgs() {
+        let (local_safe, cross_safe) =
+            (right_after_unsafe_height_with_another_parent(), other_chain_block(12));
+        let mut state = engine_state_with_safe_labels(15, 15);
+        let expected = labels_after_reorg(&state, local_safe, cross_safe);
+
+        run_followed(&mut state, local_safe, cross_safe, |l2| {
+            l2.expect_forkchoice_updated(
+                expected.create_forkchoice_state(),
+                PayloadStatusEnum::Valid,
+            );
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(state.sync_state, expected);
+    }
+
     /// Scenario 1a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS'` is `U`, and `CS'` is 15
     /// (`at_safe_label`) or 12 (`behind_safe_label`). `LS = 20`, and `CS` stays 15 without a
     /// lookup.
@@ -1107,7 +1139,7 @@ mod tests {
         );
     }
 
-    /// The execution layer refusing the update in scenarios 1c (`reorg`) and 1d (`extension`):
+    /// The execution layer refusing the update in scenarios 1c (`reorg`) and 1e (`extension`):
     /// `F = 5`, `CS = LS = 15`, `U = 20`, and `CS' = LS'` another chain's block at 20, or 25. The
     /// task fails with `Reset` severity, and no label changes.
     #[rstest::rstest]
@@ -1231,7 +1263,7 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 1d, with `CS' < CS`: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 12`, `LS' = 23`.
+    /// Scenario 1e, with `CS' < CS`: `F = 5`, `CS = LS = 15`, `U = 20`, `CS' = 12`, `LS' = 23`.
     /// `U = LS = 23`. `CS` stays 15 when the execution layer holds it while `E` holds
     /// (`el_holds_safe_label`). In `el_off_safe_label`, the execution layer has another block at 15
     /// while `E` holds, as when its state changed since it accepted kona's last update, so kona
@@ -1267,7 +1299,7 @@ mod tests {
     }
 
     /// Labels out of order, so kona compares `LS'` with `U` only: `F = 5`, `U = 10`,
-    /// `CS = LS = 15`, and `CS' = LS' = 12`, which is scenario 1d. `CS` is above `U`, so the
+    /// `CS = LS = 15`, and `CS' = LS' = 12`, which is scenario 1e. `CS` is above `U`, so the
     /// execution layer can't hold it, and `U = LS = CS = 12`.
     #[tokio::test]
     async fn source_heads_repair_an_unsafe_head_below_the_safe_labels() {
