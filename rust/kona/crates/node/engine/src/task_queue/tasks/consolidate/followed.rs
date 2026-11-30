@@ -11,8 +11,8 @@
 //! update. If it doesn't have `U` yet, it answers that it is syncing, and checks nothing. Once it
 //! has synced, it moves its head to `U`, but discards a `CS` or `F` that isn't on `U`'s chain,
 //! without telling kona. kona only finds out when it sends the same heads again, and the execution
-//! layer refuses them. kona sends its heads with every report, even when nothing changed, except
-//! when the source is behind and no label changes.
+//! layer refuses them. kona sends its heads for every sync status from the source, even when
+//! nothing changed, except when the source is behind and no label changes.
 //!
 //! `CS` is [`safe_head`](crate::EngineSyncState::safe_head). The follower's chain is `U` and its
 //! ancestors. To compare a source head with it, kona needs the follower's block at that height, but
@@ -39,7 +39,7 @@
 //! window older than `U`'s, or `F`.
 //!
 //! Apart from a reset, `LS` and `CS` are heads the source reported earlier. The reset's block sits
-//! below what a caught-up source reports, so the next report moves both labels up.
+//! below what a caught-up source reports, so the next sync status moves both labels up.
 //!
 //! The diagrams have one column per height. Both chains share `F`, and the same column on both is
 //! the same block until the source's chain leaves with `\`. `·` marks blocks the follower can't
@@ -48,8 +48,8 @@
 //! Several rows end in a **reorg**: the source's chain left the follower's, after an L1 reorg on
 //! the source, interop replacing a block with a deposits-only one, or the sequencer rebuilding
 //! blocks that the source derived differently. A reorg moves `U` and `LS` to `LS'`, and `CS` to
-//! `CS'` even when lower, since the old `CS` may be on the abandoned chain (`F` if `CS'` is below
-//! it). Blocks above `LS'` are dropped, and gossip or execution-layer sync brings the tip back.
+//! `CS'` even when lower, since the old `CS` may be on the abandoned chain. Blocks above `LS'` are
+//! dropped, and gossip or execution-layer sync brings the tip back.
 //!
 //! ## 1. The source is at or ahead of `U`
 //!
@@ -140,14 +140,14 @@
 //! only matters when that has already gone wrong:
 //!
 //! - **D1.** A source head is below `F`, or another block at `F`'s height, because `F` moved after
-//!   the actor's check, or the source is faulty. kona then skips the report for such an `LS'`, and
-//!   keeps `CS` for such a `CS'`. A reorg can't keep `CS`: it moves `CS` to `F` when `CS'` is below
-//!   it, and skips the report when `CS'` conflicts with `F`.
+//!   the actor's check, or the source is faulty. kona then ignores that sync status before asking
+//!   the execution layer anything: the task is skipped, no label changes, and the next poll brings
+//!   a new one. Every scenario can then rely on `F ≤ CS' ≤ LS'`.
 
 use super::ConsolidateTask;
 use crate::{
-    ConsolidateTaskError, EngineState, FinalityViolation, SourceSafeHeads,
-    state::EngineSyncStateUpdate, task_queue::synchronize_unconditionally,
+    ConsolidateTaskError, EngineState, SourceSafeHeads, state::EngineSyncStateUpdate,
+    task_queue::synchronize_unconditionally,
 };
 use alloy_primitives::B256;
 use kona_protocol::L2BlockInfo;
@@ -162,7 +162,9 @@ impl ConsolidateTask {
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
+        // D1: a source head below `F`, or another block at its height, skips this sync status.
         state.sync_state.ensure_respects_finality(source.local_safe_head().block_info.id())?;
+        state.sync_state.ensure_respects_finality(source.cross_safe_head().block_info.id())?;
         let engine = &state.sync_state;
         // Labels with the unsafe head below the safe labels take the paths below, which move them
         // back into order; ignoring a lagging source would keep them broken until a finalization
@@ -210,7 +212,7 @@ impl ConsolidateTask {
             return self.reorg(state, source).await;
         }
 
-        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
+        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         self.move_unsafe_head_to_source(state, source, safe_head).await
     }
 
@@ -275,7 +277,7 @@ impl ConsolidateTask {
             }
         };
 
-        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
+        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
@@ -319,7 +321,7 @@ impl ConsolidateTask {
             debug!(target: "engine", ?source, %el_hash, "The source's local-safe head behind the engine's diverges from the execution layer");
             return self.reorg(state, source).await;
         }
-        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
+        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         let Some(safe_head) = safe_head else {
             debug!(
                 target: "engine",
@@ -340,13 +342,13 @@ impl ConsolidateTask {
 
     /// The reorg of the module docs, onto source safe heads whose chain differs from the engine's:
     /// `U = LS = LS'`, and `CS = CS'` even when lower, since the old `CS` may be on the abandoned
-    /// chain, or `CS = F` when `CS'` is below it.
+    /// chain.
     async fn reorg(
         &self,
         state: &mut EngineState,
         source: &SourceSafeHeads,
     ) -> Result<(), ConsolidateTaskError> {
-        let safe_head = Self::safe_label_off_engine_chain(state, source)?;
+        let safe_head = source.cross_safe_head();
         warn!(
             target: "engine",
             local_safe_l2 = %source.local_safe_head(),
@@ -403,7 +405,7 @@ impl ConsolidateTask {
             "Execution layer does not have the source's safe head yet; keeping its sync target"
         );
 
-        let safe_head = Self::unverified_advancing_cross_safe_head(state, source);
+        let safe_head = source.advancing_cross_safe_head(&state.sync_state.safe_head());
         self.update_labels(
             state,
             source,
@@ -442,43 +444,6 @@ impl ConsolidateTask {
         );
 
         Ok(())
-    }
-
-    /// The safe label when the cross-safe head cannot be checked against the engine's chain: the
-    /// cross-safe head only when it respects finality and advances the label.
-    fn unverified_advancing_cross_safe_head(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Option<L2BlockInfo> {
-        Self::check_cross_safe_finality(state, source)
-            .ok()
-            .and_then(|()| source.advancing_cross_safe_head(&state.sync_state.safe_head()))
-    }
-
-    /// The safe label when the unsafe head moves onto a chain the current safe label is not proven
-    /// to be on: the cross-safe head, clamped to the finalized head; a conflict with finality
-    /// skips.
-    fn safe_label_off_engine_chain(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<L2BlockInfo, ConsolidateTaskError> {
-        match Self::check_cross_safe_finality(state, source) {
-            Ok(()) => Ok(source.cross_safe_head()),
-            Err(FinalityViolation::BehindFinalizedHead { .. }) => {
-                Ok(state.sync_state.finalized_head())
-            }
-            Err(violation @ FinalityViolation::ConflictsWithFinalizedHead { .. }) => {
-                Err(violation.into())
-            }
-        }
-    }
-
-    /// The one check of the source's cross-safe head against finality.
-    fn check_cross_safe_finality(
-        state: &EngineState,
-        source: &SourceSafeHeads,
-    ) -> Result<(), FinalityViolation> {
-        state.sync_state.ensure_respects_finality(source.cross_safe_head().block_info.id())
     }
 
     /// Whether the execution layer's canonical chain holds the engine's safe label. A local-safe
@@ -526,7 +491,7 @@ mod tests {
     use super::*;
     use crate::{
         EngineSyncState, EngineTaskError, EngineTaskErrorSeverity, ExecutableEngineTask,
-        FinalityViolation, NoopBlockSink,
+        NoopBlockSink,
         task_queue::tasks::consolidate::test_helpers::{
             RecordingSink, block_info_of, engine_state_with_safe_head, genesis_pinned_block,
             with_safe_head,
@@ -597,66 +562,44 @@ mod tests {
         l2.assert_finished();
     }
 
-    /// Where a source's local-safe head sits against the finalized head.
-    #[derive(Clone, Copy, Debug)]
-    enum TargetAgainstFinalized {
-        Below,
-        ConflictingAt,
-    }
-
-    impl TargetAgainstFinalized {
-        fn source_safe_head(self, finalized: L2BlockInfo) -> L2BlockInfo {
-            let number = finalized.block_info.number;
-            match self {
-                Self::Below => test_block_info(number - 1),
-                Self::ConflictingAt => L2BlockInfo {
-                    block_info: BlockInfo {
-                        hash: !finalized.block_info.hash,
-                        ..finalized.block_info
-                    },
-                    ..finalized
-                },
-            }
-        }
-    }
-
-    fn is_behind_finality(result: &Result<(), ConsolidateTaskError>) -> bool {
-        matches!(
-            result,
-            Err(ConsolidateTaskError::BreaksFinality(
-                FinalityViolation::BehindFinalizedHead { .. }
-            ))
-        )
-    }
-
-    fn is_conflicting_with_finality(result: &Result<(), ConsolidateTaskError>) -> bool {
-        matches!(
-            result,
-            Err(ConsolidateTaskError::BreaksFinality(
-                FinalityViolation::ConflictsWithFinalizedHead { .. }
-            ))
-        )
-    }
-
-    /// D1 for `LS'`: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = LS'` at 4 (`below`) or another
-    /// block at 5 (`conflicting`). kona skips the report before asking the execution layer, and no
-    /// label changes.
+    /// D1: `F = 5` and `U = 20`, with `LS`, `CS`, `LS'` and `CS'` as in each case. A source head
+    /// below `F`, or another chain's block at `F`'s height, makes kona ignore the sync status
+    /// before asking the execution layer: the task is skipped, and no label changes.
     #[rstest::rstest]
-    #[case::below(TargetAgainstFinalized::Below, is_behind_finality)]
-    #[case::conflicting(TargetAgainstFinalized::ConflictingAt, is_conflicting_with_finality)]
+    #[case::local_safe_below_finalized((12, 12), engine_chain_block(4), engine_chain_block(4))]
+    #[case::local_safe_conflicting_with_finalized((12, 12), other_chain_block(5), other_chain_block(5))]
+    #[case::scenario_2a_cross_safe_below_finalized((9, 7), engine_chain_block(10), engine_chain_block(4))]
+    #[case::scenario_2a_cross_safe_conflicting_with_finalized(
+        (9, 7),
+        engine_chain_block(10),
+        other_chain_block(5)
+    )]
+    #[case::scenario_3a_cross_safe_conflicting_with_finalized(
+        (12, 12),
+        engine_chain_block(10),
+        other_chain_block(5)
+    )]
+    #[case::scenario_1c_cross_safe_below_finalized((15, 15), other_chain_block(20), other_chain_block(4))]
+    #[case::scenario_1c_cross_safe_conflicting_with_finalized(
+        (15, 15),
+        other_chain_block(20),
+        other_chain_block(5)
+    )]
     #[tokio::test]
-    async fn source_local_safe_head_breaking_finality_is_skipped(
-        #[case] target: TargetAgainstFinalized,
-        #[case] is_expected: fn(&Result<(), ConsolidateTaskError>) -> bool,
+    async fn source_heads_breaking_finality_are_skipped(
+        #[case] (local_safe, safe): (u64, u64),
+        #[case] source_local_safe: L2BlockInfo,
+        #[case] source_cross_safe: L2BlockInfo,
     ) {
-        let mut state = engine_state_with_safe_head(test_block_info(12));
+        let mut state = engine_state_with_safe_labels(local_safe, safe);
         let state_before = state;
-        let source_head = target.source_safe_head(state.sync_state.finalized_head());
 
-        let result = run_followed(&mut state, source_head, source_head, |_| {}).await;
+        let err = run_followed(&mut state, source_local_safe, source_cross_safe, |_| {})
+            .await
+            .unwrap_err();
 
-        assert!(is_expected(&result), "got {result:?}");
-        assert_eq!(result.unwrap_err().severity(), crate::EngineTaskErrorSeverity::Skip);
+        assert!(matches!(err, ConsolidateTaskError::BreaksFinality(_)), "got {err:?}");
+        assert_eq!(err.severity(), EngineTaskErrorSeverity::Skip);
         assert_eq!(state, state_before);
     }
 
@@ -843,32 +786,6 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 2a with D1: `F = 5`, `CS = 7`, `LS = 9`, `U = 20`, `LS' = 10`, and `CS'` at 4 or
-    /// another block at 5. `LS = 10`, and `CS` stays 7 without a lookup.
-    #[rstest::rstest]
-    #[case::behind_finalized(engine_chain_block(4))]
-    #[case::conflicting_with_finalized(other_chain_block(5))]
-    #[tokio::test]
-    async fn cross_safe_head_breaking_finality_keeps_only_the_safe_label(
-        #[case] cross_safe: L2BlockInfo,
-    ) {
-        let local_safe = engine_chain_block(10);
-        let mut state = engine_state_with_safe_labels(9, 7);
-        let expected = labels_after(&state, local_safe, state.sync_state.safe_head());
-
-        run_followed(&mut state, local_safe, cross_safe, |l2| {
-            l2.expect_block_by_number(10, ElHas::EngineChain.block(10));
-            l2.expect_forkchoice_updated(
-                expected.create_forkchoice_state(),
-                PayloadStatusEnum::Valid,
-            );
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(state.sync_state, expected);
-    }
-
     /// The execution layer has the lagging local-safe head at 10.
     fn el_has_local_safe_10(l2: &RpcMock) {
         l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
@@ -943,22 +860,6 @@ mod tests {
         let state_before = state;
 
         run_followed(&mut state, engine_chain_block(10), engine_chain_block(7), |l2| {
-            l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(state, state_before);
-    }
-
-    /// Scenario 3a with D1: `F = 5`, `CS = LS = 12`, `U = 20`, `LS' = 10`, and `CS'` another block
-    /// at 5. No label changes.
-    #[tokio::test]
-    async fn source_behind_with_cross_safe_head_conflicting_with_finality_changes_nothing() {
-        let mut state = engine_state_with_safe_labels(12, 12);
-        let state_before = state;
-
-        run_followed(&mut state, engine_chain_block(10), other_chain_block(5), |l2| {
             l2.expect_block_header_by_number(10, ElHas::EngineChain.block(10));
         })
         .await
@@ -1165,26 +1066,6 @@ mod tests {
         assert_eq!(state.sync_state, expected);
     }
 
-    /// Scenario 1c, with `CS'` below `F`: `F = 5`, `CS = LS = 15`, `U = 20`, and `CS' = 4`,
-    /// `LS' = 20` on another chain. The reorg moves `U` and `LS` to `LS'`, and `CS` to `F`.
-    #[tokio::test]
-    async fn reorg_with_cross_safe_head_behind_finality_moves_safe_to_finalized() {
-        let local_safe = other_chain_block(20);
-        let mut state = engine_state_with_safe_labels(15, 15);
-        let expected = labels_after_reorg(&state, local_safe, state.sync_state.finalized_head());
-
-        run_followed(&mut state, local_safe, other_chain_block(4), |l2| {
-            l2.expect_forkchoice_updated(
-                expected.create_forkchoice_state(),
-                PayloadStatusEnum::Valid,
-            );
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(state.sync_state, expected);
-    }
-
     /// Scenario 1a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS'` is `U`, and `CS'` is 15
     /// (`at_safe_label`) or 12 (`behind_safe_label`). `LS = 20`, and `CS` stays 15 without a
     /// lookup.
@@ -1246,23 +1127,6 @@ mod tests {
                 .unwrap_err();
 
         assert_eq!(err.severity(), EngineTaskErrorSeverity::Reset, "got {err:?}");
-        assert_eq!(state, state_before);
-    }
-
-    /// Scenario 1c with D1: `F = 5`, `CS = LS = 15`, `U = 20`, and `LS' = 20` and `CS'` at 5, both
-    /// on another chain. kona skips the report before asking the execution layer, and no label
-    /// changes.
-    #[tokio::test]
-    async fn reorg_with_cross_safe_head_breaking_finality_is_skipped() {
-        let mut state = engine_state_with_safe_labels(15, 15);
-        let state_before = state;
-
-        let err = run_followed(&mut state, other_chain_block(20), other_chain_block(5), |_| {})
-            .await
-            .unwrap_err();
-
-        assert!(matches!(err, ConsolidateTaskError::BreaksFinality(_)), "got {err:?}");
-        assert_eq!(err.severity(), crate::EngineTaskErrorSeverity::Skip);
         assert_eq!(state, state_before);
     }
 
