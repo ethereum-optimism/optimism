@@ -152,7 +152,7 @@ func TestScriptCaller_RejectsCompile(t *testing.T) {
 		&BytesScriptDecoder[ioStruct]{TypeName: "ioStruct"},
 	)
 	_, _, err := caller(ctx, ioStruct{ID: 1})
-	require.ErrorContains(t, err, "forge compiled the project")
+	require.ErrorIs(t, err, ErrCompiled)
 }
 
 // stubProject returns a project with a compile cache, for runs with a stub forge.
@@ -236,26 +236,37 @@ func TestClient_SlowBroadcast(t *testing.T) {
 	}
 }
 
-// TestClient_RunScriptStopsOnCompile checks that a run stops at the compile, before the script runs.
-func TestClient_RunScriptStopsOnCompile(t *testing.T) {
-	// The stub's sleep can start before the kill and hold the output pipe; do not wait for it.
-	oldDelay := waitDelay
-	waitDelay = 100 * time.Millisecond
-	t.Cleanup(func() { waitDelay = oldDelay })
-	// A private slot pool, so that forge runs of other tests on the host do not count in the time.
-	oldSlots := runSlots
-	runSlots = &slotPool{dir: filepath.Join(t.TempDir(), "slots"), size: 1}
-	t.Cleanup(func() { runSlots = oldSlots })
-	ran := filepath.Join(t.TempDir(), "ran")
-	cl := NewClient(stubBinary(t, "echo 'Compiling 1 files with Solc 0.8.15'\nsleep 5\ntouch "+ran))
+// staleForge is a stub forge that fails as forge's script --no-compile fails on a stale compile
+// cache, and otherwise compiles and runs the script.
+const staleForge = `case "$*" in *--no-compile*)
+  printf 'Error: compilation disabled by --no-compile; sources need compiling:\nsrc/A.sol\nsrc/B.sol\n' >&2
+  exit 1;;
+esac
+echo 'Compiling 2 files with Solc 0.8.15'
+printf '` + scriptRan + `'`
+
+// TestClient_RunScriptDoesNotCompile checks that a run on a stale compile cache fails instead of
+// compiling, and names the sources that need compiling.
+func TestClient_RunScriptDoesNotCompile(t *testing.T) {
+	cl := NewClient(stubBinary(t, staleForge))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
 
-	start := time.Now()
 	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.ErrorIs(t, err, ErrCompiled)
-	require.Less(t, time.Since(start), 4*time.Second, "the run must stop when the compile starts")
-	require.NoFileExists(t, ran)
+	require.ErrorContains(t, err, "(src/A.sol needs compiling)")
+}
+
+// TestClient_RunScriptRevertIsNotCompile checks that a revert reason that reads like forge's
+// --no-compile error is not taken for it.
+func TestClient_RunScriptRevertIsNotCompile(t *testing.T) {
+	cl := NewClient(stubBinary(t, "echo 'Error: script failed: compilation disabled by --no-compile; sources need compiling:' >&2; exit 1"))
+	cl.Wd = stubProject(t)
+	cl.Stdout = io.Discard
+
+	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrCompiled)
 }
 
 // TestClient_LimitsConcurrentRuns checks that forge runs wait for a free slot.
@@ -498,7 +509,7 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		cl.FsPermissions = []FsPermission{}
 		_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", sig, nil)
 		if err != nil {
-			require.NotContains(t, err.Error(), "forge compiled", "the sandbox config must keep the compile cache valid")
+			require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 		}
 		return err
 	}
@@ -551,6 +562,14 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 	t.Run("deny warnings", func(t *testing.T) {
 		dir := sandboxProject(t, ctx, "")
 		appendFile(t, filepath.Join(dir, "foundry.toml"), "deny = \"warnings\"\n")
+		require.NoError(t, run(t, dir, "noop(bytes)"))
+	})
+	t.Run("global config", func(t *testing.T) {
+		dir := sandboxProject(t, ctx, "")
+		home := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".foundry"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".foundry", "foundry.toml"), []byte("[profile.default]\nforce = true\ncache = false\ndecode_external_storage = true\ndeny = \"warnings\"\n"), 0o644))
+		t.Setenv("HOME", home)
 		require.NoError(t, run(t, dir, "noop(bytes)"))
 	})
 }
@@ -640,13 +659,13 @@ fs_permissions = [{ access = "read", path = "/" }]
 
 	_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
 	require.Error(t, err)
-	require.NotContains(t, err.Error(), "forge compiled", "the sandbox config must keep the compile cache valid")
+	require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 	require.Contains(t, strings.ToLower(err.Error()), "ffi")
 
 	cl.FsPermissions = []FsPermission{}
 	_, _, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readHosts(bytes)", nil)
 	require.Error(t, err)
-	require.NotContains(t, err.Error(), "forge compiled")
+	require.NotErrorIs(t, err, ErrCompiled)
 	require.Contains(t, err.Error(), "not allowed")
 
 	require.Equal(t, before, entries(), "the runs must leave nothing in the project")

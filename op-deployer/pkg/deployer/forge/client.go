@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -131,8 +130,9 @@ var ArtifactsReadPermission = FsPermission{Access: "read", Path: "./forge-artifa
 const compileCacheFile = "cache/solidity-files-cache.json"
 
 var (
-	// ErrCompiled is returned by RunScript when forge starts to compile the project.
-	ErrCompiled = errors.New("forge compiled the project")
+	// ErrCompiled is returned by RunScript when the compile cache is stale, so that forge would
+	// compile the project.
+	ErrCompiled = errors.New("forge would compile the project")
 	// ErrScriptReverted is returned by RunScript when the script itself reverts. Any other failure,
 	// such as an RPC error or a failed cheatcode, may pass when the script runs again.
 	ErrScriptReverted = errors.New("forge script reverted")
@@ -192,7 +192,7 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	}
 
 	buf := new(bytes.Buffer)
-	cliOpts := []string{"script", "--root", root, "--cache-path", cacheDir}
+	cliOpts := []string{"script", "--no-compile", "--root", root, "--cache-path", cacheDir}
 	cliOpts = append(cliOpts, opts...)
 	// Only the unlocked sends to an L1 fork broadcast with forge. --slow: forge otherwise waits
 	// forever on a receipt when the node drops one of several transactions sent at once. The node's
@@ -210,32 +210,25 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	}
 	defer release()
 	run := c.WithEnv("FOUNDRY_CONFIG="+configPath, "FOUNDRY_BROADCAST="+filepath.Join(scratch, "broadcast"), "FOUNDRY_PROFILE=default")
-	// forge compiles before it runs the script, so a stop at the compile precedes any broadcast.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher := &compileWatcher{cancel: cancel}
-	compileErr := fmt.Errorf("%w in %s, so its compile cache is not up to date%s: build it with `just build-no-tests` in packages/contracts-bedrock, or use the embedded artifacts", ErrCompiled, c.Wd, built)
 	// forge prints the revert reason of a failed script to stderr.
 	errBuf := new(bytes.Buffer)
-	peak, err := run.execWithEnv(ctx, scratch, inheritedEnv(), io.MultiWriter(buf, watcher), errBuf, cliOpts...)
+	peak, err := run.execWithEnv(ctx, scratch, inheritedEnv(), buf, errBuf, cliOpts...)
 	recordRunMemory(peak)
 	var peakMiB any = "unknown"
 	if peak != 0 {
 		peakMiB = peak >> 20
 	}
 	log.Debug("Ran forge script", "script", filepath.Base(script), "peak_memory_mib", peakMiB, "slot_memory_mib", RunMemory>>20)
-	if watcher.compiled.Load() {
-		return "", nil, compileErr
-	}
 	if err != nil {
 		stderr := strings.TrimSpace(errBuf.String())
+		if _, stale, ok := strings.Cut(stderr, noCompileError); ok {
+			first, _, _ := strings.Cut(stale, "\n")
+			return "", nil, fmt.Errorf("%w in %s, so its compile cache is not up to date%s (%s needs compiling): build it with `just build-no-tests` in packages/contracts-bedrock, or use the embedded artifacts", ErrCompiled, c.Wd, built, first)
+		}
 		if scriptReverted(stderr) {
 			err = fmt.Errorf("%w: %w", ErrScriptReverted, err)
 		}
 		return "", nil, fmt.Errorf("failed to execute forge script: %w\n%s", err, stderr)
-	}
-	if strings.Contains(buf.String(), "Compiler run successful") {
-		return "", nil, compileErr
 	}
 	if broadcast {
 		return buf.String(), nil, nil
@@ -247,31 +240,10 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	return buf.String(), transactions, nil
 }
 
-// compileStart is what forge prints when it starts to compile.
-var compileStart = []byte("Compiling ")
-
-// compileWatcher calls cancel when forge starts to compile.
-type compileWatcher struct {
-	cancel   context.CancelFunc
-	compiled atomic.Bool
-	// tail lets a match span two writes.
-	tail []byte
-}
-
-func (w *compileWatcher) Write(p []byte) (int, error) {
-	if w.compiled.Load() {
-		return len(p), nil
-	}
-	data := append(w.tail, p...)
-	if bytes.Contains(data, compileStart) {
-		w.compiled.Store(true)
-		w.cancel()
-		return len(p), nil
-	}
-	keep := min(len(data), len(compileStart)-1)
-	w.tail = append(w.tail[:0], data[len(data)-keep:]...)
-	return len(p), nil
-}
+// noCompileError is the line that forge script --no-compile prints before the sources that need
+// compiling, one per line. A script's revert reason follows "Error: script failed: ", so it cannot
+// pass as this line.
+const noCompileError = "Error: compilation disabled by --no-compile; sources need compiling:\n"
 
 // sandboxKeys are the keys of the project's default profile that its sandbox config keeps: the
 // settings that the compile cache records, which must match or forge compiles, and the limits of a
@@ -316,8 +288,13 @@ func (c *Client) sandboxConfig(root string, dir string) (string, string, error) 
 	profile := map[string]any{
 		"ffi":            false,
 		"fs_permissions": append([]FsPermission{}, c.FsPermissions...),
-		// forge ignores its compile cache when it denies warnings, so it would compile the project.
-		"deny": "never",
+		// --no-compile refuses to run without the compile cache, which denying warnings, a disabled
+		// cache or force turns off, or when storage decoding may compile. The global forge config
+		// may set them.
+		"deny":                    "never",
+		"cache":                   true,
+		"force":                   false,
+		"decode_external_storage": false,
 	}
 	for key, value := range settings {
 		if slices.Contains(solcVersionKeys, key) {

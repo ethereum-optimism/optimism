@@ -260,7 +260,7 @@ ffi = true
 // TestClient_RunScriptCompileErrorNamesProfile checks that a compile error says which profile the
 // compile cache matches.
 func TestClient_RunScriptCompileErrorNamesProfile(t *testing.T) {
-	cl := NewClient(stubBinary(t, "echo 'Compiling 1 files with Solc 0.8.15'"))
+	cl := NewClient(stubBinary(t, staleForge))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
 	require.NoError(t, os.WriteFile(filepath.Join(cl.Wd, "foundry.toml"), []byte("[profile.default]\noptimizer = true\n[profile.lite]\noptimizer = false\n"), 0o644))
