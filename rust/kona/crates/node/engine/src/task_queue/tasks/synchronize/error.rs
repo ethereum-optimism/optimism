@@ -12,11 +12,16 @@ pub enum SynchronizeTaskError {
     #[error("Forkchoice update engine api call failed due to an RPC error: {0}")]
     ForkchoiceUpdateFailed(RpcError<TransportErrorKind>),
     /// The safe or local-safe head would sit below the finalized head.
-    #[error("Invalid forkchoice state: a safe label would sit below finality: {0}")]
+    #[error("A safe label would sit below the finalized head: {0}")]
     FinalizedAheadOfSafe(FinalityViolation),
-    /// The finalized head is behind the unsafe head.
-    #[error("Invalid forkchoice state: unsafe head {0} is ahead of finalized head {1}")]
-    FinalizedAheadOfUnsafe(u64, u64),
+    /// The unsafe head would sit below the finalized head.
+    #[error("Unsafe head {unsafe_head} would sit below finalized head {finalized}")]
+    FinalizedAheadOfUnsafe {
+        /// The number of the unsafe head.
+        unsafe_head: u64,
+        /// The number of the finalized head.
+        finalized: u64,
+    },
     /// The forkchoice state is invalid.
     #[error("Invalid forkchoice state")]
     InvalidForkchoiceState,
@@ -28,7 +33,7 @@ pub enum SynchronizeTaskError {
 impl EngineTaskError for SynchronizeTaskError {
     fn severity(&self) -> EngineTaskErrorSeverity {
         match self {
-            Self::FinalizedAheadOfUnsafe(_, _) => EngineTaskErrorSeverity::Critical,
+            Self::FinalizedAheadOfUnsafe { .. } => EngineTaskErrorSeverity::Critical,
             // A reset rebuilds the labels, so a label update that would break finality is
             // recoverable without stopping the node.
             Self::FinalizedAheadOfSafe(_) |

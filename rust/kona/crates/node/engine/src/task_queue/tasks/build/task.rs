@@ -107,10 +107,10 @@ pub(in crate::task_queue) async fn start_build(
     if state.sync_state.unsafe_head().block_info.number <
         state.sync_state.finalized_head().block_info.number
     {
-        return Err(EngineBuildError::FinalizedAheadOfUnsafe(
-            state.sync_state.unsafe_head().block_info.number,
-            state.sync_state.finalized_head().block_info.number,
-        ));
+        return Err(EngineBuildError::FinalizedAheadOfUnsafe {
+            unsafe_head: state.sync_state.unsafe_head().block_info.number,
+            finalized: state.sync_state.finalized_head().block_info.number,
+        });
     }
 
     // When inserting a payload, we advertise the parent's unsafe head as the current unsafe head

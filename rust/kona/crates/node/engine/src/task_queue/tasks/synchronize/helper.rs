@@ -81,10 +81,10 @@ async fn send_and_apply_forkchoice(
     if new_sync_state.unsafe_head().block_info.number <
         new_sync_state.finalized_head().block_info.number
     {
-        return Err(SynchronizeTaskError::FinalizedAheadOfUnsafe(
-            new_sync_state.unsafe_head().block_info.number,
-            new_sync_state.finalized_head().block_info.number,
-        ));
+        return Err(SynchronizeTaskError::FinalizedAheadOfUnsafe {
+            unsafe_head: new_sync_state.unsafe_head().block_info.number,
+            finalized: new_sync_state.finalized_head().block_info.number,
+        });
     }
 
     // Neither safe label may sit below the finalized head.
