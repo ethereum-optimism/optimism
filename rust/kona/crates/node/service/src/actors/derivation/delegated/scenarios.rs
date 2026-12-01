@@ -597,16 +597,18 @@ async fn stale_source_finalized_reference_never_moves_finalized_back(
     .await;
 }
 
-/// Local-safe and cross-safe labels move separately; finalizing above cross-safe is rejected whole.
+/// Local-safe and cross-safe labels move separately. The follow-source actor ignores a whole sync
+/// status whose finalized head is above its cross-safe head, so the engine never sees it, and
+/// publishes the derivation origin only of the statuses it accepts.
 #[tokio::test(start_paused = true)]
-async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_finalizes_below_cross_safe()
+async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_ignores_finality_above_it()
 {
     let chain = TestChain::new();
     let initial = synced_engine(chain.block(5), chain.block(10), chain.block(35));
     let mut node = DelegatedNode::start(&chain, initial);
 
     node.delegate.reports(sync_status(
-        L1_ORIGIN,
+        l1_block(20),
         chain.block(25),
         chain.block(20),
         chain.block(18),
@@ -619,18 +621,21 @@ async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_finalize
     node.expect_forkchoice(finalized_at_18, PayloadStatusEnum::Valid);
     node.next_poll().await;
     node.assert_labels(finalized_at_18).await;
+    node.assert_origin(Some(l1_block(20)));
 
+    // Finalized at 25 is above cross-safe at 22, so the whole status is ignored.
     node.delegate.reports(sync_status(
-        L1_ORIGIN,
+        l1_block(22),
         chain.block(30),
         chain.block(22),
         chain.block(25),
     ));
     node.next_poll().await;
     node.assert_labels(finalized_at_18).await;
+    node.assert_origin(Some(l1_block(20)));
 
     node.delegate.reports(sync_status(
-        L1_ORIGIN,
+        l1_block(28),
         chain.block(32),
         chain.block(28),
         chain.block(25),
@@ -643,6 +648,7 @@ async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_finalize
     node.expect_forkchoice(finalized_at_25, PayloadStatusEnum::Valid);
     node.next_poll().await;
     node.assert_labels(finalized_at_25).await;
+    node.assert_origin(Some(l1_block(28)));
 }
 
 /// From a wiped EL, a reset returns to genesis and the target finalizes once the EL has it.
