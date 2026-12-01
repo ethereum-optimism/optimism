@@ -70,12 +70,12 @@ import ZkProofsStatus from "/ko/snippets/zk-proofs-status.mdx"
 | --- | --- | --- |
 | `absolutePrestate` | 게임 구성 | `super-aggregation` 프로그램의 verification key. 0이 아니어야 합니다. |
 | `verifier` | 게임 구성 | `IZKVerifier` 컨트랙트. `OPContractsManager`는 이를 자신의 `SP1PlonkAdapter`로 설정합니다. |
-| `maxChallengeDuration` | 게임 구성 | 새 게임에 이의를 제기할 수 있는 시간(초). 0이 아니어야 하며 최대 `type(uint32).max`입니다. |
-| `maxProveDuration` | 게임 구성 | 이의가 제기된 게임을 증명해야 하는 시간(초). 0이 아니어야 하며 최대 `type(uint32).max`입니다. |
+| `maxChallengeDuration` | 게임 구성 | 새 게임에 이의를 제기할 수 있는 시간(초). 0이 아니어야 하며 최대 `type(uint32).max`입니다. 표준 값은 345,600초(4일)입니다. |
+| `maxProveDuration` | 게임 구성 | 이의가 제기된 게임을 증명해야 하는 시간(초). 0이 아니어야 하며 최대 `type(uint32).max`입니다. 표준 값은 259,200초(3일)입니다. |
 | `challengerBond` | 게임 구성 | 이의 제기에 필요한 금액(wei). 0이 아니어야 합니다. |
 | init bond | `DisputeGameFactory.initBonds(10)` | 게임 생성에 필요한 금액(wei). 0이 아니어야 합니다. |
 
-{/* TODO: add the standard values for maxChallengeDuration, maxProveDuration, challengerBond, and the init bond once they are set for the release. */}
+{/* TODO: add the standard values for challengerBond and the init bond once they are set for the release. */}
 
 게임은 체인의 공유 분쟁 지연 값도 사용합니다. `OptimismPortal` 증명 성숙 지연, `AnchorStateRegistry` 최종성 지연, `DelayedWETH` 출금 지연이 이에 해당합니다. [이 지연 값의 표준 값](/ko/op-stack/fault-proofs/reference#timing-and-finality)을 참고하십시오.
 
