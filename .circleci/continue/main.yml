@@ -3237,7 +3237,7 @@ workflows:
             - slack
           filters:
             branches:
-              only: [develop, seb/foundry-1.10.1]
+              only: develop
       - contracts-bedrock-tests:
           name: contracts-bedrock-tests-develop <<matrix.features>>
           requires:
@@ -3257,7 +3257,7 @@ workflows:
             - slack
           filters:
             branches:
-              only: [develop, seb/foundry-1.10.1]
+              only: develop
       # On PRs, run upgrade tests with lite profile for better build times.
       - contracts-bedrock-tests-upgrade:
           name: contracts-bedrock-tests-upgrade op-mainnet <<matrix.features>>
@@ -3295,7 +3295,7 @@ workflows:
             - slack
           filters:
             branches:
-              only: [develop, seb/foundry-1.10.1]
+              only: develop
       # On PRs, run chain-specific upgrade tests with lite profile for better build times.
       - contracts-bedrock-tests-upgrade:
           name: contracts-bedrock-tests-upgrade <<matrix.fork_op_chain>>-mainnet
@@ -3332,7 +3332,7 @@ workflows:
             - slack
           filters:
             branches:
-              only: [develop, seb/foundry-1.10.1]
+              only: develop
       # Always run L2 fork tests with ci profile
       - contracts-bedrock-tests-l2-fork:
           name: contracts-bedrock-tests-l2-fork op-mainnet
