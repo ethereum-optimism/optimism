@@ -10,7 +10,7 @@ pub use forkchoice::L2ForkchoiceState;
 mod error;
 pub use error::SyncStartError;
 
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::EngineClient;
 
@@ -35,7 +35,10 @@ const MAX_REORG_SEQ_WINDOWS: u64 = 5;
 ///
 /// Like op-node's `FindL2Heads`, this fails rather than return a forkchoice that rewinds past the
 /// finalized head, builds on another L1 genesis, or rewinds the unsafe head across more than
-/// `MAX_REORG_SEQ_WINDOWS` sequence windows.
+/// `MAX_REORG_SEQ_WINDOWS` sequence windows. The one exception, also like op-node, is an execution
+/// layer whose head is below its finalized or safe block, as after a rewind without a forkchoice
+/// update: the blocks above its head are gone, so every label goes to the head, and derivation or
+/// the follow source brings the chain back.
 pub async fn find_starting_forkchoice(
     cfg: &RollupConfig,
     engine_client: &EngineClient,
@@ -48,6 +51,20 @@ pub async fn find_starting_forkchoice(
         finalized = %current_fc.finalized.block_info.number,
         "Loaded current L2 EL forkchoice state"
     );
+
+    let head = current_fc.un_safe;
+    if head.block_info.number < current_fc.finalized.block_info.number ||
+        head.block_info.number < current_fc.safe.block_info.number
+    {
+        warn!(
+            target: "sync_start",
+            unsafe = %head.block_info.number,
+            safe = %current_fc.safe.block_info.number,
+            finalized = %current_fc.finalized.block_info.number,
+            "The execution layer's head is below its safe or finalized block, so it lost blocks without a forkchoice update; starting over from its head"
+        );
+        return Ok(L2ForkchoiceState { un_safe: head, safe: head, finalized: head });
+    }
 
     // An L1 origin above the L1 head cannot be checked yet, so it is never looked up by number:
     // most L1 clients answer `null` above their head, but some answer with an error.
@@ -186,11 +203,19 @@ pub async fn find_starting_forkchoice(
     Ok(current_fc)
 }
 
-/// Fails when a walk back from the unsafe head reaches the finalized height, or a height below it,
-/// on another block, as op-node's `ReorgFinalizedErr` does: the EL's chain no longer contains its
-/// finalized head, and walking on would move finality back.
+/// Fails when a walk back from the unsafe head reaches the finalized height on another block, as
+/// op-node's `ReorgFinalizedErr` does: the EL's chain no longer contains its finalized head, and
+/// walking on would move finality back. The walks start at or above the finalized height, since a
+/// head below it is handled before walking, and step one block at a time, so they meet that height
+/// exactly.
 fn check_finalized(finalized: &L2BlockInfo, block: &L2BlockInfo) -> Result<(), SyncStartError> {
-    if block.block_info.number <= finalized.block_info.number &&
+    debug_assert!(
+        block.block_info.number >= finalized.block_info.number,
+        "walked to block {} below finalized block {}",
+        block.block_info.number,
+        finalized.block_info.number
+    );
+    if block.block_info.number == finalized.block_info.number &&
         block.block_info.hash != finalized.block_info.hash
     {
         return Err(SyncStartError::MismatchedFinalizedBlock {
@@ -256,6 +281,42 @@ mod finality_tests {
 
         assert_eq!(start.safe.block_info.hash, canonical[1].header.hash_slow());
         assert_eq!(start.finalized, start.safe);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// The execution layer's head is block 2, below its finalized block (`below_finalized`) or
+    /// its safe block (`below_safe`) on the same chain, as after a rewind without a forkchoice
+    /// update. The blocks above the head are gone, so the sync start takes every label to the
+    /// head, as op-node does, without walking or asking L1.
+    #[rstest::rstest]
+    #[case::below_finalized(3, 3)]
+    #[case::below_safe(1, 3)]
+    #[tokio::test]
+    async fn head_below_the_finalized_or_safe_block_takes_every_label_to_it(
+        #[case] finalized: usize,
+        #[case] safe: usize,
+    ) {
+        let cfg = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        let canonical = test_l2_chain(B256::ZERO, 1, 3, CANONICAL);
+        let head = &canonical[1];
+        for (label, block) in [
+            ("finalized", &canonical[finalized - 1]),
+            ("safe", &canonical[safe - 1]),
+            ("latest", head),
+        ] {
+            l2.expect_params(
+                "eth_getBlockByNumber",
+                serde_json::json!([label, true]),
+                test_rpc_block(block),
+            );
+        }
+
+        let start = find_starting_forkchoice(&cfg, &client).await.unwrap();
+
+        let head = L2BlockInfo::from_block_and_genesis(head, &cfg.genesis).unwrap();
+        assert_eq!((start.un_safe, start.safe, start.finalized), (head, head, head));
         l1.assert_finished();
         l2.assert_finished();
     }
