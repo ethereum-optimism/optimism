@@ -277,6 +277,7 @@ mod recovery_tests {
         test_utils::{
             RpcMock, TestAttributesBuilder, TestEngineStateBuilder, expect_sync_start,
             expect_sync_start_walk, test_block_info, test_engine_client, test_l2_chain,
+            test_rpc_block,
         },
     };
     use alloy_primitives::B256;
@@ -505,6 +506,112 @@ mod recovery_tests {
         let safe = reset_from(initial, client).await.unwrap();
 
         assert_eq!(safe, el.finalized());
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// The execution layer answering `head` for its latest block, with its safe and finalized
+    /// labels at canonical block 3, above the head.
+    fn expect_labels_above_head(el: &ForkedExecutionLayer, l2: &RpcMock, head: &OpBlock) {
+        for (label, block) in
+            [("finalized", &el.canonical[2]), ("safe", &el.canonical[2]), ("latest", head)]
+        {
+            l2.expect_params(
+                "eth_getBlockByNumber",
+                serde_json::json!([label, true]),
+                test_rpc_block(block),
+            );
+        }
+    }
+
+    /// A head below the execution layer's finalized block 3, on the fork (`fork`) or on the
+    /// canonical chain (`same_chain`), is never finalized. The reset restores a forkchoice on the
+    /// finalized block's chain: the engine's own labels (unsafe at 4, safe and finalized at 3), or
+    /// after a restart (`*_after_restart`) the finalized block alone, and then starts from the
+    /// walk that meets block 3.
+    #[rstest::rstest]
+    #[case::fork(false, false)]
+    #[case::same_chain(true, false)]
+    #[case::fork_after_restart(false, true)]
+    #[case::same_chain_after_restart(true, true)]
+    #[tokio::test]
+    async fn reset_restores_the_finalized_chain_for_a_head_below_it(
+        #[case] is_head_on_canonical_chain: bool,
+        #[case] after_restart: bool,
+    ) {
+        let el = ForkedExecutionLayer::new();
+        let finalized = ForkedExecutionLayer::info(&el.canonical[2]);
+        let head = if is_head_on_canonical_chain { &el.canonical[1] } else { &el.fork[0] };
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        expect_labels_above_head(&el, &l2, head);
+        let (initial, restored) = if after_restart {
+            let finalized_only = ForkchoiceState {
+                head_block_hash: finalized.block_info.hash,
+                safe_block_hash: finalized.block_info.hash,
+                finalized_block_hash: finalized.block_info.hash,
+            };
+            l2.expect_forkchoice_updated(finalized_only, PayloadStatusEnum::Valid);
+            expect_sync_start_walk(&l1, &l2, &el.canonical[2], &el.canonical[2], true, &[]);
+            (EngineState::default(), finalized_only)
+        } else {
+            let initial = TestEngineStateBuilder::new()
+                .with_unsafe_head(ForkedExecutionLayer::info(&el.canonical[3]))
+                .with_safe_head(finalized)
+                .with_finalized_head(finalized)
+                .build();
+            let forkchoice = initial.sync_state.create_forkchoice_state();
+            l2.expect_forkchoice_updated(forkchoice, PayloadStatusEnum::Valid);
+            expect_sync_start_walk(
+                &l1,
+                &l2,
+                &el.canonical[2],
+                &el.canonical[3],
+                true,
+                &[&el.canonical[2]],
+            );
+            (initial, forkchoice)
+        };
+        l2.expect_forkchoice_updated(restored, PayloadStatusEnum::Valid);
+
+        let safe = reset_from(initial, client).await.unwrap();
+
+        assert_eq!(safe, finalized);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A head below the execution layer's finalized block that stays there after both restores,
+    /// as while the execution layer has not yet switched back, fails the reset with a retryable
+    /// error rather than finalizing the head.
+    #[tokio::test]
+    async fn reset_retries_while_the_head_stays_below_the_finalized_block() {
+        let el = ForkedExecutionLayer::new();
+        let finalized = ForkedExecutionLayer::info(&el.canonical[2]);
+        let initial = TestEngineStateBuilder::new()
+            .with_unsafe_head(ForkedExecutionLayer::info(&el.canonical[3]))
+            .with_safe_head(finalized)
+            .with_finalized_head(finalized)
+            .build();
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        expect_labels_above_head(&el, &l2, &el.fork[0]);
+        l2.expect_forkchoice_updated(
+            initial.sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Syncing,
+        );
+        l2.expect_forkchoice_updated(
+            ForkchoiceState {
+                head_block_hash: finalized.block_info.hash,
+                safe_block_hash: finalized.block_info.hash,
+                finalized_block_hash: finalized.block_info.hash,
+            },
+            PayloadStatusEnum::Syncing,
+        );
+        expect_labels_above_head(&el, &l2, &el.fork[0]);
+
+        let error = reset_from(initial, client).await.unwrap_err();
+
+        assert!(matches!(error, EngineResetError::FinalityNotRestored(_)), "got {error:?}");
+        assert!(error.is_temporary());
         l1.assert_finished();
         l2.assert_finished();
     }
