@@ -33,7 +33,6 @@ func runDepositInBatchTest(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 
 	// Build L2 block 1 with one user tx.
 	env.Alice.L2.ActResetTxOpts(t)
-	env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 	env.Alice.L2.ActMakeTx(t)
 	env.Sequencer.ActL2StartBlock(t)
 	env.Engine.ActL2IncludeTx(env.Alice.Address())(t)
