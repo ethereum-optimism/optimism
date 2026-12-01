@@ -109,8 +109,25 @@ impl Engine {
 
     /// Resets the engine by finding a plausible sync starting point via
     /// [`find_starting_forkchoice`]. Synchronizes the execution layer and publishes the
-    /// recovered state before returning, even if no tasks are queued.
+    /// recovered state before returning, even if no tasks are queued. Counts the reset as done or
+    /// failed, so a reset the actor keeps retrying shows up in the metrics.
     pub async fn reset(
+        &mut self,
+        client: Arc<EngineClient>,
+        config: Arc<RollupConfig>,
+    ) -> Result<L2BlockInfo, EngineResetError> {
+        let result = self.reset_inner(client, config).await;
+        let counter = if result.is_ok() {
+            Metrics::ENGINE_RESET_COUNT
+        } else {
+            Metrics::ENGINE_RESET_FAILURE_COUNT
+        };
+        metrics::counter!(counter).increment(1);
+        result
+    }
+
+    /// [`Self::reset`] without counting the outcome.
+    async fn reset_inner(
         &mut self,
         client: Arc<EngineClient>,
         config: Arc<RollupConfig>,
@@ -133,7 +150,6 @@ impl Engine {
         .await?;
 
         self.state_sender.send_replace(self.state);
-        metrics::counter!(Metrics::ENGINE_RESET_COUNT).increment(1);
 
         Ok(start.safe)
     }
@@ -596,9 +612,12 @@ mod recovery_tests {
 
     /// A head below the execution layer's finalized block that stays there after both restores,
     /// as while the execution layer has not yet switched back, fails the reset with a retryable
-    /// error rather than finalizing the head.
+    /// error rather than finalizing the head, and counts it as a failed reset, not a done one.
     #[tokio::test]
     async fn reset_retries_while_the_head_stays_below_the_finalized_block() {
+        let metrics =
+            metrics_exporter_prometheus::PrometheusBuilder::new().install_recorder().unwrap();
+        crate::Metrics::init();
         let el = ForkedExecutionLayer::new();
         let finalized = ForkedExecutionLayer::info(&el.canonical[2]);
         let initial = TestEngineStateBuilder::new()
@@ -626,6 +645,9 @@ mod recovery_tests {
 
         assert!(matches!(error, EngineResetError::FinalityNotRestored(_)), "got {error:?}");
         assert!(error.is_temporary());
+        let rendered = metrics.render();
+        assert!(rendered.contains("kona_node_engine_reset_failure_count 1"), "{rendered}");
+        assert!(rendered.contains("kona_node_engine_reset_count 0"), "{rendered}");
         l1.assert_finished();
         l2.assert_finished();
     }
