@@ -10,7 +10,7 @@ use kona_engine::{
     EngineState, FinalityViolation, FinalizeBlockId, InconsistentSafeHeadsError, SourceSafeHeads,
 };
 use kona_protocol::{BlockInfo, L2BlockInfo, SyncStatus};
-use kona_rpc::RollupNodeApiClient;
+use kona_rpc::{OutputResponse, RollupNodeApiClient};
 use thiserror::Error;
 use tokio::{
     select,
@@ -21,7 +21,7 @@ use tokio::{
 /// How often the derivation delegate is polled for its sync status.
 pub(super) const DERIVATION_DELEGATE_POLL_INTERVAL: time::Duration = time::Duration::from_secs(4);
 
-/// Supplies the sync status, and the L2 block hashes, of the external OP Stack CL node that
+/// Supplies the sync status, and the outputs at L2 blocks, of the external OP Stack CL node that
 /// derivation is delegated to.
 #[async_trait]
 pub trait SyncStatusSource: Send + Sync {
@@ -31,12 +31,13 @@ pub trait SyncStatusSource: Send + Sync {
     /// Fetches the delegate's current sync status.
     async fn sync_status(&self) -> Result<SyncStatus, Self::Error>;
 
-    /// Fetches the hash of the delegate's L2 block at `number`.
-    async fn block_hash_at(&self, number: u64) -> Result<B256, Self::Error>;
+    /// Fetches the delegate's output at L2 block `number`, which also carries the sync status the
+    /// delegate had when it answered.
+    async fn output_at_block(&self, number: u64) -> Result<OutputResponse, Self::Error>;
 }
 
-/// Any jsonrpsee client can serve the delegate's `optimism_syncStatus`, and its block hashes
-/// through `optimism_outputAtBlock`.
+/// Any jsonrpsee client can serve the delegate's `optimism_syncStatus` and
+/// `optimism_outputAtBlock`.
 #[async_trait]
 impl<C: RollupNodeApiClient + Send + Sync> SyncStatusSource for C {
     type Error = ClientError;
@@ -45,8 +46,8 @@ impl<C: RollupNodeApiClient + Send + Sync> SyncStatusSource for C {
         self.op_sync_status().await
     }
 
-    async fn block_hash_at(&self, number: u64) -> Result<B256, ClientError> {
-        Ok(self.op_output_at_block(number.into()).await?.block_ref.block_info.hash)
+    async fn output_at_block(&self, number: u64) -> Result<OutputResponse, ClientError> {
+        self.op_output_at_block(number.into()).await
     }
 }
 
@@ -102,9 +103,9 @@ where
     /// checks such heads against its execution layer once; until either side changes, sending
     /// them again repeats that lookup to the same answer.
     forwarded_lagging_safe_heads: Option<(SourceSafeHeads, BlockNumHash, BlockNumHash)>,
-    /// The engine's finalized head and the hash of a delegate's finalized block above it whose
-    /// chain was checked to contain that head. A block's ancestors never change, so the delegate
-    /// is asked once for each pair.
+    /// The engine's finalized head and the finalized hash of a delegate status whose chain was
+    /// proven to contain that head: the status came with the delegate's output at that height. A
+    /// block's ancestors never change, so a status on that chain needs no lookup again.
     checked_finality: Option<(BlockNumHash, B256)>,
     /// Whether the delegate failed to serve its block at the engine's finalized height when last
     /// asked, so a delegate that cannot serve it is warned about once rather than on every poll.
@@ -239,56 +240,65 @@ where
         Ok(SourceSafeHeads::new(Self::reported_local_safe_head(status), status.safe_l2)?)
     }
 
-    /// Rejects a delegate whose finalized block is above the engine's on a chain that does not
-    /// contain the engine's finalized block, by asking the delegate for its block at that height.
-    /// The execution layer makes a forkchoice update's head canonical before it rejects the
-    /// update, so heads on such a chain must not reach it.
-    ///
-    /// A failed lookup does not hold the status back, since a delegate that cannot serve the
-    /// block would otherwise stall the node: the execution layer then judges the heads, and the
-    /// engine resets if it rejects them.
-    async fn ensure_on_engine_finalized_chain(
-        &mut self,
-        delegate_finalized: BlockNumHash,
-    ) -> Result<(), DerivationDelegationError> {
+    /// The engine's finalized block that `polled` must still be checked against: established,
+    /// below the delegate's finalized block, and not yet proven for that block's chain.
+    fn engine_finalized_to_check(&self, polled: &SyncStatus) -> Option<BlockNumHash> {
         let engine_finalized =
-            self.engine_state_rx.borrow().sync_state.established_finalized_head();
-        let Some(engine_finalized) = engine_finalized else { return Ok(()) };
-        let checked = (engine_finalized, delegate_finalized.hash);
-        if delegate_finalized.number <= engine_finalized.number ||
-            self.checked_finality == Some(checked)
-        {
-            return Ok(());
-        }
+            self.engine_state_rx.borrow().sync_state.established_finalized_head()?;
+        let delegate_finalized = polled.finalized_l2.block_info.id();
+        let is_proven = self.checked_finality == Some((engine_finalized, delegate_finalized.hash));
+        (delegate_finalized.number > engine_finalized.number && !is_proven)
+            .then_some(engine_finalized)
+    }
 
-        let delegate_hash = match self.delegate.block_hash_at(engine_finalized.number).await {
-            Ok(hash) => hash,
+    /// The status to validate and forward. When `polled` must be checked against the engine's
+    /// finalized block, the delegate's output at that height decides: a different block there
+    /// rejects the delegate, whose chain does not contain it, and the engine's block replaces
+    /// `polled` with the status embedded in the output, whose chain is then remembered as proven.
+    /// That status comes from the same node at the same time as the block, while `polled` may come
+    /// from another node behind a load balancer. The execution layer makes a forkchoice update's
+    /// head canonical before it rejects the update, so heads on a chain without the engine's
+    /// finalized block must not reach it.
+    ///
+    /// A failed lookup does not hold `polled` back, since a delegate that cannot serve the output
+    /// would otherwise stall the node: the execution layer then judges the heads, and the engine
+    /// resets if it rejects them.
+    async fn status_to_validate(
+        &mut self,
+        polled: SyncStatus,
+    ) -> Result<SyncStatus, DerivationDelegationError> {
+        let Some(engine_finalized) = self.engine_finalized_to_check(&polled) else {
+            return Ok(polled);
+        };
+        let output = match self.delegate.output_at_block(engine_finalized.number).await {
+            Ok(output) => output,
             Err(err) => {
                 let number = engine_finalized.number;
                 if self.has_finality_lookup_failed {
-                    debug!(target: "derivation", error = %err, number, "Failed again to fetch the source's block at the engine's finalized height");
+                    debug!(target: "derivation", error = %err, number, "Failed again to fetch the source's output at the engine's finalized height");
                 } else {
-                    warn!(target: "derivation", error = %err, number, "Failed to fetch the source's block at the engine's finalized height; forwarding its status unchecked");
+                    warn!(target: "derivation", error = %err, number, "Failed to fetch the source's output at the engine's finalized height; forwarding its status unchecked");
                     self.has_finality_lookup_failed = true;
                 }
-                return Ok(());
+                return Ok(polled);
             }
         };
         self.has_finality_lookup_failed = false;
+        let delegate_hash = output.block_ref.block_info.hash;
         if delegate_hash != engine_finalized.hash {
             return Err(DerivationDelegationError::OffFinalizedChain {
                 finalized: engine_finalized,
                 delegate_hash,
             });
         }
-        self.checked_finality = Some(checked);
-        Ok(())
+        let status = output.sync_status;
+        self.checked_finality = Some((engine_finalized, status.finalized_l2.block_info.hash));
+        Ok(status)
     }
 
     /// Verifies that the labels reported by the derivation delegate are in order, that its
-    /// finalized L2 block neither moves back from the engine's nor sits on a chain without it, and
-    /// that its L1 info is consistent with the canonical L1 chain. Returns its safe heads when it
-    /// passes.
+    /// finalized L2 block does not move back from the engine's, and that its L1 info is consistent
+    /// with the canonical L1 chain. Returns its safe heads when it passes.
     async fn validate_sync_status(
         &mut self,
         v: &SyncStatus,
@@ -319,8 +329,6 @@ where
             self.validate_l1_block(context, number, hash).await?;
             validated_l1_blocks.push((number, hash));
         }
-        // Last, so the delegate is not asked about a status that is rejected anyway.
-        self.ensure_on_engine_finalized_chain(v.finalized_l2.block_info.id()).await?;
         Ok(safe_heads)
     }
 
@@ -357,7 +365,7 @@ where
 
     /// Fetches, validates, and applies sync status from the derivation delegate.
     async fn fetch_and_apply_delegate_safe_head(&mut self) -> Result<(), DerivationError> {
-        let sync_status = match self.delegate.sync_status().await {
+        let polled = match self.delegate.sync_status().await {
             Ok(status) => status,
             Err(err) => {
                 warn!(
@@ -369,8 +377,14 @@ where
             }
         };
 
-        let safe_heads = match self.validate_sync_status(&sync_status).await {
-            Ok(safe_heads) => safe_heads,
+        let validated = match self.status_to_validate(polled).await {
+            Ok(status) => {
+                self.validate_sync_status(&status).await.map(|safe_heads| (status, safe_heads))
+            }
+            Err(err) => Err(err),
+        };
+        let (sync_status, safe_heads) = match validated {
+            Ok(validated) => validated,
             Err(err) => {
                 // Validation failures here are expected to be transient, so we skip processing
                 // this sync status and continue delegating derivation instead of treating it as

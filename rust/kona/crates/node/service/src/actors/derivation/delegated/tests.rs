@@ -337,6 +337,38 @@ async fn delegate_back_on_the_engine_chain_is_forwarded_again() {
     assert_eq!(harness.delegate.block_lookups(), 2);
 }
 
+/// Behind a load balancer, backend A, on a chain forked below the engine's finalized block 15,
+/// answers the status polls, while backend B, on the engine's chain, answers the lookups at 15.
+/// A lookup that B answers proves nothing about A's chain, so A's status is never forwarded, and
+/// no poll skips the lookup on the strength of an earlier one. B's own status, which comes with
+/// its answer, is forwarded instead.
+#[tokio::test(start_paused = true)]
+async fn status_from_a_backend_off_the_engine_chain_is_never_forwarded() {
+    let forked_status = SyncStatus {
+        unsafe_l2: conflicting(l2_block(25, SAFE_ORIGIN)),
+        ..sync_status(
+            canonical_l1_block(CURRENT_L1),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(16, FINALIZED_ORIGIN)),
+        )
+    };
+    let healthy_status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(forked_status.clone()), Ok(forked_status)]);
+    harness.delegate.has_block_reporting(
+        l2_block(15, FINALIZED_ORIGIN).block_info.id(),
+        healthy_status.clone(),
+    );
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    for lookups in 1..=2 {
+        harness.actor.step().await.unwrap();
+
+        assert_eq!(harness.forwarded(), forwarded_for(&healthy_status));
+        assert_eq!(harness.delegate.block_lookups(), lookups);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DelegateReply {
     CurrentL1NotCanonical,
