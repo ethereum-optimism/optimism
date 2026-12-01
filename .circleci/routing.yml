@@ -62,6 +62,7 @@ api_dispatch:
 # credentials, schedules or images they need.
 public_repo_only:
   - kona_publish_prestates
+  - develop_rust_cache
   - circleci_schedule_trigger_check
   - scheduled_shipped_binaries
 
@@ -80,9 +81,10 @@ change_patterns:
     rust_changes_detected: "^(rust|op-e2e|op-core/nuts|\\.circleci)/|^mise\\.toml$"
   # "all": c-<name> is true iff EVERY changed file matches (and there is at
   # least one). Used for the safe-by-default docs-only fast path: any path not
-  # enumerated still falls through to the full main workflow.
+  # enumerated still falls through to the full main workflow. Only doc formats
+  # and the Mintlify nav file count, so code and config under docs/ still run main.
   all:
-    only_docs_changes: "^docs/"
+    only_docs_changes: "^docs/.*\\.(md|mdx|pdf|png|jpe?g|gif|webp|svg|ico|woff2?|drawio|txt|css)$|^docs/public-docs/docs\\.json$"
 
 # Pipeline parameters forwarded to continuation configs. Everything else in the
 # parameters JSON is stripped before the continuation step (see finalize).

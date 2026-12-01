@@ -352,8 +352,12 @@ _go-tests-ci-internal go_test_flags="": build-superchain-go
       # concrete import path per line; `circleci tests split` reads
       # CIRCLE_NODE_TOTAL/INDEX itself and falls back to name-based splitting
       # for packages with no timing data yet.
+      # The develop merge queue's timings, when shard-timings fetched them (see shard-tests.sh).
+      TIMINGS_FILE="_shard-timings/${CIRCLE_JOB:-}.json"
+      set --
+      if [ -s "$TIMINGS_FILE" ]; then set -- --timings-file "$TIMINGS_FILE"; fi
       PARALLEL_PACKAGES=$(printf '%s\n' $ALL_PACKAGES \
-          | circleci tests split --split-by=timings --timings-type=classname \
+          | circleci tests split --split-by=timings --timings-type=classname "$@" \
           | tr '\n' ' ')
       # An empty share for one node is a legitimate timing-bucketing outcome;
       # the packages run on the other nodes. Only an empty package list

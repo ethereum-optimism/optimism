@@ -27,6 +27,9 @@ parameters:
   c-run_kona_publish_prestates:
     type: boolean
     default: false
+  c-run_develop_rust_cache:
+    type: boolean
+    default: false
   c-run_scheduled_rust_advisories:
     type: boolean
     default: false
@@ -1230,6 +1233,22 @@ workflows:
           always-succeed: true
           context:
             - circleci-api-token
+
+  # Warms sccache for main's Rust builds, which don't run on develop. Only develop can write it,
+  # and these package-scoped builds have keys the rust-ci workspace builds don't produce.
+  develop-rust-cache:
+    when: << pipeline.parameters.c-run_develop_rust_cache >>
+    jobs:
+      - rust-kona-binaries:
+          context: *rust-ci-context
+      - rust-op-reth-binary:
+          context: *rust-ci-context
+      - rust-build-sp1-super-range-executor:
+          name: rust-sp1-super-range-executor
+          context: *rust-ci-context
+      - kona-build-sp1-elfs:
+          features: test-config-fallback
+          context: *rust-ci-context
 
   # Kona publish prestate artifacts - on push to develop
   kona-publish-prestates:

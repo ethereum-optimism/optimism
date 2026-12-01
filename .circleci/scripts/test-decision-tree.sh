@@ -163,7 +163,7 @@ run_scenario \
   ci_gate_skip contracts_feature_tests_short rust_ci_gate_short rust_e2e_gate_skip \
   --not main release contracts_feature_tests rust_ci rust_e2e_ci
 
-# Develop runs the full post-merge set unconditionally. The two scenarios below
+# Develop runs its post-merge set unconditionally. The two scenarios below
 # seed opposite change-detection results and assert an identical routing, which
 # is what pins that behaviour: on a develop push the changed-file list is always
 # empty (BASE_REVISION is develop, so HEAD is the base), so any path gating here
@@ -172,24 +172,26 @@ run_scenario \
   "After merge (develop), empty change set (production reality)" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": false, "c-contracts_changed": false, "c-circleci_changed": false, "c-docs_changes_detected": false, "c-only_docs_changes": false}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci kona_publish_prestates circleci_schedule_trigger_check \
-  --not rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
+  rust_ci rust_e2e_ci develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests \
+  rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
 run_scenario \
   "After merge (develop), change detection must not alter routing" \
   "webhook" "develop" "" "" \
   '{"c-rust_changes_detected": true, "c-contracts_changed": true, "c-circleci_changed": true, "c-docs_changes_detected": true, "c-only_docs_changes": true}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci kona_publish_prestates circleci_schedule_trigger_check \
-  --not rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
+  rust_ci rust_e2e_ci develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check \
+  --not main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests \
+  rust_ci_gate_short rust_e2e_gate_skip ci_gate_skip contracts_feature_tests_short
 
-# Other repos sharing this config run the same post-merge set minus the
-# routing.yml public_repo_only workflows.
+# Other repos sharing this config have no merge queue, so they still test after
+# merge, minus the routing.yml public_repo_only workflows.
 REPO="ethereum-optimism/other" run_scenario \
   "After merge (develop), outside the public repo" \
   "webhook" "develop" "" "" \
   '{}' \
-  main release develop_fault_proofs develop_kontrol_tests contracts_feature_tests rust_ci rust_e2e_ci \
-  --not kona_publish_prestates circleci_schedule_trigger_check
+  main release contracts_feature_tests rust_ci rust_e2e_ci \
+  --not develop_fault_proofs develop_kontrol_tests develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check
 
 REPO="ethereum-optimism/other" run_scenario \
   "PR (feature branch), CircleCI changed, outside the public repo" \
@@ -246,6 +248,31 @@ run_scenario \
   "api" "" "" "" \
   '{"c-main_dispatch": false, "c-rust_advisories_dispatch": true}' \
   release scheduled_rust_advisories
+
+# The docs-only fast path skips main, so only doc formats may take it. Code and
+# config under docs/ (Go, go.mod, shell, manifests) run main.
+DOCS_ONLY=$(yq -r '.change_patterns.all.only_docs_changes' "${SCRIPT_DIR}/../routing.yml")
+check_docs_only() {
+  local path="${1}" want="${2}" got=false
+  if grep -qE "${DOCS_ONLY}" <<< "${path}"; then got=true; fi
+  if [[ "${got}" == "${want}" ]]; then
+    echo "PASS: docs-only fast path for ${path} is ${want}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: docs-only fast path for ${path} is ${got}, want ${want}"
+    FAIL=$((FAIL + 1))
+  fi
+}
+check_docs_only docs/public-docs/index.mdx true
+check_docs_only docs/security-reviews/report.pdf true
+check_docs_only docs/public-docs/public/img/logo.png true
+check_docs_only docs/public-docs/docs.json true
+check_docs_only docs/public-docs/scripts/gen-flags/manifest.json false
+check_docs_only docs/public-docs/scripts/gen-flags/main.go false
+check_docs_only docs/public-docs/scripts/gen-flags/go.mod false
+check_docs_only docs/handbook/check.sh false
+check_docs_only docs/public-docs/package.json false
+check_docs_only op-node/node.mdx false
 
 # --- Summary ---
 echo ""

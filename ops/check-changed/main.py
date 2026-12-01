@@ -72,6 +72,12 @@ def main():
         log.info('Current branch %s is whitelisted, triggering build', current_branch)
         exit_build()
 
+    # develop no longer runs these jobs, so its merge queue runs them on every PR instead.
+    # CHECK_CHANGED_QUEUE_DIFF keeps the diff check there for jobs develop never ran.
+    if current_branch.startswith('gh-readonly-queue/develop/') and not os.getenv('CHECK_CHANGED_QUEUE_DIFF'):
+        log.info('Current branch %s is in the develop merge queue, triggering build', current_branch)
+        exit_build()
+
     pr_urls = os.getenv('CIRCLE_PULL_REQUESTS', None)
     pr_urls = pr_urls.split(',') if pr_urls else []
 
