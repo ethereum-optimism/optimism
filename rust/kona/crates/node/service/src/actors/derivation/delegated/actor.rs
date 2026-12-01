@@ -1,5 +1,6 @@
 use crate::{
-    DerivationActorRequest, DerivationEngineClient, NodeActor, actors::derivation::DerivationError,
+    DerivationActorRequest, DerivationEngineClient, Metrics, NodeActor,
+    actors::derivation::DerivationError,
 };
 use alloy_eips::BlockNumHash;
 use alloy_primitives::{B256, BlockHash};
@@ -273,6 +274,7 @@ where
         let output = match self.delegate.output_at_block(engine_finalized.number).await {
             Ok(output) => output,
             Err(err) => {
+                metrics::counter!(Metrics::FOLLOW_SOURCE_FINALITY_LOOKUP_FAILURES).increment(1);
                 let number = engine_finalized.number;
                 if self.has_finality_lookup_failed {
                     debug!(target: "derivation", error = %err, number, "Failed again to fetch the source's output at the engine's finalized height");

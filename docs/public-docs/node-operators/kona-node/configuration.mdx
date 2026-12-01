@@ -280,8 +280,13 @@ as safe as the source's cross-safe head: the source must verify them.
 When the source's finalized block is above the node's, `kona-node` asks the source for its block
 at the node's finalized height with `optimism_outputAtBlock`. If that block is not the node's
 finalized block, the source's chain does not descend from it, and `kona-node` ignores the source's
-heads until it does. If the source cannot serve that block, for example behind a proxy that does
-not allow the method, its heads are sent to the execution client anyway. A reset that finds the
+heads until it does. The source's own status in that answer, from the same node at the same time,
+is the one followed. If the source cannot serve that block, its heads are sent to the execution
+client unchecked, and `kona_node_follow_source_finality_lookup_failures_total` counts each such
+lookup. That happens behind a proxy that does not allow the method, and on chains before Isthmus,
+or with op-node's `--fetch-withdrawal-root-from-state`, where `optimism_outputAtBlock` needs a state
+proof at the node's finalized block: op-reth serves none by default, and a non-archive op-geth keeps
+about 128 recent states, which the finalized block usually trails. A reset that finds the
 execution client on a chain without its finalized block first restores a forkchoice on that
 block's chain.
 
