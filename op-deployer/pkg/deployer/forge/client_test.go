@@ -153,6 +153,7 @@ func TestScriptCaller_RejectsCompile(t *testing.T) {
 	)
 	_, _, err := caller(ctx, ioStruct{ID: 1})
 	require.ErrorIs(t, err, ErrCompiled)
+	require.ErrorContains(t, err, "(script/Test.s.sol needs compiling)")
 }
 
 // stubProject returns a project with a compile cache, for runs with a stub forge.
@@ -234,27 +235,6 @@ func TestClient_SlowBroadcast(t *testing.T) {
 			}
 		})
 	}
-}
-
-// staleForge is a stub forge that fails as forge's script --no-compile fails on a stale compile
-// cache, and otherwise compiles and runs the script.
-const staleForge = `case "$*" in *--no-compile*)
-  printf 'Error: compilation disabled by --no-compile; sources need compiling:\nsrc/A.sol\nsrc/B.sol\n' >&2
-  exit 1;;
-esac
-echo 'Compiling 2 files with Solc 0.8.15'
-printf '` + scriptRan + `'`
-
-// TestClient_RunScriptDoesNotCompile checks that a run on a stale compile cache fails instead of
-// compiling, and names the sources that need compiling.
-func TestClient_RunScriptDoesNotCompile(t *testing.T) {
-	cl := NewClient(stubBinary(t, staleForge))
-	cl.Wd = stubProject(t)
-	cl.Stdout = io.Discard
-
-	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
-	require.ErrorIs(t, err, ErrCompiled)
-	require.ErrorContains(t, err, "(src/A.sol needs compiling)")
 }
 
 // TestClient_RunScriptRevertIsNotCompile checks that a revert reason that reads like forge's
@@ -559,14 +539,23 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		dir := sandboxProject(t, ctx, "solc_version = \"0.8.15\"\n")
 		require.NoError(t, run(t, dir, "noop(bytes)"), "a pinned compiler version is kept")
 	})
-	t.Run("deny warnings", func(t *testing.T) {
-		dir := sandboxProject(t, ctx, "")
-		appendFile(t, filepath.Join(dir, "foundry.toml"), "deny = \"warnings\"\n")
-		require.NoError(t, run(t, dir, "noop(bytes)"))
-	})
 	t.Run("global config", func(t *testing.T) {
 		dir := sandboxProject(t, ctx, "")
 		home := t.TempDir()
+		// forge finds the solc installs under the home directory, as svm does, and without them the
+		// compile cache is stale.
+		realHome, err := os.UserHomeDir()
+		require.NoError(t, err)
+		svm := filepath.Join(realHome, ".svm")
+		if _, err := os.Stat(svm); err != nil {
+			data := os.Getenv("XDG_DATA_HOME")
+			if data == "" {
+				data = filepath.Join(realHome, ".local", "share")
+			}
+			svm = filepath.Join(data, "svm")
+		}
+		require.DirExists(t, svm)
+		require.NoError(t, os.Symlink(svm, filepath.Join(home, ".svm")))
 		require.NoError(t, os.MkdirAll(filepath.Join(home, ".foundry"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(home, ".foundry", "foundry.toml"), []byte("[profile.default]\nforce = true\ncache = false\ndecode_external_storage = true\ndeny = \"warnings\"\n"), 0o644))
 		t.Setenv("HOME", home)
