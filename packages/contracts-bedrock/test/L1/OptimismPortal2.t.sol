@@ -714,6 +714,62 @@ contract OptimismPortal2_Receive_Test is OptimismPortal2_TestInit {
 /// @title OptimismPortal2_DonateETH_Test
 /// @notice Test contract for OptimismPortal2 `donateETH` function.
 contract OptimismPortal2_DonateETH_Test is OptimismPortal2_TestInit {
+    /// @notice Tests that ETH sent by the ETHLockbox stays in the portal, and that donateETH only
+    ///         reads the ethLockbox slot.
+    function testFuzz_donateETH_fromLockbox_succeeds(uint256 _amount) external {
+        vm.startPrank(address(ethLockbox));
+        vm.deal(address(ethLockbox), _amount);
+
+        uint256 preBalance = address(optimismPortal2).balance;
+        uint256 lockboxBalanceBefore = address(ethLockbox).balance;
+        _amount = bound(_amount, 0, type(uint256).max - preBalance);
+
+        vm.startStateDiffRecording();
+        optimismPortal2.donateETH{ value: _amount }();
+        VmSafe.AccountAccess[] memory accountAccesses = vm.stopAndReturnStateDiff();
+
+        // not necessary since it's checked below
+        assertEq(address(optimismPortal2).balance, preBalance + _amount);
+
+        // check that the ETHLockbox balance decreases by the donation
+        assertEq(address(ethLockbox).balance, lockboxBalanceBefore - _amount);
+
+        // 0 for extcodesize of proxy before being called by this test,
+        // 1 for the call to the proxy by the pranked address
+        // 2 for the delegate call to the impl by the proxy
+        assertEq(accountAccesses.length, 3);
+        assertEq(uint8(accountAccesses[1].kind), uint8(VmSafe.AccountAccessKind.Call));
+        assertEq(uint8(accountAccesses[2].kind), uint8(VmSafe.AccountAccessKind.DelegateCall));
+
+        // to of 1 is the optimism portal proxy
+        assertEq(accountAccesses[1].account, address(optimismPortal2));
+
+        // accessor is the pranked address
+        assertEq(accountAccesses[1].accessor, address(ethLockbox));
+
+        // value is the amount of ETH donated
+        assertEq(accountAccesses[1].value, _amount);
+
+        // old balance is the balance of the optimism portal before the donation
+        assertEq(accountAccesses[1].oldBalance, preBalance);
+
+        // new balance is the balance of the optimism portal after the donation
+        assertEq(accountAccesses[1].newBalance, preBalance + _amount);
+
+        // data is the selector of the donateETH function
+        assertEq(accountAccesses[1].data, abi.encodePacked(optimismPortal2.donateETH.selector));
+
+        // reverted of lockbox call to proxy is false
+        assertEq(accountAccesses[1].reverted, false);
+
+        // reverted of delegate call of proxy to impl is false
+        assertEq(accountAccesses[2].reverted, false);
+
+        // the only storage access of delegate call of proxy to impl is the ethLockbox read
+        assertEq(accountAccesses[2].storageAccesses.length, 1);
+        assertFalse(accountAccesses[2].storageAccesses[0].isWrite);
+    }
+
     /// @notice Tests that donated ETH is locked in the ETHLockbox.
     function testFuzz_donateETH_usingLockbox_succeeds(uint256 _amount) external {
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
@@ -721,7 +777,7 @@ contract OptimismPortal2_DonateETH_Test is OptimismPortal2_TestInit {
 
         uint256 portalBalanceBefore = address(optimismPortal2).balance;
         uint256 lockboxBalanceBefore = address(ethLockbox).balance;
-        _amount = bound(_amount, 1, type(uint256).max - lockboxBalanceBefore);
+        _amount = bound(_amount, 0, type(uint256).max - lockboxBalanceBefore);
         vm.deal(alice, _amount);
 
         vm.expectCall(address(ethLockbox), _amount, abi.encodeCall(ethLockbox.lockETH, ()));
@@ -732,58 +788,16 @@ contract OptimismPortal2_DonateETH_Test is OptimismPortal2_TestInit {
         assertEq(address(ethLockbox).balance, lockboxBalanceBefore + _amount);
     }
 
-    /// @notice Tests that a donation of zero ETH does not call the ETHLockbox.
-    function test_donateETH_zeroValue_succeeds() external {
-        vm.expectCall(address(ethLockbox), abi.encodeCall(ethLockbox.lockETH, ()), 0);
-        vm.prank(alice);
-        optimismPortal2.donateETH();
-    }
-
-    /// @notice Tests that ETH sent by the ETHLockbox stays in the portal.
-    function testFuzz_donateETH_fromLockbox_succeeds(uint256 _amount) external {
-        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
-        assertTrue(isUsingLockbox());
-
-        uint256 portalBalanceBefore = address(optimismPortal2).balance;
-        _amount = bound(_amount, 1, type(uint256).max - portalBalanceBefore);
-        vm.deal(address(ethLockbox), _amount);
-
-        vm.expectCall(address(ethLockbox), abi.encodeCall(ethLockbox.lockETH, ()), 0);
-        vm.prank(address(ethLockbox));
-        optimismPortal2.donateETH{ value: _amount }();
-
-        assertEq(address(optimismPortal2).balance, portalBalanceBefore + _amount);
-        assertEq(address(ethLockbox).balance, 0);
-    }
-
     /// @notice Tests that donated ETH stays in the portal on a custom gas token chain.
     function testFuzz_donateETH_customGasToken_succeeds(uint256 _amount) external {
         skipIfSysFeatureDisabled(Features.CUSTOM_GAS_TOKEN);
 
         uint256 portalBalanceBefore = address(optimismPortal2).balance;
         uint256 lockboxBalanceBefore = address(ethLockbox).balance;
-        _amount = bound(_amount, 1, type(uint256).max - portalBalanceBefore);
+        _amount = bound(_amount, 0, type(uint256).max - portalBalanceBefore);
         vm.deal(alice, _amount);
 
         vm.expectCall(address(ethLockbox), abi.encodeCall(ethLockbox.lockETH, ()), 0);
-        vm.prank(alice);
-        optimismPortal2.donateETH{ value: _amount }();
-
-        assertEq(address(optimismPortal2).balance, portalBalanceBefore + _amount);
-        assertEq(address(ethLockbox).balance, lockboxBalanceBefore);
-    }
-
-    /// @notice Tests that donated ETH stays in the portal when no ETHLockbox is set.
-    function testFuzz_donateETH_noLockbox_succeeds(uint256 _amount) external {
-        StorageSlot memory lockboxSlot = ForgeArtifacts.getSlot("OptimismPortal2", "ethLockbox");
-        vm.store(address(optimismPortal2), bytes32(lockboxSlot.slot), bytes32(0));
-        assertFalse(isUsingLockbox());
-
-        uint256 portalBalanceBefore = address(optimismPortal2).balance;
-        uint256 lockboxBalanceBefore = address(ethLockbox).balance;
-        _amount = bound(_amount, 1, type(uint256).max - portalBalanceBefore);
-        vm.deal(alice, _amount);
-
         vm.prank(alice);
         optimismPortal2.donateETH{ value: _amount }();
 

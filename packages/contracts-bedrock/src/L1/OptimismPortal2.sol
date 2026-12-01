@@ -501,7 +501,7 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     ///         in the portal as in migrateLiquidity(). ETH sent by the ETHLockbox stays in the
     ///         portal: it is the value of a withdrawal being finalized.
     function donateETH() external payable {
-        if (msg.value == 0 || msg.sender == address(ethLockbox)) return;
+        if (msg.sender == address(ethLockbox) || msg.value == 0) return;
         if (_isUsingLockbox() && !_isUsingCustomGasToken()) _lockETH(msg.value);
     }
 

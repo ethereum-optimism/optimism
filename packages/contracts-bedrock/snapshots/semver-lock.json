@@ -24,8 +24,8 @@
     "sourceCodeHash": "0x2790debd49c07974749f48d3e21c7ad6584183aa9bc1674a061e8c378feef777"
   },
   "src/L1/OptimismPortal2.sol:OptimismPortal2": {
-    "initCodeHash": "0xe6e7437eb3314568f4d62aa42ae2eb53ec225a77e0c521e15335de293d80133a",
-    "sourceCodeHash": "0x345ffcf8c507f4532d735ed948bf60f7b3c5ab14b8fc801a41cabd29d1d04e43"
+    "initCodeHash": "0x524ae389144e6cfbb0d9e3204cda853133d4c3343bace5865db1d1f617c8db1e",
+    "sourceCodeHash": "0x0e82f15d4116b470f5168bfb13e929a71bb345050cf7cc8a22bc3e4ef3146121"
   },
   "src/L1/SuperchainConfig.sol:SuperchainConfig": {
     "initCodeHash": "0x54277894f57cf988465a397cda2840e2e70e5e362c146c3b201e366da1390c9f",
