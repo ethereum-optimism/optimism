@@ -253,6 +253,30 @@ Unless `--sequencer.start` is set, the sequencer boots stopped, after every rest
 `kona-node` does not run a supervisor RPC server, so there is no `--supervisor.*`
 flag group. `--interop.dependency-set` is the node's only interop flag.
 
+## Light CL Arguments
+
+With `--l2-follow-source`, `kona-node` runs as a
+[Light CL](/node-operators/guides/configuration/supernode#pair-op-supernode-with-a-light-cl-fleet).
+
+| Flag | Env | Description | Default |
+|------|-----|-------------|---------|
+| `--l2-follow-source <URL>` (alias `--l2.follow.source`) | `KONA_NODE_L2_FOLLOW_SOURCE` | RPC URL of an OP Stack consensus client exposing `optimism_syncStatus`. When set, `kona-node` derives nothing itself and follows that client's safe and finalized heads instead. Cannot be combined with `--safedb.path`. | - |
+
+Like op-node's follow-source mode, `kona-node` imports the source's local-safe and cross-safe
+heads separately. The local-safe head is the block the execution client must have, or sync to,
+and becomes the local-safe label; the cross-safe head becomes the safe label that forkchoice
+updates carry, and finalization never goes above it. The safe label moves forward when the
+source's cross-safe head is higher. It moves back to a lower cross-safe head only when the source's
+chain has diverged from the node's, or when the safe label would otherwise sit above the new
+local-safe label. A sync status with a head below the finalized head, or one that conflicts with
+it, is skipped. While the execution client has not applied kona-node's last forkchoice update, for
+example while it is still syncing, a block of its that differs from the source's does not count as
+divergence. If the safe label sent is not on the execution client's chain, the execution client
+refuses the update, and `kona-node` resets its engine onto the execution client's chain.
+Before interop both heads are the same block.
+Under interop, `kona-node` verifies no cross-chain dependencies itself, so its safe label is only
+as safe as the source's cross-safe head: the source must verify them.
+
 ## RPC Trust Flag
 
 <Unreleased component="kona-node" />

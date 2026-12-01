@@ -355,9 +355,8 @@ impl NodeCommand {
         let derivation_delegate_url = self.derivation_delegate_args.l2_follow_source;
         if safe_db.is_some() && derivation_delegate_url.is_some() {
             bail!(
-                "--safedb.path cannot be combined with derivation delegation: a delegated node \
-                 derives nothing itself, so the record would never be written and would be \
-                 served stale"
+                "--safedb.path cannot be combined with --l2-follow-source: a Light CL derives \
+                 nothing itself, so the record would never be written and would be served stale"
             );
         }
 

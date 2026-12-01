@@ -679,7 +679,7 @@ fn build_derivation_delegate_client(url: &Url) -> Result<HttpClient, String> {
     HttpClientBuilder::default()
         .request_timeout(DERIVATION_DELEGATE_REQUEST_TIMEOUT)
         .build(url)
-        .map_err(|e| format!("Failed to build derivation delegate client: {e}"))
+        .map_err(|e| format!("Failed to build the follow source client: {e}"))
 }
 
 #[cfg(test)]
@@ -701,7 +701,7 @@ mod tests {
             assert!(result.is_ok(), "{url}: {:?}", result.err());
         } else {
             let err = result.expect_err(url);
-            assert!(err.contains("Failed to build derivation delegate client"), "{url}: {err}");
+            assert!(err.contains("Failed to build the follow source client"), "{url}: {err}");
         }
     }
 }
