@@ -145,7 +145,7 @@ Actions works with both frontend and backend wallets depending on your needs:
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -206,7 +206,7 @@ Actions works with both frontend and backend wallets depending on your needs:
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -339,7 +339,7 @@ Actions works with both frontend and backend wallets depending on your needs:
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -395,45 +395,41 @@ Follow the [Configuring Actions](/app-developers/guides/configuring-actions) gui
 Once configured, you can use Actions to perform DeFi operations:
 
 ```typescript
-import { USDC, ETH, USDT } from "@eth-optimism/actions-sdk/assets";
-import { ExampleMarket } from "@/actions/markets";
+import { USDC, OP } from "@eth-optimism/actions-sdk";
+import { optimism } from "viem/chains";
+import { ExampleMarket, ExampleBorrowMarket } from "@/actions/markets";
 
 // Enable asset lending in DeFi
 const lendReceipt = await wallet.lend.openPosition({
   amount: 1,
   asset: USDC,
-  ...ExampleMarket,
+  marketId: ExampleMarket,
 });
 
 // Manage user market positions
-const lendPosition = await wallet.lend.getPosition(market);
+const lendPosition = await wallet.lend.getPosition({ marketId: ExampleMarket });
 
-// Fetch wallet balance
-const balance = await wallet.getBalance();
-
-// ⚠️ COMING SOON
+// Borrow against collateral
 const borrowReceipt = await wallet.borrow.openPosition({
-  amount: 1,
-  asset: USDT,
-  ...market,
+  market: ExampleBorrowMarket,
+  borrowAmount: { amount: 1 },
+  collateralAmount: { amount: 2 },
 });
 
-// ⚠️ COMING SOON
+// Swap between tokens onchain
 const swapReceipt = await wallet.swap.execute({
   amountIn: 1,
   assetIn: USDC,
-  assetOut: ETH,
+  assetOut: OP,
+  chainId: optimism.id,
 });
 
-// ⚠️ COMING SOON
-const sendReceipt = await wallet.send({
-  amount: 1,
-  asset: USDC,
-  to: "vitalik.eth",
-});
+// Fetch wallet balance
+const balance = await wallet.getBalance();
 ```
 
 ## Next Steps
 
 - [Configure Actions](/app-developers/guides/configuring-actions) to customize protocols, chains, and assets
+- Learn more about [Lend](/app-developers/reference/actions/lend-documentation), [Borrow](/app-developers/reference/actions/borrow-documentation), and [Swap](/app-developers/reference/actions/swap-documentation)
 - Check out the [Actions demo](https://actions.money/earn) for a complete example application

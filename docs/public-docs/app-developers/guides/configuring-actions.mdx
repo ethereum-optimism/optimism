@@ -148,14 +148,14 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
 
   </Step>
   <Step title="Configure supported assets">
-    Configure which assets you want to support across all lend providers:
+    Configure which assets you want to support across all providers:
 
     ```typescript title="actions.ts"
     // Additional config from previous steps...
 
     // Import popular assets
-    import { USDC } from '@eth-optimism/actions-sdk/assets'
-    import type { Asset, AssetsConfig } from "@eth-optimism/actions-sdk";
+    import { USDC, WETH, OP } from '@eth-optimism/actions-sdk'
+    import type { Asset } from "@eth-optimism/actions-sdk";
 
     // Or define custom assets
     export const CustomToken: Asset = {
@@ -173,7 +173,7 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
     }
 
     // Configure allowed/blocked assets
-    const assetsConfig: AssetsConfig = {
+    const assetsConfig = {
       allow: [USDC, CustomToken],
       block: [],  // Optional
     }
@@ -217,6 +217,74 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
     ```
 
   </Step>
+  <Step title="Configure Borrow Providers">
+    Define the borrow markets you want to support, then enable them per provider (Morpho or Aave):
+
+    ```typescript title="actions.ts"
+    // Additional config from previous steps...
+
+    import { computeAaveBorrowMarketId } from "@eth-optimism/actions-sdk";
+    import type { BorrowConfig, BorrowMarketConfig } from "@eth-optimism/actions-sdk";
+
+    export const AaveWETHBorrowUSDC: BorrowMarketConfig = {
+      kind: 'aave-v3',
+      marketId: computeAaveBorrowMarketId({
+        chainId: optimism.id,
+        collateralAddress: '0xWETH...',
+        debtAddress: '0xUSDC...',
+      }),
+      chainId: optimism.id,
+      name: 'Aave WETH / USDC',
+      collateralAsset: WETH,
+      borrowAsset: USDC,
+      aave: {
+        debtReserve: '0xUSDC...',
+        collateralReserve: '0xWETH...',
+        collateralUsesWethGateway: false,
+      },
+    }
+
+    const borrowConfig: BorrowConfig = {
+      aave: {
+        marketAllowlist: [AaveWETHBorrowUSDC],
+        marketBlocklist: [],  // Optional
+      },
+      // morpho: { marketAllowlist: [...] },  // markets with kind: 'morpho-blue'
+      settings: {
+        approvalMode: 'exact',  // Optional
+        quoteExpirationSeconds: 60,  // Optional
+      },
+    };
+    ```
+
+  </Step>
+  <Step title="Configure Swap Providers">
+    Configure which swap protocols you want to support (Uniswap or Velodrome/Aerodrome):
+
+    ```typescript title="actions.ts"
+    // Additional config from previous steps...
+
+    import type { SwapConfig } from "@eth-optimism/actions-sdk";
+
+    const swapConfig: SwapConfig = {
+      uniswap: {
+        marketAllowlist: [
+          { assets: [USDC, OP], fee: 3000, tickSpacing: 60 },
+        ],
+      },
+      velodrome: {
+        marketAllowlist: [
+          { assets: [USDC, OP], stable: false },
+        ],
+      },
+      settings: {
+        defaultSlippage: 0.005,  // Optional
+        routing: 'price',  // Optional: quote all providers, use the best price
+      },
+    };
+    ```
+
+  </Step>
   <Step title="Configure supported chains">
     Configure supported chains:
 
@@ -228,7 +296,7 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
     // Define any EVM chain
     const OPTIMISM = {
       chainId: optimism.id,
-      rpcUrls: env.OPTIMISM_RPC_URL,
+      rpcUrls: [env.OPTIMISM_RPC_URL],
       bundler: {
         // Bundle and sponsor txs with a gas paymaster
         type: "simple" as const,
@@ -238,7 +306,7 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
 
     const BASE = {
       chainId: base.id,
-      rpcUrls: env.BASE_RPC_URL,
+      rpcUrls: [env.BASE_RPC_URL],
       bundler: {
         // Bundle and sponsor txs with a gas paymaster
         type: "simple" as const,
@@ -256,10 +324,14 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
     ```typescript title="actions.ts"
     // Additional config from previous steps...
 
+    import { createActions } from "@eth-optimism/actions-sdk";
+
     export const actions = createActions({
       wallet: walletConfig,
       assets: assetsConfig,
       lend: lendConfig,
+      borrow: borrowConfig,
+      swap: swapConfig,
       chains,
     });
     ```
@@ -273,8 +345,12 @@ Actions SDK lets you choose which assets, markets, chains, protocols, and provid
 
     // Use actions anywhere in your app
     const market = await actions.lend.getMarket({ ... });
+    const borrowMarkets = await actions.borrow.getMarkets();
+    const swapQuote = await actions.swap.getQuote({ ... });
     const wallet = await actions.wallet.createSmartWallet({ ... });
     const receipt = await wallet.lend.openPosition({ ... });
+    const borrowReceipt = await wallet.borrow.openPosition({ ... });
+    const swapReceipt = await wallet.swap.execute({ ... });
     ```
 
   </Step>
