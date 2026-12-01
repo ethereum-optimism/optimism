@@ -79,10 +79,12 @@ async fn send_and_apply_forkchoice(
     }
 
     // Neither safe label may sit below the finalized head.
-    for safe_label in [new_sync_state.local_safe_head(), new_sync_state.safe_head()] {
+    for (label, head) in
+        [("local-safe", new_sync_state.local_safe_head()), ("safe", new_sync_state.safe_head())]
+    {
         new_sync_state
-            .ensure_not_behind_finality(safe_label.block_info.number)
-            .map_err(SynchronizeTaskError::FinalizedAheadOfSafe)?;
+            .ensure_not_behind_finality(head.block_info.number)
+            .map_err(|violation| SynchronizeTaskError::FinalizedAheadOfSafe { label, violation })?;
     }
 
     // Send the forkchoice update through the input.

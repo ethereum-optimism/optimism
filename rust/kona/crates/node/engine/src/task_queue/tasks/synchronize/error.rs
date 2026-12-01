@@ -12,8 +12,13 @@ pub enum SynchronizeTaskError {
     #[error("Forkchoice update engine api call failed due to an RPC error: {0}")]
     ForkchoiceUpdateFailed(RpcError<TransportErrorKind>),
     /// The safe or local-safe head would sit below the finalized head.
-    #[error("A safe label would sit below the finalized head: {0}")]
-    FinalizedAheadOfSafe(FinalityViolation),
+    #[error("The {label} head would sit below the finalized head: {violation}")]
+    FinalizedAheadOfSafe {
+        /// Which head: `local-safe` or `safe`.
+        label: &'static str,
+        /// How it would sit below the finalized head.
+        violation: FinalityViolation,
+    },
     /// The unsafe head would sit below the finalized head.
     #[error("Unsafe head {unsafe_head} would sit below finalized head {finalized}")]
     FinalizedAheadOfUnsafe {
@@ -36,7 +41,7 @@ impl EngineTaskError for SynchronizeTaskError {
             Self::FinalizedAheadOfUnsafe { .. } => EngineTaskErrorSeverity::Critical,
             // A reset rebuilds the labels, so a label update that would break finality is
             // recoverable without stopping the node.
-            Self::FinalizedAheadOfSafe(_) |
+            Self::FinalizedAheadOfSafe { .. } |
             Self::InvalidForkchoiceState |
             Self::UnexpectedPayloadStatus(PayloadStatusEnum::Invalid { .. }) => {
                 EngineTaskErrorSeverity::Reset
