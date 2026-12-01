@@ -253,7 +253,10 @@ Unless `--sequencer.start` is set, the sequencer boots stopped, after every rest
 `kona-node` does not run a supervisor RPC server, so there is no `--supervisor.*`
 flag group. `--interop.dependency-set` is the node's only interop flag.
 
-## Derivation Delegation Arguments
+## Light CL Arguments
+
+With `--l2-follow-source`, `kona-node` runs as a
+[Light CL](/node-operators/guides/configuration/supernode#pair-op-supernode-with-a-light-cl-fleet).
 
 | Flag | Env | Description | Default |
 |------|-----|-------------|---------|

@@ -266,9 +266,9 @@ where
     fn log_rejected_status(&mut self, err: &DerivationDelegationError) {
         let reason = err.to_string();
         if self.last_rejection.as_ref() == Some(&reason) {
-            debug!(target: "derivation", error = %err, "Sync status from delegate rejected again");
+            debug!(target: "derivation", error = %err, "Sync status from the source rejected again");
         } else {
-            warn!(target: "derivation", error = %err, "Rejected sync status from delegate");
+            warn!(target: "derivation", error = %err, "Rejected sync status from the source");
             self.last_rejection = Some(reason);
         }
     }
@@ -300,7 +300,7 @@ where
                 warn!(
                     target: "derivation",
                     error = %err,
-                    "Failed to fetch sync status from delegate"
+                    "Failed to fetch sync status from the source"
                 );
                 return Ok(());
             }
@@ -349,7 +349,7 @@ where
             local_safe_l2 = ?sync_status.local_safe_l2,
             safe_l2 = ?sync_status.safe_l2,
             finalized_l2 = ?sync_status.finalized_l2,
-            "Processed sync status from delegate"
+            "Processed sync status from the source"
         );
 
         Ok(())
@@ -372,12 +372,12 @@ where
             DerivationActorRequest::ProcessEngineSignalRequest(signal) => match *signal {
                 Signal::Reset(reset) => self.engine_l2_safe_head = reset.l2_safe_head,
                 signal => {
-                    debug!(target: "derivation", ?signal, "Ignoring signal while derivation delegation");
+                    debug!(target: "derivation", ?signal, "Ignoring signal in Light CL mode");
                 }
             },
             DerivationActorRequest::ProcessFinalizedL1Block(_) |
             DerivationActorRequest::ProcessL1HeadUpdateRequest(_) => {
-                debug!(target: "derivation", "Ignoring request while derivation delegation: {:?}", request_type);
+                debug!(target: "derivation", "Ignoring request in Light CL mode: {:?}", request_type);
             }
         }
         Ok(())
