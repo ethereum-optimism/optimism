@@ -6,52 +6,31 @@
 //! | `LS'`, `CS'` | the source's local-safe and cross-safe heads ([`SourceSafeHeads`]) |
 //! | `E` | the execution layer accepted the heads kona last sent it |
 //!
-//! kona sends `U`, `CS` and `F` to the execution layer together, as one update. If the execution
-//! layer has `U`, it checks that `CS` and `F` are on `U`'s chain, and accepts or refuses the
-//! update. If it doesn't have `U` yet, it answers that it is syncing, and checks nothing. Once it
-//! has synced, it moves its head to `U`, but discards a `CS` or `F` that isn't on `U`'s chain,
-//! without telling kona. kona only finds out when it sends the same heads again, and the execution
-//! layer refuses them. kona sends its heads for every sync status from the source, even when
-//! nothing changed, except when the source is behind and no label changes.
+//! `CS` is [`safe_head`](crate::EngineSyncState::safe_head). kona sends `U`, `CS` and `F` to the
+//! execution layer as one update, for every sync status, except when the source is behind and no
+//! label changes. The execution layer refuses an update whose `CS` isn't on `U`'s chain, if need
+//! be only after syncing to `U`, and kona then resets its engine.
 //!
-//! `CS` is [`safe_head`](crate::EngineSyncState::safe_head). The follower's chain is `U` and its
-//! ancestors. To compare a source head with it, kona needs the follower's block at that height, but
-//! it holds only its labels. Of those, only `U` and `F` are sure to be on the follower's chain: `U`
-//! is its head, and `F` can't change. `LS` and `CS` can sit on a fork the chain has left. At any
-//! other height kona asks the execution layer, when the answer can change the outcome. A block
-//! there that differs from the source's proves the chains differ only while `E` holds: otherwise
-//! the execution layer's chain may predate a sync.
+//! kona compares a source head with the follower's chain at `U`, or at `F`, or through the
+//! execution layer's block at that height. A block there that differs from the source's proves
+//! the chains differ only while `E` holds: otherwise it may be from before the execution layer's
+//! sync.
 //!
-//! Before the task runs, the derivation actor has checked the source's status: `CS'` is at or
-//! below `LS'`, and is `LS'` itself at the same height. The source's finalized head is at or below
-//! `CS'` and not behind `F`. The L1 blocks the source's heads were built on, and the one its
-//! derivation has reached, are on the follower's own L1 chain, so both worked from the same L1.
+//! The derivation actor has already checked the source's status: `CS'` is at or below `LS'`, on
+//! its chain, the source's finalized head is between `F` and `CS'`, and the source's L1 blocks are
+//! on the follower's L1 chain.
 //!
-//! The follower's labels are in order, `F ≤ CS ≤ LS ≤ U`, unless gossip brings blocks the sequencer
-//! rebuilt below the safe labels. It does that only when the batches behind them are gone, after an
-//! L1 reorg or when interop replaces a block, and the source soon reports the same change. Until
-//! then, kona compares `LS'` with `U` only, ignoring `LS`, and takes `CS'` when keeping `CS` would
-//! leave it above the new `LS`, even though `CS'` is lower then.
-//!
-//! Where kona can't tell whether the two chains agree, it may send a `CS` that isn't an ancestor of
-//! `U`. The execution layer doesn't reorg to it, since only `U` decides its chain, but refuses the
-//! update, if need be only after syncing, as above. kona then resets its engine: it rebuilds its
-//! labels from the execution layer's chain, keeping `F`, taking `U` from the execution layer's
-//! head, and setting `LS` and `CS` to the highest block whose L1 origin is more than a sequencing
-//! window older than `U`'s, or `F`.
-//!
-//! Apart from a reset, `LS` and `CS` are heads the source reported earlier. The reset's block sits
-//! below what a caught-up source reports, so the next sync status moves both labels up.
+//! The follower's labels are in order, `F ≤ CS ≤ LS ≤ U`, unless gossip brought blocks the
+//! sequencer rebuilt below the safe labels. kona then compares `LS'` with `U` only, and takes
+//! `CS'` when keeping `CS` would leave it above the new `LS`, even if `CS'` is lower.
 //!
 //! The diagrams have one column per height. Both chains share `F`, and the same column on both is
 //! the same block until the source's chain leaves with `\`. `·` marks blocks the follower can't
 //! see. A scenario with variants has a row for the source in each, with the variant on the right.
 //!
-//! Several rows end in a **reorg**: the source's chain left the follower's, after an L1 reorg on
-//! the source, interop replacing a block with a deposits-only one, or the sequencer rebuilding
-//! blocks that the source derived differently. A reorg moves `U` and `LS` to `LS'`, and `CS` to
-//! `CS'` even when lower, since the old `CS` may be on the abandoned chain. Blocks above `LS'` are
-//! dropped, and gossip or execution-layer sync brings the tip back.
+//! Several rows end in a **reorg**: the source's chain left the follower's. A reorg moves `U` and
+//! `LS` to `LS'`, and `CS` to `CS'` even when lower, since the old `CS` may be on the abandoned
+//! chain.
 //!
 //! ## 1. The source is at or ahead of `U`
 //!
@@ -79,13 +58,12 @@
 //! | 1d | right after `U`'s height, with another parent | reorg |
 //! | 1e | further up | `U = LS = LS'`; `CS = CS'` if higher |
 //!
-//! In 1e, `LS'` becomes the execution layer's sync target. If the source's chain doesn't contain
-//! `CS`, the execution layer refuses it once it has synced `LS'`, and kona resets.
+//! In 1e, if the source's chain doesn't contain `CS`, the execution layer refuses it once it has
+//! synced `LS'`, and kona resets.
 //!
 //! ## 2. Gossip is ahead of the source: `LS ≤ LS' < U`
 //!
-//! The normal case: the sequencer gossips blocks before it batches them. While the follower's
-//! execution layer is still syncing to `U`, it can't show the follower's block at `LS'`'s height.
+//! The normal case: the sequencer gossips blocks before it batches them.
 //!
 //! ```text
 //! height    5    12   14   15   18   20
@@ -103,9 +81,8 @@
 //! | 2c | another block, without `E` | same as above |
 //! | 2d | another block, while `E` holds | reorg |
 //!
-//! In 2c, another block doesn't show that the chains differ: it may be from the chain the
-//! execution layer had before its sync. In 2b and 2c, `CS'` may not be on the follower's chain
-//! either. The execution layer then refuses it once it has `U`, and kona resets.
+//! In 2b and 2c, if `CS'` isn't on the follower's chain, the execution layer refuses it once it
+//! has `U`, and kona resets.
 //!
 //! ## 3. The source is behind: `LS' < LS`
 //!
@@ -127,19 +104,15 @@
 //! | 3c | nothing: without `E`, kona doesn't ask | same as above |
 //! | 3d | another block, while `E` holds | reorg |
 //!
-//! In 3b, the block is missing because the execution layer crashed before saving it. In 3b and
-//! 3c, `CS'` may not be on the follower's chain either. The execution layer then refuses it once
-//! it has `U`, and kona resets. When no label changes, kona sends nothing.
+//! In 3b and 3c, if `CS'` isn't on the follower's chain, the execution layer refuses it once it
+//! has `U`, and kona resets. When no label changes, kona sends nothing.
 //!
 //! ## Defensive check
 //!
-//! Both source heads are normally at or above `F`, which the derivation actor checks. One check
-//! only matters when that has already gone wrong:
-//!
-//! - **D1.** A source head is below `F`, or another block at `F`'s height, because `F` moved after
-//!   the actor's check, or the source is faulty. kona then ignores that sync status before asking
-//!   the execution layer anything: the task is skipped, no label changes, and the next poll brings
-//!   a new one. Every scenario can then rely on `F ≤ CS' ≤ LS'`.
+//! - **D1.** A source head below `F`, or another block at `F`'s height, skips the sync status
+//!   before kona asks the execution layer anything, and no label changes. Every scenario can then
+//!   rely on `F ≤ CS' ≤ LS'`. A skip only happens if `F` moved after the actor's check, or if the
+//!   source is faulty.
 
 use super::ConsolidateTask;
 use crate::{
