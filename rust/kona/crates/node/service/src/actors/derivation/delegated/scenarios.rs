@@ -31,11 +31,13 @@ use tokio::{
     time::{self, Duration, Instant},
 };
 
-/// How long the engine may take to reach the labels a step expects.
-const LABELS_DEADLINE: Duration = Duration::from_secs(1);
-
 /// Long enough for any task the engine left queued to retry with an unexpected request.
 const QUIET_TIME: Duration = MAX_RETRY_DELAY.saturating_add(INITIAL_RETRY_DELAY);
+
+/// How long the engine may take to reach the labels a step expects. Time is paused, so a deadline
+/// spanning several full retry backoffs costs nothing, and a step that reaches its labels only
+/// after the engine backs off fails on its own expectations rather than on this deadline.
+const LABELS_DEADLINE: Duration = QUIET_TIME.saturating_mul(4);
 
 /// Height of the canonical chain the scenarios draw blocks from.
 const CHAIN_LENGTH: u64 = 40;
