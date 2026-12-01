@@ -130,7 +130,7 @@ func TestSpanBatchOverlapContent(gt *testing.T) {
 	matrix := helpers.NewMatrix[any]()
 	matrix.AddDefaultTestCases(
 		nil,
-		helpers.NewForkMatrix(helpers.Fjord, helpers.Holocene, helpers.LatestFork),
+		append(helpers.NewForkMatrix(helpers.Fjord, helpers.Holocene), helpers.LatestTwoForks...),
 		runTest,
 	)
 	matrix.Run(gt)

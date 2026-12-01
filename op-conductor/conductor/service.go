@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,11 +34,14 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/sources"
 )
 
+const transferTargetSelectionTimeout = time.Second
+
 var (
 	ErrResumeTimeout      = errors.New("timeout to resume conductor")
 	ErrPauseTimeout       = errors.New("timeout to pause conductor")
 	ErrUnsafeHeadMismatch = errors.New("unsafe head mismatch")
 	ErrNoUnsafeHead       = errors.New("no unsafe head")
+	errNoTransferTargets  = errors.New("no eligible transfer targets")
 )
 
 // New creates a new OpConductor instance.
@@ -82,6 +84,11 @@ func NewOpConductor(
 
 	for _, opt := range opts {
 		opt(oc)
+	}
+	// Fall back to the strategy implied by configuration if none was injected.
+	// Leaving it nil means deferring to the consensus layer's own selection.
+	if oc.transferStrategy == nil && cfg.RoundRobinLeaderTransfer {
+		oc.transferStrategy = RoundRobinTransferStrategy{}
 	}
 
 	// explicitly set all atomic.Bool values
@@ -392,7 +399,8 @@ type OpConductor struct {
 	leaderUpdateCh <-chan bool
 	loopActionFn   func() // loopActionFn defines the logic to be executed inside control loop.
 
-	extraAPIs []rpc.API
+	transferStrategy TransferStrategy
+	extraAPIs        []rpc.API
 
 	wg             sync.WaitGroup
 	pauseCh        chan struct{}
@@ -639,8 +647,8 @@ func (oc *OpConductor) DemoteVoter(_ context.Context, id string, version uint64)
 }
 
 // TransferLeader transfers leadership to another server.
-func (oc *OpConductor) TransferLeader(_ context.Context) error {
-	return oc.cons.TransferLeader()
+func (oc *OpConductor) TransferLeader(ctx context.Context) error {
+	return oc.executeTransfer(ctx)
 }
 
 // TransferLeaderToServer transfers leadership to a specific server.
@@ -838,14 +846,11 @@ func (oc *OpConductor) action() {
 
 // transferLeader tries to transfer leadership to another server.
 func (oc *OpConductor) transferLeader() error {
-	// TransferLeader here will do round robin to try to transfer leadership to the next healthy node.
 	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
-	// Use round-robin if enabled, otherwise use default Raft leader transfer
-	var err error
-	if oc.cfg.RoundRobinLeaderTransfer {
-		err = oc.transferLeaderRoundRobin()
-	} else {
-		err = oc.cons.TransferLeader()
+	err := oc.executeTransfer(oc.shutdownCtx)
+	if errors.Is(err, errNoTransferTargets) {
+		oc.log.Debug("no leadership transfer targets selected, skipping")
+		return nil
 	}
 	oc.metrics.RecordLeaderTransfer(err == nil)
 	if err == nil {
@@ -864,97 +869,72 @@ func (oc *OpConductor) transferLeader() error {
 	}
 }
 
-// transferLeaderRoundRobin implements true round-robin leader transfer.
-// This ensures that each cluster member gets a chance to become leader,
-// by always transferring to the next node in sorted order.
-// For example, with nodes [seq1, seq2, seq3]:
-//   - seq1 transfers to seq2
-//   - seq2 transfers to seq3
-//   - seq3 transfers to seq1
-//
-// If a transfer fails (e.g., target node's log is behind), it will try the next node.
-func (oc *OpConductor) transferLeaderRoundRobin() error {
-	// Get cluster membership
-	membership, err := oc.cons.ClusterMembership()
+func (oc *OpConductor) executeTransfer(ctx context.Context) error {
+	if oc.transferStrategy == nil {
+		return oc.cons.TransferLeader()
+	}
+
+	selection, err := oc.selectTransferTargets(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get cluster membership: %w", err)
+		return err
 	}
 
-	myServerID := oc.cons.ServerID()
-
-	// Collect all voters (including self) for proper ordering
-	var allVoters []consensus.ServerInfo
-	for _, server := range membership.Servers {
-		if server.Suffrage == consensus.Voter {
-			allVoters = append(allVoters, server)
-		}
-	}
-
-	if len(allVoters) <= 1 {
-		oc.log.Warn("no other voters available for leader transfer, skipping")
-		return nil
-	}
-
-	// Sort all voters by ServerID to ensure consistent ordering across all nodes.
-	sort.Slice(allVoters, func(i, j int) bool {
-		return allVoters[i].ID < allVoters[j].ID
-	})
-
-	// Find my position in the sorted list
-	myIdx := -1
-	for i, server := range allVoters {
-		if server.ID == myServerID {
-			myIdx = i
-			break
-		}
-	}
-
-	if myIdx == -1 {
-		return errors.New("current server not found in voter list")
-	}
-
-	// Try to transfer to each voter in round-robin order, starting from the next one.
-	// This handles cases where a recently promoted voter may have stale logs.
-	numOtherVoters := len(allVoters) - 1
-	for attempt := 0; attempt < numOtherVoters; attempt++ {
-		targetIdx := (myIdx + 1 + attempt) % len(allVoters)
-		// Skip self
-		if targetIdx == myIdx {
-			continue
-		}
-		target := allVoters[targetIdx]
-
-		oc.log.Info("round-robin transferring leadership",
-			"from", myServerID,
+	self := oc.cons.ServerID()
+	var lastErr error
+	for i, target := range selection.Targets {
+		oc.log.Info("transferring leadership to target",
+			"from", self,
 			"to", target.ID,
 			"targetAddr", target.Addr,
-			"attempt", attempt+1,
-			"totalVoters", len(allVoters),
+			"attempt", i+1,
+			"totalTargets", len(selection.Targets),
 		)
 
 		err := oc.cons.TransferLeaderTo(target.ID, target.Addr)
 		if err == nil {
-			return nil // Success
+			return nil
 		}
 
-		// ErrLeadershipTransferInProgress means a previous transfer is ongoing, just wait
+		// A transfer is already underway; let it finish rather than piling on.
 		if errors.Is(err, raft.ErrLeadershipTransferInProgress) {
 			oc.log.Debug("leadership transfer already in progress, waiting for completion")
 			return nil
 		}
 
-		// Log the failure and try next voter
-		oc.log.Warn("failed to transfer leadership to voter, trying next",
+		oc.log.Warn("failed to transfer leadership to target",
 			"target", target.ID,
 			"err", err,
-			"attempt", attempt+1,
+			"attempt", i+1,
 		)
+		lastErr = err
 	}
 
-	// All round-robin attempts failed, fall back to Raft's default leader transfer
-	// which selects the candidate with the most up-to-date log.
-	oc.log.Warn("round-robin transfer failed for all voters, falling back to default leader transfer")
-	return oc.cons.TransferLeader()
+	if selection.AllowRaftFallback {
+		oc.log.Info("no strategy target accepted, falling back to default leader transfer", "targetCount", len(selection.Targets))
+		return oc.cons.TransferLeader()
+	}
+	if lastErr != nil {
+		return fmt.Errorf("all strategy targets failed: %w", lastErr)
+	}
+	return errNoTransferTargets
+}
+
+func (oc *OpConductor) selectTransferTargets(ctx context.Context) (TransferTargets, error) {
+	membership, err := oc.cons.ClusterMembership()
+	if err != nil {
+		return TransferTargets{}, fmt.Errorf("failed to get cluster membership: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, transferTargetSelectionTimeout)
+	defer cancel()
+	selection, err := oc.transferStrategy.SelectTargets(ctx, oc.cons.ServerID(), membership)
+	if err != nil {
+		return TransferTargets{}, fmt.Errorf("failed to select leadership transfer targets: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return TransferTargets{}, fmt.Errorf("leadership transfer target selection canceled: %w", err)
+	}
+	return selection, nil
 }
 
 func (oc *OpConductor) stopSequencer() error {

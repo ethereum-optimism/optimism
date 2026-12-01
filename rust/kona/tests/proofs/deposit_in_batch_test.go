@@ -105,7 +105,7 @@ func runDepositInBatchTest(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 }
 
 func TestDepositInBatch(gt *testing.T) {
-	forks := helpers.NewForkMatrix(helpers.Granite, helpers.Holocene, helpers.Isthmus, helpers.LatestFork)
+	forks := append(helpers.NewForkMatrix(helpers.Granite, helpers.Holocene, helpers.Isthmus), helpers.LatestTwoForks...)
 	matrix := helpers.NewMatrix[bool]()
 	matrix.AddDefaultTestCasesWithName("BareDeposit", bareDeposit, forks, runDepositInBatchTest)
 	matrix.AddDefaultTestCasesWithName("TaggedDeposit", !bareDeposit, forks, runDepositInBatchTest)
