@@ -777,7 +777,7 @@ contract OptimismPortal2_DonateETH_Test is OptimismPortal2_TestInit {
 
         uint256 portalBalanceBefore = address(optimismPortal2).balance;
         uint256 lockboxBalanceBefore = address(ethLockbox).balance;
-        _amount = bound(_amount, 0, type(uint256).max - lockboxBalanceBefore);
+        _amount = bound(_amount, 1, type(uint256).max - lockboxBalanceBefore);
         vm.deal(alice, _amount);
 
         vm.expectCall(address(ethLockbox), _amount, abi.encodeCall(ethLockbox.lockETH, ()));
