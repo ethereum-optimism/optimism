@@ -10165,6 +10165,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "op-alloy-consensus",
+ "op-version",
  "parking_lot",
  "serde",
  "serde_json",

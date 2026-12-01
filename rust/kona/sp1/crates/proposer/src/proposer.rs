@@ -279,20 +279,26 @@ pub(crate) struct CycleResult {
 /// Proposer identity for version tracking and startup logging.
 #[derive(Clone, Debug)]
 pub struct ProposerIdentity {
-    /// Crate version string.
+    /// Release version, e.g. `1.2.3`, or `0.0.0-dev` for an unreleased build.
     pub version: String,
+    /// Short commit SHA of the build, or `unknown` for an unreleased build.
+    pub commit: String,
 }
 
 impl ProposerIdentity {
     /// Creates a new `ProposerIdentity`.
     pub fn new() -> Self {
-        Self { version: env!("CARGO_PKG_VERSION").to_string() }
+        Self {
+            version: crate::version::version().to_string(),
+            commit: crate::version::short_sha().to_string(),
+        }
     }
 
     /// Logs the proposer identity and prestate artifact source at startup.
     pub fn log_startup_info(&self, prestates_url: &Url) {
         tracing::info!(
             version = %self.version,
+            commit = %self.commit,
             prestates_url = %kona_sources::redacted_url(prestates_url),
             "proposer identity",
         );
@@ -10482,5 +10488,14 @@ mod tests {
             ));
             assert!(!beyond_deadline_lag(1_000_000, u64::MAX, MAX_GAME_DEADLINE_LAG));
         }
+    }
+
+    /// Tests build without a release's injected `GIT_VERSION` and `GIT_COMMIT`,
+    /// so the identity reports the unreleased fallbacks.
+    #[test]
+    fn identity_reports_the_build_version_and_commit() {
+        let identity = super::ProposerIdentity::new();
+        assert_eq!(identity.version, "0.0.0-dev");
+        assert_eq!(identity.commit, "unknown");
     }
 }
