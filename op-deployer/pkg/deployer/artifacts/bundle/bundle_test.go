@@ -19,7 +19,7 @@ import (
 
 const testCompileCache = `{
   "paths": {"artifacts": "forge-artifacts", "build_infos": "artifacts/build-info", "sources": "src", "libraries": ["lib"]},
-  "files": {"src/A.sol": {}, "lib/dep/src/Used.sol": {}}
+  "files": {"src/A.sol": {}, "test/A.t.sol": {}, "lib/dep/src/Used.sol": {}}
 }`
 
 func writeFiles(t *testing.T, dir string, files map[string]string) {
@@ -64,6 +64,7 @@ func TestWrite(t *testing.T) {
 		"artifacts/build-info/abc.json":       buildInfo,
 		"src/A.sol":                           "contract A {}",
 		"src/A.t.sol":                         "contract ATest {}",
+		"test/A.t.sol":                        "contract ATest {}",
 		"test/setup/Helper.sol":               "import {Test} from \"forge-std/Test.sol\";",
 		"interfaces/IUnused.sol":              "interface IUnused {}",
 		"deploy-config/devnet.json":           "{}",
@@ -73,13 +74,14 @@ func TestWrite(t *testing.T) {
 		"lib/dep/remappings.txt":              "dep/=src/",
 		"lib/dep/src/Used.sol":                "contract Used {}",
 		"lib/dep/src/Unused.sol":              "contract Unused {}",
+		"lib/dep/test/Dep.t.sol":              "contract DepTest {}",
 		"lib/dep/docs/README.md":              "docs",
 		"lib/dep/lib/sub/LICENSE-MIT":         "nested license",
 		"lib/dep/lib/sub/contracts/Other.sol": "contract Other {}",
 	})
 
 	var buf bytes.Buffer
-	require.NoError(t, Write(&buf, base, []string{"*.t.sol"}, ""))
+	require.NoError(t, Write(&buf, base, nil, ""))
 	files, dirs := readArchive(t, buf.Bytes())
 
 	var stripped map[string]json.RawMessage
@@ -97,7 +99,8 @@ func TestWrite(t *testing.T) {
 	require.Equal(t, buildInfo, files["artifacts/build-info/abc.json"])
 
 	require.Contains(t, files, "src/A.sol")
-	require.NotContains(t, files, "src/A.t.sol")
+	require.Contains(t, files, "test/A.t.sol", "a test that the build compiled is kept")
+	require.NotContains(t, files, "src/A.t.sol", "a test outside the build is left out")
 	require.NotContains(t, files, "book/index.md")
 	require.NotContains(t, files, "test/setup/Helper.sol", "a Solidity file outside the build is left out")
 	require.NotContains(t, files, "interfaces/IUnused.sol")
@@ -111,6 +114,7 @@ func TestWrite(t *testing.T) {
 	require.Contains(t, files, "lib/dep/src/Unused.sol", "forge detects the remappings of a library from its Solidity files")
 	require.Contains(t, files, "lib/dep/lib/sub/contracts/Other.sol")
 	require.NotContains(t, files, "lib/dep/docs/README.md")
+	require.NotContains(t, files, "lib/dep/test/Dep.t.sol", "a test of a library is left out")
 	for _, dir := range dirs {
 		require.NotRegexp(t, `^lib/.`, dir, "untar creates the library directories")
 	}
@@ -143,6 +147,12 @@ func TestWrite_Errors(t *testing.T) {
 			files:   map[string]string{CompileCacheFile: testCompileCache},
 			exclude: []string{"["},
 			wantErr: "invalid exclude pattern",
+		},
+		{
+			name:    "exclude leaves out a part of the build",
+			files:   map[string]string{CompileCacheFile: testCompileCache, "src/A.sol": "contract A {}"},
+			exclude: []string{"src"},
+			wantErr: "leave out src, a part of the build",
 		},
 		{
 			name:    "bad artifact",
@@ -314,6 +324,71 @@ contract DepScript {
 	cl.Stderr = io.Discard
 	cl.FsPermissions = []forge.FsPermission{}
 	_, _, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
+	require.NoError(t, err)
+}
+
+// TestWrite_ForgeRunsBundleOfBuildWithTests checks that forge runs a script of an unpacked bundle
+// without compiling when the build compiled the tests too, and a test inherits from a contract that
+// the script uses.
+func TestWrite_ForgeRunsBundleOfBuildWithTests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	base := t.TempDir()
+	writeFiles(t, base, map[string]string{
+		"foundry.toml": "[profile.default]\nsrc = \"src\"\ntest = \"test\"\nscript = \"script\"\n",
+		"src/A.sol": `// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.13;
+
+contract A {
+    function one() public pure returns (uint256) {
+        return 1;
+    }
+}
+`,
+		"test/A.t.sol": `// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.13;
+
+import {A} from "src/A.sol";
+
+contract AHarness is A {}
+
+contract ATest {
+    function test_one() public {
+        require(new AHarness().one() == 1);
+    }
+}
+`,
+		"script/A.s.sol": `// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.13;
+
+import {A} from "src/A.sol";
+
+contract AScript {
+    function run(bytes memory) public returns (uint256) {
+        return new A().one();
+    }
+}
+`,
+	})
+	build := forge.NewClient(forge.PathBinary())
+	build.Wd = base
+	build.Stdout = io.Discard
+	build.Stderr = io.Discard
+	require.NoError(t, build.Build(ctx))
+
+	var buf bytes.Buffer
+	require.NoError(t, Write(&buf, base, nil, ""))
+	files, _ := readArchive(t, buf.Bytes())
+	unpacked := t.TempDir()
+	writeFiles(t, unpacked, files)
+
+	cl := forge.NewClient(forge.PathBinary())
+	cl.Wd = unpacked
+	cl.Stdout = io.Discard
+	cl.Stderr = io.Discard
+	cl.FsPermissions = []forge.FsPermission{}
+	_, _, err := cl.RunScript(ctx, "script/A.s.sol:AScript", "run(bytes)", nil)
 	require.NoError(t, err)
 }
 

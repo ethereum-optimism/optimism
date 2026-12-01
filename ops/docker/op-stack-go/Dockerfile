@@ -229,8 +229,7 @@ RUN ./op-deployer/scripts/build-embedded-contracts.sh
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
   go run ./op-deployer/pkg/deployer/artifacts/cmd/mktar \
     -base ./packages/contracts-bedrock \
-    -out ./op-deployer/pkg/deployer/artifacts/forge-artifacts/artifacts.tzst \
-    --exclude="*.t.sol"
+    -out ./op-deployer/pkg/deployer/artifacts/forge-artifacts/artifacts.tzst
 
 FROM --platform=$BUILDPLATFORM builder AS op-deployer-builder
 ARG OP_DEPLOYER_VERSION=v0.0.0
