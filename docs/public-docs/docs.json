@@ -7,6 +7,15 @@
     "light": "#FF0420",
     "dark": "#FF0420"
   },
+  "icons": {
+    "library": "lucide"
+  },
+  "background": {
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#111111"
+    }
+  },
   "thumbnails": {
     "preset": "classic",
     "appearance": "dark",
@@ -65,7 +74,7 @@
   },
   "footer": {
     "socials": {
-      "twitter": "https://twitter.com/optimism",
+      "x": "https://x.com/optimism",
       "github": "https://github.com/ethereum-optimism"
     }
   },
@@ -4738,17 +4747,17 @@
         {
           "anchor": "Status",
           "href": "https://status.optimism.io",
-          "icon": "signal-bars"
+          "icon": "signal"
         },
         {
           "anchor": "Faucet",
           "href": "https://console.optimism.io/faucet",
-          "icon": "gas-pump"
+          "icon": "fuel"
         },
         {
           "anchor": "Bridge",
           "href": "https://app.optimism.io/bridge/deposit",
-          "icon": "bridge-water"
+          "icon": "arrow-left-right"
         }
       ]
     }
