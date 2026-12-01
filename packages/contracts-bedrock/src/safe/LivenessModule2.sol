@@ -205,7 +205,7 @@ abstract contract LivenessModule2 {
 
         emit ModuleConfigured(msg.sender, _config.livenessResponsePeriod, _config.fallbackOwner);
 
-        // Verify that any other extensions which are enabled on the Safe are configured correctly.
+        // Verify that this configuration is valid with any other extension configured for the Safe.
         _checkCombinedConfig(callingSafe);
     }
 
@@ -381,8 +381,8 @@ abstract contract LivenessModule2 {
     ////////////////////////////////////////////////////////////////
 
     /// @notice Internal helper function which can be overridden in a child contract to check if the
-    ///         guard's configuration is valid in the context of other extensions that are enabled
-    ///         on the Safe.
+    ///         guard's configuration is valid in the context of other extensions that are
+    ///         configured for the Safe.
     function _checkCombinedConfig(Safe _safe) internal view virtual;
 
     /// @notice Asserts that the module is configured for the given Safe.

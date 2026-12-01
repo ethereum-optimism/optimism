@@ -228,8 +228,8 @@
     "sourceCodeHash": "0x7415aa2ca4bd8b7677f314b183f6015ad2b1425013d4caae1dfc334077eceb38"
   },
   "src/safe/SaferSafes.sol:SaferSafes": {
-    "initCodeHash": "0x841042eeab4ff85b371aae0c4ee9c17b0a0757bca04fb8ce3054cc7503df9ace",
-    "sourceCodeHash": "0x426f80c0cb5e237c87326daeb2bda675ab9a54531405f108075c8b8aa4743b48"
+    "initCodeHash": "0x68d791e1b7a1d2f5ab98b732fa716805865fbb52b34216d832de9c5b07dd2dfb",
+    "sourceCodeHash": "0xcf2413276c8bf388d06d88ccbdca03edfe6938b2c81db049db506c6fd1fc3dad"
   },
   "src/universal/OptimismMintableERC20.sol:OptimismMintableERC20": {
     "initCodeHash": "0x3c85eed0d017dca8eda6396aa842ddc12492587b061e8c756a8d32c4610a9658",
