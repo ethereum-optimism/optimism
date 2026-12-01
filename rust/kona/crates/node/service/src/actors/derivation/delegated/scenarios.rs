@@ -52,7 +52,7 @@ fn l1_block(number: u64) -> BlockInfo {
     if number == 0 {
         return L1_ORIGIN;
     }
-    BlockInfo { hash: B256::with_last_byte(number as u8), number, ..Default::default() }
+    BlockInfo { hash: B256::left_padding_from(&number.to_be_bytes()), number, ..Default::default() }
 }
 
 /// A canonical L2 chain of decodable blocks, linked by parent hash from the configured genesis.
