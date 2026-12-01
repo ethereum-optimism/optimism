@@ -34,15 +34,13 @@ pub enum SyncStartError {
     /// extends above it, as a briefly inconsistent execution layer does.
     #[error("Execution layer has no block at finalized height {0}")]
     FinalizedHeightUnavailable(u64),
-    /// The chain walked from the execution layer's unsafe head does not contain its finalized
-    /// block.
-    #[error(
-        "Walked chain reached finalized height on {walked:?}, not finalized block {finalized:?}"
-    )]
+    /// The execution layer's unsafe head is not on the chain of its finalized block.
+    #[error("Unsafe head's chain has {walked:?} in place of finalized block {finalized:?}")]
     MismatchedFinalizedBlock {
         /// The execution layer's finalized block.
         finalized: BlockNumHash,
-        /// The walked block at or below the finalized height.
+        /// The block found in place of the finalized block: the walked or canonical block at
+        /// the finalized height, or the execution layer's unsafe head below it.
         walked: BlockNumHash,
     },
     /// The L1 RPC reported a head at or above a height, then served no block there.
