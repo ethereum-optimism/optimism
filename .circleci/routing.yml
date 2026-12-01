@@ -82,9 +82,9 @@ change_patterns:
   # "all": c-<name> is true iff EVERY changed file matches (and there is at
   # least one). Used for the safe-by-default docs-only fast path: any path not
   # enumerated still falls through to the full main workflow. Only doc formats
-  # count, so code and config under docs/ still run main.
+  # and the Mintlify nav file count, so code and config under docs/ still run main.
   all:
-    only_docs_changes: "^docs/.*\\.(md|mdx|pdf|png|jpe?g|gif|webp|svg|ico|woff2?|drawio|txt|css)$"
+    only_docs_changes: "^docs/.*\\.(md|mdx|pdf|png|jpe?g|gif|webp|svg|ico|woff2?|drawio|txt|css)$|^docs/public-docs/docs\\.json$"
 
 # Pipeline parameters forwarded to continuation configs. Everything else in the
 # parameters JSON is stripped before the continuation step (see finalize).
