@@ -1,4 +1,5 @@
-/* Riforma LL Font Faces */
+/* Riforma LL Font Faces
+   Brand: text is never bold. Bold (700) and Heavy (900) weights render with the Medium file. */
 @font-face {
   font-family: 'Riforma LL';
   src: url('/public/fonts/RiformaLL-Regular.woff2') format('woff2');
@@ -33,7 +34,7 @@
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-Bold.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-Medium.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -41,7 +42,7 @@
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-BoldItalic.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-MediumItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: swap;
@@ -49,7 +50,7 @@
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-Heavy.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-Medium.woff2') format('woff2');
   font-weight: 900;
   font-style: normal;
   font-display: swap;
@@ -57,7 +58,7 @@
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-HeavyItalic.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-MediumItalic.woff2') format('woff2');
   font-weight: 900;
   font-style: italic;
   font-display: swap;
@@ -111,13 +112,13 @@ body,
   margin-bottom: 1rem !important;
   margin-top: 0 !important;
   padding-top: 0 !important;
-  color: #111827 !important;
+  color: #111111 !important;
   letter-spacing: -0.02em !important;
   max-width: 100% !important;
 }
 
 html[class*="dark"] [data-page-id="index"] h1 {
-  color: #f9fafb !important;
+  color: #FFFFFF !important;
 }
 
 [data-page-id="index"] > p:first-of-type,
@@ -125,7 +126,7 @@ html[class*="dark"] [data-page-id="index"] h1 {
   font-family: 'Riforma LL', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
   font-size: 1.25rem !important;
   line-height: 1.6 !important;
-  color: #6b7280 !important;
+  color: #6F6F6C !important;
   margin-bottom: 2rem !important;
   margin-top: 0 !important;
   max-width: 100% !important;
@@ -133,7 +134,7 @@ html[class*="dark"] [data-page-id="index"] h1 {
 
 html[class*="dark"] [data-page-id="index"] > p:first-of-type,
 html[class*="dark"] [data-page-id="index"] h1 + p {
-  color: #9ca3af !important;
+  color: #A3A3A0 !important;
 }
 
 /* Homepage content spacing */
@@ -163,7 +164,12 @@ body {
 }
 
 html[class*="dark"] body {
-  background: #0f172a !important;
+  background: #111111 !important;
+}
+
+/* Light mode body text: #111111 (overrides Mintlify gray-900) */
+html:not([class*="dark"]) {
+  --gray-900: 17 17 17;
 }
 
 /* Remove any potential gradients from Mintlify */
@@ -203,12 +209,12 @@ html[class*="dark"] body {
   font-weight: 600;
   line-height: 1.2;
   margin-bottom: 0.75rem;
-  color: #111827;
+  color: #111111;
   letter-spacing: -0.025em;
 }
 
 html[class*="dark"] .hero-content h1 {
-  color: #f9fafb;
+  color: #FFFFFF;
 }
 
 .hero-content p {
@@ -217,11 +223,11 @@ html[class*="dark"] .hero-content h1 {
   font-weight: 400;
   line-height: 1.6;
   margin-bottom: 1rem;
-  color: #6b7280;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .hero-content p {
-  color: #9ca3af;
+  color: #A3A3A0;
 }
 
 .hero-visual {
@@ -243,12 +249,12 @@ html[class*="dark"] .hero-content p {
 
 .btn-primary {
   font-family: 'Riforma LL', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background-color: #ef4444;
+  background-color: #FF0420;
   color: white;
   padding: 0.75rem 1.5rem;
   border: none;
-  border-radius: 6px;
-  font-weight: 500;
+  border-radius: 9999px;
+  font-weight: 400;
   cursor: pointer;
   transition: background-color 0.2s;
   text-decoration: none;
@@ -259,7 +265,7 @@ html[class*="dark"] .hero-content p {
 }
 
 .btn-primary:hover {
-  background-color: #dc2626;
+  background-color: #E00320;
   color: white;
   text-decoration: none;
 }
@@ -267,11 +273,11 @@ html[class*="dark"] .hero-content p {
 .btn-secondary {
   font-family: 'Riforma LL', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background-color: transparent;
-  color: #1f2937;
+  color: #111111;
   padding: 0.75rem 1.5rem;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  font-weight: 500;
+  border: 1px solid #DFDFDC;
+  border-radius: 9999px;
+  font-weight: 400;
   cursor: pointer;
   transition: all 0.2s;
   text-decoration: none;
@@ -282,21 +288,21 @@ html[class*="dark"] .hero-content p {
 }
 
 .btn-secondary:hover {
-  background-color: #f9fafb;
-  border-color: #9ca3af;
-  color: #1f2937;
+  background-color: #F3F3F1;
+  border-color: #A3A3A0;
+  color: #111111;
   text-decoration: none;
 }
 
 html[class*="dark"] .btn-secondary {
-  color: #f9fafb;
-  border-color: #4b5563;
+  color: #FFFFFF;
+  border-color: #3A3A38;
 }
 
 html[class*="dark"] .btn-secondary:hover {
-  background-color: #374151;
-  border-color: #6b7280;
-  color: #f9fafb;
+  background-color: #282827;
+  border-color: #6F6F6C;
+  color: #FFFFFF;
 }
 
 @media (max-width: 768px) {
@@ -337,14 +343,14 @@ html[class*="dark"] .btn-secondary:hover {
   flex-direction: column;
   padding: 1.75rem;
   background: transparent;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #DFDFDC;
   border-radius: 12px;
   transition: all 0.2s ease;
 }
 
 html[class*="dark"] .home-card {
-  background: #1e293b;
-  border-color: #334155;
+  background: #282827;
+  border-color: #3A3A38;
 }
 
 /* Card Content */
@@ -353,12 +359,12 @@ html[class*="dark"] .home-card {
   font-size: 1.5rem !important;
   font-weight: 600 !important;
   margin: 0 0 1.5rem 0;
-  color: #0f172a;
+  color: #111111;
   letter-spacing: -0.01em;
 }
 
 html[class*="dark"] .home-card .home-card__title {
-  color: #f1f5f9;
+  color: #FFFFFF;
 }
 
 .home-card__footer {
@@ -367,7 +373,7 @@ html[class*="dark"] .home-card .home-card__title {
 }
 
 .home-card__footer-link {
-  color: #64748b;
+  color: #6F6F6C;
   text-decoration: none;
   font-size: 0.875rem;
   font-weight: 500;
@@ -375,16 +381,16 @@ html[class*="dark"] .home-card .home-card__title {
 }
 
 .home-card__footer-link:hover {
-  color: #475569;
+  color: #6F6F6C;
   text-decoration: none;
 }
 
 html[class*="dark"] .home-card__footer-link {
-  color: #94a3b8;
+  color: #A3A3A0;
 }
 
 html[class*="dark"] .home-card__footer-link:hover {
-  color: #cbd5e1;
+  color: #D4D4D1;
 }
 
 /* Card List Components */
@@ -403,7 +409,7 @@ html[class*="dark"] .home-card__footer-link:hover {
   text-decoration: none;
   color: inherit;
   transition: all 0.2s ease;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #DFDFDC;
 }
 
 .card-list-item:last-child {
@@ -411,38 +417,38 @@ html[class*="dark"] .home-card__footer-link:hover {
 }
 
 html[class*="dark"] .card-list-item {
-  border-bottom-color: #334155;
+  border-bottom-color: #3A3A38;
 }
 
 .card-list-item:hover .card-list-item__title {
-  color: #ef4444;
+  color: #FF0420;
 }
 
 .card-list-item:hover .card-list-item__description {
-  color: #475569;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .card-list-item:hover .card-list-item__description {
-  color: #cbd5e1;
+  color: #D4D4D1;
 }
 
 .card-list-item__number {
   width: 2rem;
   height: 2rem;
   border-radius: 50%;
-  background: #f1f5f9;
+  background: #F3F3F1;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 600;
   font-size: 0.875rem;
   flex-shrink: 0;
-  color: #475569;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .card-list-item__number {
-  background: #334155;
-  color: #cbd5e1;
+  background: #3A3A38;
+  color: #D4D4D1;
 }
 
 .card-list-item__content {
@@ -461,26 +467,26 @@ html[class*="dark"] .card-list-item__number {
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
-  color: #0f172a;
+  color: #111111;
   transition: color 0.2s ease;
   letter-spacing: -0.01em;
 }
 
 html[class*="dark"] .card-list-item__title {
-  color: #f1f5f9;
+  color: #FFFFFF;
 }
 
 .card-list-item__description {
   font-family: 'Riforma LL', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   margin: 0;
   font-size: 0.875rem;
-  color: #64748b;
+  color: #6F6F6C;
   line-height: 1.5;
   transition: color 0.2s ease;
 }
 
 html[class*="dark"] .card-list-item__description {
-  color: #94a3b8;
+  color: #A3A3A0;
 }
 
 .card-list-item__badge {
@@ -522,7 +528,7 @@ html[class*="dark"] .card-list-item__badge--hard {
 }
 
 .card-list-item__arrow {
-  color: #cbd5e1;
+  color: #A3A3A0;
   font-size: 1.25rem;
   transition: all 0.2s ease;
   display: flex;
@@ -533,15 +539,15 @@ html[class*="dark"] .card-list-item__badge--hard {
 
 .card-list-item:hover .card-list-item__arrow {
   transform: translateX(4px);
-  color: #ef4444;
+  color: #FF0420;
 }
 
 html[class*="dark"] .card-list-item__arrow {
-  color: #64748b;
+  color: #A3A3A0;
 }
 
 html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
-  color: #ef4444;
+  color: #FF0420;
 }
 
 /* Container for regular Mintlify sections (not homepage) */
@@ -594,7 +600,8 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
   font-display: block;
 }
 
-/* Riforma LL Font Faces */
+/* Riforma LL Font Faces
+   Brand: text is never bold. Bold (700) and Heavy (900) weights render with the Medium file. */
 @font-face {
   font-family: 'Riforma LL';
   src: url('/public/fonts/RiformaLL-Regular.woff2') format('woff2');
@@ -629,7 +636,7 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-Bold.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-Medium.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -637,7 +644,7 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-BoldItalic.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-MediumItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: swap;
@@ -645,7 +652,7 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-Heavy.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-Medium.woff2') format('woff2');
   font-weight: 900;
   font-style: normal;
   font-display: swap;
@@ -653,7 +660,7 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
 
 @font-face {
   font-family: 'Riforma LL';
-  src: url('/public/fonts/RiformaLL-HeavyItalic.woff2') format('woff2');
+  src: url('/public/fonts/RiformaLL-MediumItalic.woff2') format('woff2');
   font-weight: 900;
   font-style: italic;
   font-display: swap;
@@ -817,13 +824,13 @@ h3 {
   margin-bottom: 1rem !important;
   margin-top: 0 !important;
   padding-top: 0 !important;
-  color: #111827 !important;
+  color: #111111 !important;
   letter-spacing: -0.02em !important;
   max-width: 100% !important;
 }
 
 html[class*="dark"] [data-page-id="index"] h1 {
-  color: #f9fafb !important;
+  color: #FFFFFF !important;
 }
 
 [data-page-id="index"] > p:first-of-type,
@@ -831,7 +838,7 @@ html[class*="dark"] [data-page-id="index"] h1 {
   font-family: var(--font-riforma) !important;
   font-size: 1.25rem !important;
   line-height: 1.6 !important;
-  color: #6b7280 !important;
+  color: #6F6F6C !important;
   margin-bottom: 2rem !important;
   margin-top: 0 !important;
   max-width: 100% !important;
@@ -839,7 +846,7 @@ html[class*="dark"] [data-page-id="index"] h1 {
 
 html[class*="dark"] [data-page-id="index"] > p:first-of-type,
 html[class*="dark"] [data-page-id="index"] h1 + p {
-  color: #9ca3af !important;
+  color: #A3A3A0 !important;
 }
 
 /* Homepage content spacing */
@@ -869,7 +876,12 @@ body {
 }
 
 html[class*="dark"] body {
-  background: #0f172a !important;
+  background: #111111 !important;
+}
+
+/* Light mode body text: #111111 (overrides Mintlify gray-900) */
+html:not([class*="dark"]) {
+  --gray-900: 17 17 17;
 }
 
 /* Remove any potential gradients from Mintlify */
@@ -909,12 +921,12 @@ html[class*="dark"] body {
   font-weight: 600;
   line-height: 1.2;
   margin-bottom: 0.75rem;
-  color: #111827;
+  color: #111111;
   letter-spacing: -0.025em;
 }
 
 html[class*="dark"] .hero-content h1 {
-  color: #f9fafb;
+  color: #FFFFFF;
 }
 
 .hero-content p {
@@ -923,11 +935,11 @@ html[class*="dark"] .hero-content h1 {
   font-weight: 400;
   line-height: 1.6;
   margin-bottom: 1rem;
-  color: #6b7280;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .hero-content p {
-  color: #9ca3af;
+  color: #A3A3A0;
 }
 
 .hero-visual {
@@ -953,8 +965,8 @@ html[class*="dark"] .hero-content p {
   color: white;
   padding: 0.75rem 1.5rem;
   border: none;
-  border-radius: 0.75rem;
-  font-weight: 500;
+  border-radius: 9999px;
+  font-weight: 400;
   cursor: pointer;
   transition: background-color 0.2s;
   text-decoration: none;
@@ -973,11 +985,11 @@ html[class*="dark"] .hero-content p {
 .btn-secondary {
   font-family: var(--font-riforma) !important;
   background-color: transparent;
-  color: #1f2937;
+  color: #111111;
   padding: 0.75rem 1.5rem;
-  border: 1px solid #d1d5db;
-  border-radius: 0.75rem;
-  font-weight: 500;
+  border: 1px solid #DFDFDC;
+  border-radius: 9999px;
+  font-weight: 400;
   cursor: pointer;
   transition: all 0.2s;
   text-decoration: none;
@@ -988,21 +1000,21 @@ html[class*="dark"] .hero-content p {
 }
 
 .btn-secondary:hover {
-  background-color: #f9fafb;
-  border-color: #9ca3af;
-  color: #1f2937;
+  background-color: #F3F3F1;
+  border-color: #A3A3A0;
+  color: #111111;
   text-decoration: none;
 }
 
 html[class*="dark"] .btn-secondary {
-  color: #f9fafb;
-  border-color: #4b5563;
+  color: #FFFFFF;
+  border-color: #3A3A38;
 }
 
 html[class*="dark"] .btn-secondary:hover {
-  background-color: #374151;
-  border-color: #6b7280;
-  color: #f9fafb;
+  background-color: #282827;
+  border-color: #6F6F6C;
+  color: #FFFFFF;
 }
 
 @media (max-width: 768px) {
@@ -1043,14 +1055,14 @@ html[class*="dark"] .btn-secondary:hover {
   flex-direction: column;
   padding: 1.75rem;
   background: transparent;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #DFDFDC;
   border-radius: 12px;
   transition: all 0.2s ease;
 }
 
 html[class*="dark"] .home-card {
-  background: #1e293b;
-  border-color: #334155;
+  background: #282827;
+  border-color: #3A3A38;
 }
 
 /* Card Content */
@@ -1059,12 +1071,12 @@ html[class*="dark"] .home-card {
   font-size: 1.5rem !important;
   font-weight: 400 !important;
   margin: 0 0 1.5rem 0;
-  color: #0f172a;
+  color: #111111;
   letter-spacing: -0.01em;
 }
 
 html[class*="dark"] .home-card .home-card__title {
-  color: #f1f5f9;
+  color: #FFFFFF;
 }
 
 .home-card__footer {
@@ -1073,7 +1085,7 @@ html[class*="dark"] .home-card .home-card__title {
 }
 
 .home-card__footer-link {
-  color: #64748b;
+  color: #6F6F6C;
   text-decoration: none;
   font-size: 0.875rem;
   font-weight: 500;
@@ -1081,16 +1093,16 @@ html[class*="dark"] .home-card .home-card__title {
 }
 
 .home-card__footer-link:hover {
-  color: #475569;
+  color: #6F6F6C;
   text-decoration: none;
 }
 
 html[class*="dark"] .home-card__footer-link {
-  color: #94a3b8;
+  color: #A3A3A0;
 }
 
 html[class*="dark"] .home-card__footer-link:hover {
-  color: #cbd5e1;
+  color: #D4D4D1;
 }
 
 /* Card List Components */
@@ -1109,7 +1121,7 @@ html[class*="dark"] .home-card__footer-link:hover {
   text-decoration: none;
   color: inherit;
   transition: all 0.2s ease;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #DFDFDC;
 }
 
 .card-list-item:last-child {
@@ -1117,38 +1129,38 @@ html[class*="dark"] .home-card__footer-link:hover {
 }
 
 html[class*="dark"] .card-list-item {
-  border-bottom-color: #334155;
+  border-bottom-color: #3A3A38;
 }
 
 .card-list-item:hover .card-list-item__title {
-  color: #ef4444;
+  color: #FF0420;
 }
 
 .card-list-item:hover .card-list-item__description {
-  color: #475569;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .card-list-item:hover .card-list-item__description {
-  color: #cbd5e1;
+  color: #D4D4D1;
 }
 
 .card-list-item__number {
   width: 2rem;
   height: 2rem;
   border-radius: 50%;
-  background: #f1f5f9;
+  background: #F3F3F1;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 600;
   font-size: 0.875rem;
   flex-shrink: 0;
-  color: #475569;
+  color: #6F6F6C;
 }
 
 html[class*="dark"] .card-list-item__number {
-  background: #334155;
-  color: #cbd5e1;
+  background: #3A3A38;
+  color: #D4D4D1;
 }
 
 .card-list-item__content {
@@ -1167,26 +1179,26 @@ html[class*="dark"] .card-list-item__number {
   margin: 0;
   font-size: 1rem;
   font-weight: 400;
-  color: #0f172a;
+  color: #111111;
   transition: color 0.2s ease;
   letter-spacing: -0.01em;
 }
 
 html[class*="dark"] .card-list-item__title {
-  color: #f1f5f9;
+  color: #FFFFFF;
 }
 
 .card-list-item__description {
   font-family: var(--font-riforma) !important;
   margin: 0;
   font-size: 0.875rem;
-  color: #64748b;
+  color: #6F6F6C;
   line-height: 1.5;
   transition: color 0.2s ease;
 }
 
 html[class*="dark"] .card-list-item__description {
-  color: #94a3b8;
+  color: #A3A3A0;
 }
 
 .card-list-item__badge {
@@ -1228,7 +1240,7 @@ html[class*="dark"] .card-list-item__badge--hard {
 }
 
 .card-list-item__arrow {
-  color: #cbd5e1;
+  color: #A3A3A0;
   font-size: 1.25rem;
   transition: all 0.2s ease;
   display: flex;
@@ -1239,15 +1251,15 @@ html[class*="dark"] .card-list-item__badge--hard {
 
 .card-list-item:hover .card-list-item__arrow {
   transform: translateX(4px);
-  color: #ef4444;
+  color: #FF0420;
 }
 
 html[class*="dark"] .card-list-item__arrow {
-  color: #64748b;
+  color: #A3A3A0;
 }
 
 html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
-  color: #ef4444;
+  color: #FF0420;
 }
 
 /* Container for regular Mintlify sections (not homepage) */
@@ -1293,4 +1305,74 @@ html[class*="dark"] .card-list-item:hover .card-list-item__arrow {
 .nx-card img,
 [class*="card"] img[src*="/public/img/"] {
   background: transparent !important;
+}
+/* Selected nav item (sidebar, nested groups, mobile menu): neutral instead of brand red */
+html:not([class*="dark"]) a[aria-current="page"][class*="bg-primary/10"] {
+  background-color: #F3F3F1 !important;
+  color: #111111 !important;
+}
+
+html[class*="dark"] a[aria-current="page"][class*="bg-primary/10"] {
+  background-color: #282827 !important;
+  color: #ffffff !important;
+}
+
+/* Light mode: replace Tailwind gray-900 (#101828) in prose with #111111 */
+html:not([class*="dark"]) .prose,
+html:not([class*="dark"]) .prose-gray {
+  --tw-prose-headings: #111111;
+  --tw-prose-links: #111111;
+  --tw-prose-bold: #111111;
+  --tw-prose-quotes: #111111;
+  --tw-prose-kbd: #111111;
+  --tw-prose-code: #111111;
+}
+
+/* Light mode: unify light grey surfaces to #F3F3F1 */
+html:not([class*="dark"]) .group\/step-indicator,   /* step number circles (was #FBF2F3) */
+html:not([class*="dark"]) .prose :not(pre) > code,  /* inline code (was #FAF6F6) */
+html:not([class*="dark"]) .callout.bg-neutral-50 {  /* neutral callouts (was #FAFAFA) */
+  background-color: #F3F3F1 !important;
+}
+
+/* "Copy page" button: regular weight like the other CTAs */
+#page-context-menu,
+#page-context-menu * {
+  font-weight: 400 !important;
+}
+
+/* Header: navbar links (Blog, GitHub) and section tabs at regular weight */
+.navbar-link a,
+.navbar-link a *,
+.nav-tabs-item,
+.nav-tabs-item * {
+  font-weight: 400 !important;
+  text-shadow: none !important;
+}
+
+/* Language switcher: regular weight on the button and its dropdown items */
+#localization-select-trigger,
+#localization-select-trigger *,
+[data-component-part^="localization-select"],
+[data-component-part^="localization-select"] * {
+  font-weight: 400 !important;
+}
+
+/* Light mode: unify Mintlify border colors to #DFDFDC */
+html:not([class*="dark"]) .border-gray-100,
+html:not([class*="dark"]) .border-gray-200,
+html:not([class*="dark"]) .border-gray-500\/5,
+html:not([class*="dark"]) .border-gray-950\/10:not(:hover),
+html:not([class*="dark"]) .border-neutral-200 {
+  border-color: #DFDFDC !important;
+}
+
+/* Never bold: remove Mintlify's text-shadow "fake bold" on active/selected items */
+[class*="[text-shadow:"] {
+  text-shadow: none !important;
+}
+
+/* Neutral callouts (Info, etc.): grey background already, so no border */
+html:not([class*="dark"]) .callout.bg-neutral-50 {
+  border-color: transparent !important;
 }
