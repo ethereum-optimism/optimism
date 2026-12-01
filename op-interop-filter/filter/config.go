@@ -44,6 +44,7 @@ type Config struct {
 	LegacyCheckAccessListFormat bool          // If true, allows access list requests that omit executing chainID
 	RPCConcurrency              int           // Max concurrent RPC requests per chain (default: 100)
 	FetchConcurrency            int           // Number of blocks to fetch concurrently (default: 64)
+	MaxAccessEntries            int           // Max access entries per checkAccessList request; 0 uses the default
 
 	LogConfig     logcli.CLIConfig
 	MetricsConfig opmetrics.CLIConfig
@@ -100,6 +101,9 @@ func (c *Config) Check() error {
 	}
 	if c.FetchConcurrency <= 0 {
 		result = errors.Join(result, errors.New("fetch-concurrency must be positive"))
+	}
+	if c.MaxAccessEntries < 0 {
+		result = errors.Join(result, errors.New("max-access-entries must not be negative"))
 	}
 	if c.FetchConcurrency > c.RPCConcurrency {
 		result = errors.Join(result, errors.New("fetch-concurrency must be less than or equal to rpc-concurrency"))
@@ -167,6 +171,10 @@ func NewConfig(ctx *cli.Context, version string) (*Config, error) {
 	if fetchConcurrency <= 0 {
 		return nil, fmt.Errorf("fetch-concurrency must be positive, got %d", fetchConcurrency)
 	}
+	maxAccessEntries := ctx.Int(flags.MaxAccessEntriesFlag.Name)
+	if maxAccessEntries <= 0 {
+		return nil, fmt.Errorf("max-access-entries must be positive, got %d", maxAccessEntries)
+	}
 	if fetchConcurrency > rpcConcurrency {
 		return nil, fmt.Errorf("fetch-concurrency (%d) must be less than or equal to rpc-concurrency (%d)", fetchConcurrency, rpcConcurrency)
 	}
@@ -203,6 +211,7 @@ func NewConfig(ctx *cli.Context, version string) (*Config, error) {
 		LegacyCheckAccessListFormat: ctx.Bool(flags.SupportLegacyCheckAccessListFormatFlag.Name),
 		RPCConcurrency:              rpcConcurrency,
 		FetchConcurrency:            fetchConcurrency,
+		MaxAccessEntries:            maxAccessEntries,
 		LogConfig:                   logcli.ReadCLIConfig(ctx),
 		MetricsConfig:               opmetrics.ReadCLIConfig(ctx),
 		PprofConfig:                 oppprof.ReadCLIConfig(ctx),

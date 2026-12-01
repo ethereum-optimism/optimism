@@ -266,6 +266,7 @@ func (s *Service) initBackend(ctx context.Context, cfg *Config) error {
 		CrossValidator:              crossValidator,
 		Passthrough:                 cfg.Passthrough,
 		LegacyCheckAccessListFormat: cfg.LegacyCheckAccessListFormat,
+		MaxAccessEntries:            cfg.MaxAccessEntries,
 
 		ReorgRecoveryEnabled: cfg.ReorgRecoveryEnabled,
 		FailsafeLogInterval:  cfg.FailsafeLogInterval,

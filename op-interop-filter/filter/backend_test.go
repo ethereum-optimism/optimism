@@ -2,6 +2,7 @@ package filter
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum-optimism/optimism/op-core/interop"
+	"github.com/ethereum-optimism/optimism/op-interop-filter/flags"
 	"github.com/ethereum-optimism/optimism/op-interop-filter/metrics"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
@@ -265,12 +268,17 @@ func TestBackend_CheckAccessList_SupportLegacyCheckAccessListFormat(t *testing.T
 }
 
 func newTestBackendWithMockValidator(chainID uint64) (*Backend, *mockCrossValidator) {
+	return newTestBackendWithMaxAccessEntries(chainID, 0)
+}
+
+func newTestBackendWithMaxAccessEntries(chainID uint64, maxAccessEntries int) (*Backend, *mockCrossValidator) {
 	cv := &mockCrossValidator{}
 	return NewBackend(context.Background(), BackendParams{
-		Logger:         testlog.Logger(&testing.T{}, log.LevelCrit),
-		Metrics:        metrics.NoopMetrics,
-		Chains:         map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(chainID): newMockChainIngester()},
-		CrossValidator: cv,
+		Logger:           testlog.Logger(&testing.T{}, log.LevelCrit),
+		Metrics:          metrics.NoopMetrics,
+		Chains:           map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(chainID): newMockChainIngester()},
+		CrossValidator:   cv,
+		MaxAccessEntries: maxAccessEntries,
 	}), cv
 }
 
@@ -289,7 +297,7 @@ func validAccess(timestamp, blockNum uint64, logIdx uint32) messages.Access {
 func TestBackend_CheckAccessList_ValidatesRepeatedEntryOnce(t *testing.T) {
 	backend, cv := newTestBackendWithMockValidator(testChainA)
 	access := validAccess(100, 10, 0)
-	accesses := make([]messages.Access, 945)
+	accesses := make([]messages.Access, flags.DefaultMaxAccessEntries)
 	for i := range accesses {
 		accesses[i] = access
 	}
@@ -313,6 +321,32 @@ func TestBackend_CheckAccessList_DistinctEntriesAllValidated(t *testing.T) {
 		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
 	require.NoError(t, err)
 	require.Equal(t, 3, cv.validateCalls)
+}
+
+func TestBackend_CheckAccessList_RejectsTooManyEntriesBeforeValidating(t *testing.T) {
+	backend, cv := newTestBackendWithMaxAccessEntries(testChainA, 2)
+	exec := makeExecDescriptor(testChainA, 150, 0)
+
+	atCap := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 1)}
+	require.NoError(t, backend.CheckAccessList(context.Background(), messages.EncodeAccessList(atCap), safety.LocalUnsafe, exec))
+	require.Equal(t, 2, cv.validateCalls)
+
+	cv.validateCalls = 0
+	distinct := []messages.Access{atCap[0], atCap[1], validAccess(100, 10, 2)}
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(distinct), safety.LocalUnsafe, exec)
+	require.ErrorIs(t, err, ErrTooManyAccessEntries)
+	require.Equal(t, interop.GetErrorCode(errors.New("unknown")), interop.GetErrorCode(err))
+
+	// Repeats count towards the cap: they have no use, and only inflate the request.
+	repeated := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 0), validAccess(100, 10, 0)}
+	err = backend.CheckAccessList(context.Background(), messages.EncodeAccessList(repeated), safety.LocalUnsafe, exec)
+	require.ErrorIs(t, err, ErrTooManyAccessEntries)
+	require.Zero(t, cv.validateCalls)
+}
+
+func TestBackend_DefaultsMaxAccessEntries(t *testing.T) {
+	backend, _ := newTestBackendWithMockValidator(testChainA)
+	require.Equal(t, flags.DefaultMaxAccessEntries, backend.maxAccessEntries)
 }
 
 // The caller (op-reth) gives up after a timeout; the filter must stop working for it too.

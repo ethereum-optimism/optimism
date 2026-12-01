@@ -18,6 +18,9 @@ const (
 	EnvVarPrefix            = "OP_INTEROP_FILTER"
 	DefaultRPCConcurrency   = 100
 	DefaultFetchConcurrency = 64
+	// DefaultMaxAccessEntries bounds the work of one checkAccessList request: a rejected request
+	// costs its sender nothing, and each entry can cost a read of a whole source block.
+	DefaultMaxAccessEntries = 64
 )
 
 func prefixEnvVars(name string) []string {
@@ -143,6 +146,12 @@ var (
 		Usage:   "Support legacy interop_checkAccessList requests that omit executing chainID. DANGEROUS: intended only for compatibility with legacy clients; access-list source-chain validation still runs.",
 		EnvVars: prefixEnvVars("SUPPORT_LEGACY_CHECK_ACCESS_LIST_FORMAT"),
 	}
+	MaxAccessEntriesFlag = &cli.IntFlag{
+		Name:    "max-access-entries",
+		Usage:   "Maximum number of access entries (executing messages) in one checkAccessList request, counting repeats. Larger requests are rejected.",
+		EnvVars: prefixEnvVars("MAX_ACCESS_ENTRIES"),
+		Value:   DefaultMaxAccessEntries,
+	}
 	DangerouslyEnablePassthroughFlag = &cli.BoolFlag{
 		Name:    "dangerously-enable-passthrough",
 		Usage:   "Allow all transactions through without interop filtering. DANGEROUS: disables all executing message validation.",
@@ -174,6 +183,7 @@ var optionalFlags = []cli.Flag{
 	RPCConcurrencyFlag,
 	FetchConcurrencyFlag,
 	SupportLegacyCheckAccessListFormatFlag,
+	MaxAccessEntriesFlag,
 	DangerouslyEnablePassthroughFlag,
 }
 
