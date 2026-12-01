@@ -334,9 +334,9 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     error OptimismPortal_InvalidProofMaturityDelay();
 
     /// @notice Semantic version.
-    /// @custom:semver 7.9.1
+    /// @custom:semver 7.10.0
     function version() public pure virtual returns (string memory) {
-        return "7.9.1";
+        return "7.10.0";
     }
 
     /// @param _minProofMaturityDelaySeconds The lowest proof maturity delay a chain may use.
@@ -496,9 +496,13 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
         depositTransaction(msg.sender, msg.value, RECEIVE_DEFAULT_GAS_LIMIT, false, bytes(""));
     }
 
-    /// @notice Accepts ETH value without triggering a deposit to L2.
+    /// @notice Accepts ETH value without triggering a deposit to L2. When using the ETHLockbox,
+    ///         the value is locked in it, except on a custom gas token chain, which keeps custody
+    ///         in the portal as in migrateLiquidity(). ETH sent by the ETHLockbox stays in the
+    ///         portal: it is the value of a withdrawal being finalized.
     function donateETH() external payable {
-        // Intentionally empty.
+        if (msg.value == 0 || msg.sender == address(ethLockbox)) return;
+        if (_isUsingLockbox() && !_isUsingCustomGasToken()) _lockETH(msg.value);
     }
 
     /// @notice Proves a withdrawal transaction using an Output Root proof.
