@@ -40,12 +40,12 @@ cast call <ASR> 'respectedGameType()(uint32)' --rpc-url $L1_RPC
 | Item | Source |
 | --- | --- |
 | `absolutePrestate` | The `super-aggregation` verification key for the `kona-sp1-program` release. See [Verifying a ZK absolute prestate](/chain-operators/tutorials/zk-prestate). |
-| `maxChallengeDuration` | Seconds a new game can be challenged. |
-| `maxProveDuration` | Seconds a challenged game has to be proven. Leave room above the worst-case proving time; see [Completeness](/op-stack/zk-proofs/security#completeness). |
+| `maxChallengeDuration` | Seconds a new game can be challenged. The standard value is 345,600 seconds (4 days). |
+| `maxProveDuration` | Seconds a challenged game has to be proven. The standard value is 259,200 seconds (3 days). If you use a different value, leave room above the worst-case proving time; see [Completeness](/op-stack/zk-proofs/security#completeness). |
 | `challengerBond` | Wei required to challenge. |
 | Init bond | Wei required to create a game. |
 
-{/* TODO: add the standard values for the durations and bonds once they are set for the release. */}
+{/* TODO: add the standard values for the bonds once they are set for the release. */}
 
 **Release artifacts.** The `OPContractsManager` address for `op-contracts/v10.0.0` (Upgrade 22) or a later release, from `validation/standard/standard-versions-<network>.toml` in the [superchain-registry](https://github.com/ethereum-optimism/superchain-registry), once the release is published there. Earlier releases deploy the ZK dispute game only behind a development feature flag. `OPContractsManager` sets the game's verifier to its `SP1PlonkAdapter`, so you do not supply a verifier.
 
