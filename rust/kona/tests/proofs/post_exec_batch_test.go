@@ -25,7 +25,8 @@ const postExecLagoonOffset = uint64(4)
 
 // TestPostExecBatchLagoonGate checks that derivation gates the PostExec (0x7D) transaction on
 // each block's own timestamp. Each case batches one span from before Lagoon to after it: a PostExec
-// transaction in a block before Lagoon drops the span, and one in a block after it is accepted.
+// transaction in a block before Lagoon drops the span from that block on, and one in a block after
+// it is accepted.
 func TestPostExecBatchLagoonGate(gt *testing.T) {
 	genesisFork := helpers.NewForkMatrix(helpers.Karst)
 	matrix := helpers.NewMatrix[bool]()
@@ -51,10 +52,17 @@ func runPostExecLagoonGate(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 	env.Miner.ActEmptyBlock(t)
 	env.Sequencer.ActL1HeadSignal(t)
 
+	// The first creation block directly precedes the activation block, so a gate that checks the next
+	// block's timestamp would accept its PostExec transaction and fail the test.
+	rollupCfg := env.Sd.RollupCfg
+	for !rollupCfg.IsLagoon(env.Sequencer.L2Unsafe().Time + 2*rollupCfg.BlockTime) {
+		env.Sequencer.ActL2EmptyBlock(t)
+	}
 	first, _ := buildCreationBlock(t, env)
-	require.False(t, env.Sd.RollupCfg.IsLagoon(first.Time), "block %d must come before Lagoon", first.Number)
+	require.False(t, rollupCfg.IsLagoon(first.Time), "block %d must come before Lagoon", first.Number)
 	activation := env.Sequencer.ActBuildL2ToFork(t, forks.Lagoon)
-	require.True(t, env.Sd.RollupCfg.IsLagoonActivationBlock(activation.Time), "block %d must activate Lagoon", activation.Number)
+	require.True(t, rollupCfg.IsLagoonActivationBlock(activation.Time), "block %d must activate Lagoon", activation.Number)
+	require.Equal(t, first.Number+1, activation.Number, "the first creation block must directly precede the activation block")
 	last, creation := buildCreationBlock(t, env)
 	sequenced := txReceipt(t, env, creation, last.Hash)
 
@@ -73,12 +81,12 @@ func runPostExecLagoonGate(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 
 	if preLagoon {
 		// BatchMineAndSync requires the safe head to reach the unsafe head, which it does not when
-		// the span is dropped.
+		// the rest of the span is dropped.
 		env.BatchAndMine(t)
 		env.Sequencer.ActL1HeadSignal(t)
 		env.Sequencer.ActL2PipelineFull(t)
 		require.Len(t, env.Logs.FindLogs(testlog.NewMessageFilter("sequencers may not embed any PostExec transactions before SDM")), 1)
-		require.Equal(t, env.Sd.RollupCfg.Genesis.L2.Number, env.Sequencer.L2Safe().Number, "derivation must drop the span")
+		require.Equal(t, first.Number-1, env.Sequencer.L2Safe().Number, "derivation must stop before the PostExec transaction")
 
 		// The L1 chain up to its head holds no other batch for the block, and the sequencing window
 		// has not expired, so the honest claim for the block is the invalid transition.
