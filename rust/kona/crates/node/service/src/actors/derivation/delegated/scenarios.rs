@@ -87,6 +87,20 @@ impl TestChain {
         l2_block_info(&test_l2_block(number, parent_hash, 1), &self.config)
     }
 
+    /// One fork that leaves the canonical chain right below `first` and runs to the chain's
+    /// height, indexed by block number like the chain: canonical blocks below `first`, fork
+    /// blocks from it.
+    fn fork_from(&self, first: u64) -> Vec<L2BlockInfo> {
+        let mut infos = self.infos[..first as usize].to_vec();
+        let mut parent_hash = self.block(first - 1).block_info.hash;
+        for number in first..=CHAIN_LENGTH {
+            let block = test_l2_block(number, parent_hash, 1);
+            parent_hash = block.header.hash_slow();
+            infos.push(l2_block_info(&block, &self.config));
+        }
+        infos
+    }
+
     fn el_serves(&self, el: &RpcMock, number: u64) {
         el.expect_block_by_number(number, Some(test_rpc_block(&self.blocks[number as usize])));
     }
@@ -470,8 +484,9 @@ async fn delegate_forked_below_engine_finality_never_reaches_the_el() {
     let initial = synced_engine(chain.block(10), chain.block(15), chain.block(30));
     let mut node = DelegatedNode::start(&chain, initial);
 
-    node.delegate.has_block(chain.fork_block(10).block_info.id());
-    node.delegate_reports(chain.fork_block(25), chain.fork_block(20));
+    let fork = chain.fork_from(10);
+    node.delegate.has_block(fork[10].block_info.id());
+    node.delegate_reports(fork[25], fork[20]);
     node.next_poll().await;
     node.assert_labels(initial.sync_state).await;
     node.assert_origin(None);
