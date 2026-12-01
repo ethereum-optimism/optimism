@@ -9,7 +9,6 @@ import (
 	"github.com/ethereum-optimism/optimism/op-chain-ops/genesis"
 	"github.com/ethereum-optimism/optimism/op-core/forks"
 	actionsHelpers "github.com/ethereum-optimism/optimism/op-e2e/actions/helpers"
-	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
@@ -23,28 +22,19 @@ func TestActivationBlockTxOmission(gt *testing.T) {
 	for _, fork := range forks.From(forks.Jovian) {
 		preFork := lookupHardforkHelper(forks.Prev(fork))
 		require.NotNil(gt, preFork, "no hardfork helper for the fork before %s", fork)
+		require.Contains(gt, activationUpgradeTxCounts, fork, "no upgrade deposit count for %s", fork)
 		matrix.AddTestCase(string(fork), fork, helpers.NewForkMatrix(preFork), testActivationBlockTxOmission, helpers.ExpectNoError())
 	}
 	matrix.Run(gt)
 }
 
-// activationUpgradeTxs returns the upgrade deposits of fork's activation block on a chain whose
-// dependency set holds only itself.
-func activationUpgradeTxs(t actionsHelpers.Testing, fork forks.Name) []hexutil.Bytes {
-	var (
-		txs []hexutil.Bytes
-		err error
-	)
-	switch fork {
-	case forks.Jovian:
-		txs, err = derive.JovianNetworkUpgradeTransactions()
-	case forks.Lagoon:
-		txs, _, err = derive.LagoonActivationUpgradeTransactions(false)
-	default:
-		txs, _, err = derive.UpgradeTransactions(fork)
-	}
-	require.NoError(t, err, "upgrade transactions of %s", fork)
-	return txs
+// activationUpgradeTxCounts is the number of upgrade deposits in each fork's activation block,
+// kept apart from the code that builds them so that changing it takes a deliberate edit here.
+// Lagoon's count is for a chain whose dependency set holds only itself.
+var activationUpgradeTxCounts = map[forks.Name]int{
+	forks.Jovian: 5,
+	forks.Karst:  31,
+	forks.Lagoon: 29,
 }
 
 func testActivationBlockTxOmission(gt *testing.T, testCfg *helpers.TestCfg[forks.Name]) {
@@ -73,7 +63,7 @@ func testActivationBlockTxOmission(gt *testing.T, testCfg *helpers.TestCfg[forks
 	tx := env.Alice.L2.ActMakeTx(t)
 	sequencer.ActL2StartBlock(t)
 	// we assert later that the sequencer actually omits this tx in the activation block
-	engine.ActL2IncludeTx(env.Alice.Address())
+	engine.ActL2IncludeTx(env.Alice.Address())(t)
 	sequencer.ActL2EndBlock(t)
 
 	actHeader := engine.LatestHeader(t)
@@ -81,7 +71,7 @@ func testActivationBlockTxOmission(gt *testing.T, testCfg *helpers.TestCfg[forks
 		rollupCfg.IsActivationBlock(actHeader.Time-blockTime, actHeader.Time),
 		"this block should be the activation block")
 	deposits, userTxs := engine.BlockTxs(t, actHeader.Hash())
-	require.Len(t, deposits, len(activationUpgradeTxs(t, fork))+1, "activation block contains unexpected deposits")
+	require.Len(t, deposits, activationUpgradeTxCounts[fork]+1, "activation block contains unexpected deposits")
 	require.Empty(t, userTxs, "activation block contains unexpected user txs")
 
 	batcher := env.Batcher
