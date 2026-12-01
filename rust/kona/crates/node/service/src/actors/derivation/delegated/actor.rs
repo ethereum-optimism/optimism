@@ -266,9 +266,9 @@ where
             Err(err) => {
                 let number = engine_finalized.number;
                 if self.has_finality_lookup_failed {
-                    debug!(target: "derivation", error = %err, number, "Failed again to fetch the delegate's block at the engine's finalized height");
+                    debug!(target: "derivation", error = %err, number, "Failed again to fetch the source's block at the engine's finalized height");
                 } else {
-                    warn!(target: "derivation", error = %err, number, "Failed to fetch the delegate's block at the engine's finalized height; forwarding its status unchecked");
+                    warn!(target: "derivation", error = %err, number, "Failed to fetch the source's block at the engine's finalized height; forwarding its status unchecked");
                     self.has_finality_lookup_failed = true;
                 }
                 return Ok(());
