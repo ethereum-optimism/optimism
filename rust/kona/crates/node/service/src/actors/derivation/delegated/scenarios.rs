@@ -12,7 +12,7 @@ use crate::{
 };
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
-use alloy_rpc_types_engine::PayloadStatusEnum;
+use alloy_rpc_types_engine::{INVALID_FORK_CHOICE_STATE_ERROR, PayloadStatusEnum};
 use kona_derive::test_utils::TestChainProvider;
 use kona_engine::{
     Engine, EngineState, EngineSyncState, EngineSyncStateUpdate, NoopBlockSink,
@@ -102,6 +102,48 @@ impl TestChain {
             &test_rpc_block(&self.blocks[0]),
             all_at(genesis).sync_state.create_forkchoice_state(),
         );
+    }
+
+    /// Expects the reset's sync start against an execution layer whose head is block `head` and
+    /// whose safe and finalized blocks are block `finalized`: the labels read, the L1 lookups of
+    /// the blocks' origin, the walk back from `head` to `finalized` by parent hash, and the
+    /// forkchoice update that sets the labels it returns.
+    fn el_resets_to(
+        &self,
+        l1: &RpcMock,
+        el: &RpcMock,
+        head: u64,
+        finalized: u64,
+    ) -> EngineSyncState {
+        let rpc_block = |number: u64| test_rpc_block(&self.blocks[number as usize]);
+        for (label, number) in [("finalized", finalized), ("safe", finalized), ("latest", head)] {
+            el.expect_params(
+                "eth_getBlockByNumber",
+                serde_json::json!([label, true]),
+                rpc_block(number),
+            );
+        }
+        // L1 block 0 is every test block's origin, and the L1 head. It is canonical, so the walk
+        // keeps the execution layer's head.
+        let mut origin = alloy_rpc_types_eth::Block::<alloy_rpc_types_eth::Transaction>::default();
+        origin.header.hash = L1_ORIGIN.hash;
+        for number in ["latest", "0x0"] {
+            l1.expect_params("eth_getBlockByNumber", serde_json::json!([number, false]), &origin);
+        }
+        // No block's origin is a sequencing window older than the head's, so the safe head walks
+        // back to the finalized block.
+        for number in (finalized..head).rev() {
+            let hash = self.block(number).block_info.hash;
+            el.expect_params(
+                "eth_getBlockByHash",
+                serde_json::json!([hash, true]),
+                rpc_block(number),
+            );
+        }
+        let labels = synced_engine(self.block(finalized), self.block(finalized), self.block(head))
+            .sync_state;
+        el.expect_forkchoice_updated(labels.create_forkchoice_state(), PayloadStatusEnum::Valid);
+        labels
     }
 }
 
@@ -636,4 +678,32 @@ async fn reset_to_genesis_while_finalized_is_missing_finalizes_once_the_el_has_i
     node.expect_forkchoice(caught_up, PayloadStatusEnum::Valid);
     node.next_poll().await;
     node.assert_labels(caught_up).await;
+}
+
+/// A safe label stranded on a fork is sent and refused; the reset rebuilds the labels from the
+/// execution layer's chain, and the next poll moves the safe label up again.
+#[tokio::test(start_paused = true)]
+async fn stale_safe_label_recovers_through_the_reset() {
+    let chain = TestChain::new();
+    let initial = synced_engine(chain.block(10), chain.fork_block(20), chain.block(30));
+    let status = sync_status(l1_block(30), chain.block(30), chain.block(18), chain.block(10));
+    let mut node = DelegatedNode::start(&chain, initial);
+
+    // The source's cross-safe head isn't above the stale safe label, so the label is sent, and
+    // the execution layer refuses it.
+    node.delegate.reports(status.clone());
+    node.el.expect_error_code(
+        "engine_forkchoiceUpdatedV3",
+        i64::from(INVALID_FORK_CHOICE_STATE_ERROR),
+    );
+    let reset = chain.el_resets_to(&node.l1, &node.el, 30, 10);
+    node.next_poll().await;
+    node.assert_labels(reset).await;
+
+    // The same sync status now moves the safe label up from the finalized head.
+    node.delegate.reports(status);
+    let recovered = reset.with_safe_heads(chain.block(30), chain.block(18));
+    node.expect_forkchoice(recovered, PayloadStatusEnum::Valid);
+    node.next_poll().await;
+    node.assert_labels(recovered).await;
 }
