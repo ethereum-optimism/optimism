@@ -4398,6 +4398,7 @@
                       "ko/app-developers/reference/actions/integrating-wallets",
                       "ko/app-developers/reference/actions/wallet-definitions",
                       "ko/app-developers/reference/actions/lend-documentation",
+                      "ko/app-developers/reference/actions/borrow-documentation",
                       "ko/app-developers/reference/actions/swap-documentation"
                     ]
                   },

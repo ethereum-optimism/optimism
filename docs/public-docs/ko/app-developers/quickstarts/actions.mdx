@@ -11,7 +11,7 @@ diataxis: tutorial
 
 [Actions SDK](https://actions.money/)는 애플리케이션에 DeFi를 통합하는 작업을 단순화하는 오픈 소스 Typescript 개발 툴킷입니다.
 
-## 작동 방식
+## 작동 방식 {#how-it-works}
 
 내부 구성은 다음과 같습니다.
 
@@ -23,7 +23,7 @@ diataxis: tutorial
 
 - **자산 및 체인 사용자 지정**: 하나의 config에서 애플리케이션의 자산, 마켓, 체인, 프로토콜을 허용하거나 차단할 수 있습니다.
 
-## 설치
+## 설치 {#installation}
 
 프로젝트에 Actions SDK를 설치합니다.
 
@@ -50,7 +50,7 @@ deno add @eth-optimism/actions-sdk
 
 </CodeGroup>
 
-## 지갑 제공업체 선택하기
+## 지갑 제공업체 선택하기 {#choose-a-wallet-provider}
 
 Actions는 필요에 따라 프런트엔드 지갑과 백엔드 지갑 모두에서 작동합니다.
 
@@ -145,7 +145,7 @@ Actions는 필요에 따라 프런트엔드 지갑과 백엔드 지갑 모두에
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -206,7 +206,7 @@ Actions는 필요에 따라 프런트엔드 지갑과 백엔드 지갑 모두에
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -339,7 +339,7 @@ Actions는 필요에 따라 프런트엔드 지갑과 백엔드 지갑 모두에
         const receipt = await wallet.lend.openPosition({
           amount: 100,
           asset: USDC,
-          ...ExampleMarket
+          marketId: ExampleMarket,
         })
         ```
 
@@ -386,54 +386,50 @@ Actions는 필요에 따라 프런트엔드 지갑과 백엔드 지갑 모두에
   </Tab>
 </Tabs>
 
-## ActionsConfig 생성하기
+## ActionsConfig 생성하기 {#create-your-actionsconfig}
 
 [Actions 구성하기](/ko/app-developers/guides/configuring-actions) 가이드에 따라 지원할 프로토콜, 체인, 자산을 정의하세요.
 
-## Action 수행하기
+## Action 수행하기 {#take-action}
 
 구성이 완료되면 Actions를 사용하여 DeFi 작업을 수행할 수 있습니다.
 
 ```typescript
-import { USDC, ETH, USDT } from "@eth-optimism/actions-sdk/assets";
-import { ExampleMarket } from "@/actions/markets";
+import { USDC, OP } from "@eth-optimism/actions-sdk";
+import { optimism } from "viem/chains";
+import { ExampleMarket, ExampleBorrowMarket } from "@/actions/markets";
 
 // Enable asset lending in DeFi
 const lendReceipt = await wallet.lend.openPosition({
   amount: 1,
   asset: USDC,
-  ...ExampleMarket,
+  marketId: ExampleMarket,
 });
 
 // Manage user market positions
-const lendPosition = await wallet.lend.getPosition(market);
+const lendPosition = await wallet.lend.getPosition({ marketId: ExampleMarket });
 
-// Fetch wallet balance
-const balance = await wallet.getBalance();
-
-// ⚠️ COMING SOON
+// Borrow against collateral
 const borrowReceipt = await wallet.borrow.openPosition({
-  amount: 1,
-  asset: USDT,
-  ...market,
+  market: ExampleBorrowMarket,
+  borrowAmount: { amount: 1 },
+  collateralAmount: { amount: 2 },
 });
 
-// ⚠️ COMING SOON
+// Swap between tokens onchain
 const swapReceipt = await wallet.swap.execute({
   amountIn: 1,
   assetIn: USDC,
-  assetOut: ETH,
+  assetOut: OP,
+  chainId: optimism.id,
 });
 
-// ⚠️ COMING SOON
-const sendReceipt = await wallet.send({
-  amount: 1,
-  asset: USDC,
-  to: "vitalik.eth",
-});
+// Fetch wallet balance
+const balance = await wallet.getBalance();
 ```
 
-## 다음 단계
+## 다음 단계 {#next-steps}
 
 - [Actions를 구성](/ko/app-developers/guides/configuring-actions)하여 프로토콜, 체인, 자산을 사용자 지정하세요
+- [Lend](/ko/app-developers/reference/actions/lend-documentation), [Borrow](/ko/app-developers/reference/actions/borrow-documentation), [Swap](/ko/app-developers/reference/actions/swap-documentation)에 대해 자세히 알아보십시오
 - 완전한 예제 애플리케이션은 [Actions 데모](https://actions.money/earn)를 확인하세요

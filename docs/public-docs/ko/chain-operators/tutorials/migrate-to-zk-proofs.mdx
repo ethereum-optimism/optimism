@@ -40,12 +40,12 @@ cast call <ASR> 'respectedGameType()(uint32)' --rpc-url $L1_RPC
 | 항목 | 출처 |
 | --- | --- |
 | `absolutePrestate` | `kona-sp1-program` 릴리스의 `super-aggregation` verification key입니다. [ZK absolute prestate 검증하기](/ko/chain-operators/tutorials/zk-prestate)를 참조하십시오. |
-| `maxChallengeDuration` | 새 게임에 이의를 제기할 수 있는 시간(초)입니다. |
-| `maxProveDuration` | 이의 제기된 게임을 증명해야 하는 시간(초)입니다. 최악의 경우의 증명 시간보다 여유를 두십시오. [Completeness](/ko/op-stack/zk-proofs/security#completeness)를 참조하십시오. |
+| `maxChallengeDuration` | 새 게임에 이의를 제기할 수 있는 시간(초)입니다. 표준 값은 345,600초(4일)입니다. |
+| `maxProveDuration` | 이의 제기된 게임을 증명해야 하는 시간(초)입니다. 표준 값은 259,200초(3일)입니다. 다른 값을 사용하는 경우 최악의 경우의 증명 시간보다 여유를 두십시오. [Completeness](/ko/op-stack/zk-proofs/security#completeness)를 참조하십시오. |
 | `challengerBond` | 이의 제기에 필요한 금액(wei)입니다. |
 | Init bond | 게임 생성에 필요한 금액(wei)입니다. |
 
-{/* TODO: add the standard values for the durations and bonds once they are set for the release. */}
+{/* TODO: add the standard values for the bonds once they are set for the release. */}
 
 **릴리스 아티팩트.** [superchain-registry](https://github.com/ethereum-optimism/superchain-registry)의 `validation/standard/standard-versions-<network>.toml`에서 `op-contracts/v10.0.0`(Upgrade 22) 이상 릴리스의 `OPContractsManager` 주소를 확인합니다. 이 주소는 해당 릴리스가 superchain-registry에 게시된 후에 확인할 수 있습니다. 이전 릴리스는 개발용 feature flag를 통해서만 ZK 분쟁 게임을 배포합니다. `OPContractsManager`가 게임의 verifier를 자체 `SP1PlonkAdapter`로 설정하므로 verifier를 직접 제공할 필요는 없습니다.
 
