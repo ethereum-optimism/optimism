@@ -319,6 +319,27 @@ async fn delegate_is_asked_once_for_each_finalized_block() {
     assert_eq!(harness.delegate.block_lookups(), 2);
 }
 
+/// A proof covers the engine's finalized block it was made for. After a reset lowers that block
+/// from 15 to 14, as when the execution layer's finalized label lags the engine's, the same
+/// delegate finalized block is looked up again, at the new height.
+#[tokio::test(start_paused = true)]
+async fn lowered_engine_finality_is_checked_again() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone()), Ok(status.clone())]);
+    harness.delegate.has_block(l2_block(14, FINALIZED_ORIGIN).block_info.id());
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 1);
+
+    harness.publish_engine_sync_state(engine_finalized_at(l2_block(14, FINALIZED_ORIGIN)));
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
 /// A delegate on a chain without the engine's finalized block is asked again on every poll, so
 /// its status is forwarded as soon as it is back on the engine's chain.
 #[tokio::test(start_paused = true)]
