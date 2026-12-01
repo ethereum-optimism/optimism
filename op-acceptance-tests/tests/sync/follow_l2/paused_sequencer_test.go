@@ -17,8 +17,11 @@ import (
 // the sequencer's paused head. With the sequencer paused the labels stop moving, so the two
 // layers are compared at rest rather than racing new blocks.
 func TestFollowL2_LabelsMatchELByHashWithSequencerPaused(gt *testing.T) {
-	t := devtest.ParallelT(gt)
-	sys := newSingleChainTwoVerifiersFollowL2(t)
+	forEachFollowSource(gt, followL2LabelsMatchELByHashWithSequencerPaused)
+}
+
+func followL2LabelsMatchELByHashWithSequencerPaused(t devtest.T, source followSource) {
+	sys := newSingleChainTwoVerifiersFollowL2(t, source)
 	require := t.Require()
 	// With the sequencer paused only the waited label itself can move, and it moves in jumps: when a
 	// batch lands on L1 for local-safe, and when that L1 block finalizes, about two minutes later,
