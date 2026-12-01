@@ -195,8 +195,12 @@ impl Engine {
             let engine_forkchoice = self.state.sync_state.create_forkchoice_state();
             match restore_forkchoice(client, engine_forkchoice).await {
                 Ok(PayloadStatusEnum::Valid) => return Ok(()),
-                Ok(PayloadStatusEnum::Syncing | PayloadStatusEnum::Invalid { .. }) |
-                Err(SynchronizeTaskError::InvalidForkchoiceState) => {}
+                Ok(status @ (PayloadStatusEnum::Syncing | PayloadStatusEnum::Invalid { .. })) => {
+                    info!(target: "engine", ?status, "The execution layer did not apply the engine's labels; restoring its finalized block alone");
+                }
+                Err(SynchronizeTaskError::InvalidForkchoiceState) => {
+                    info!(target: "engine", "The execution layer refused the engine's labels; restoring its finalized block alone");
+                }
                 Ok(status) => return Err(SynchronizeTaskError::UnexpectedPayloadStatus(status)),
                 Err(err) => return Err(err),
             }
