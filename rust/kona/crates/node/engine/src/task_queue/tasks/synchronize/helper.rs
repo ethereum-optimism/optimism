@@ -119,11 +119,10 @@ pub(in crate::task_queue) async fn restore_forkchoice(
     client: &EngineClient,
     forkchoice: ForkchoiceState,
 ) -> Result<ForkchoiceReply, SynchronizeTaskError> {
-    warn!(target: "engine", ?forkchoice, "Restoring a forkchoice on the execution layer");
     let reply = send_forkchoice(client, forkchoice).await.inspect_err(|err| {
-        warn!(target: "engine", ?err, "Restoring a forkchoice failed");
+        debug!(target: "engine", ?forkchoice, ?err, "Restoring a forkchoice failed");
     })?;
-    info!(target: "engine", ?reply, "Restored a forkchoice on the execution layer");
+    info!(target: "engine", ?forkchoice, ?reply, "Restored a forkchoice on the execution layer");
     Ok(reply)
 }
 

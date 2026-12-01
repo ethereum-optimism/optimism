@@ -10,7 +10,7 @@ pub use forkchoice::L2ForkchoiceState;
 mod error;
 pub use error::SyncStartError;
 
-use tracing::{error, info};
+use tracing::{debug, info};
 
 use crate::EngineClient;
 
@@ -193,10 +193,10 @@ fn check_finalized(finalized: &L2BlockInfo, block: &L2BlockInfo) -> Result<(), S
     if block.block_info.number <= finalized.block_info.number &&
         block.block_info.hash != finalized.block_info.hash
     {
-        return Err(finalized_block_not_on_walked_chain(
-            finalized.block_info.id(),
-            block.block_info.id(),
-        ));
+        return Err(SyncStartError::MismatchedFinalizedBlock {
+            finalized: finalized.block_info.id(),
+            walked: block.block_info.id(),
+        });
     }
     Ok(())
 }
@@ -212,7 +212,7 @@ async fn ensure_finalized_block_on_walked_chain(
     if current_fc.safe.block_info.number <= finalized.number {
         return Ok(());
     }
-    info!(target: "sync_start", finalized = %finalized.number, "Checking that the finalized block is on the walked chain");
+    debug!(target: "sync_start", finalized = %finalized.number, "Checking that the finalized block is on the walked chain");
     let walked = engine_client
         .get_l2_block(finalized.number.into())
         .await?
@@ -222,26 +222,7 @@ async fn ensure_finalized_block_on_walked_chain(
         return Ok(());
     }
     let walked = BlockNumHash { hash: walked.hash, number: walked.number };
-    Err(finalized_block_not_on_walked_chain(finalized, walked))
-}
-
-/// The error for a walk from the execution layer's unsafe head that reached the height of its
-/// finalized block without meeting that block. A forkchoice built from such a walk would either
-/// finalize a block that is not an ancestor of its head or move finality back, so the sync start
-/// refuses it, like op-node's `ReorgFinalizedErr`.
-fn finalized_block_not_on_walked_chain(
-    finalized: BlockNumHash,
-    walked: BlockNumHash,
-) -> SyncStartError {
-    error!(
-        target: "sync_start",
-        finalized = %finalized.number,
-        finalized_hash = %finalized.hash,
-        walked = %walked.number,
-        walked_hash = %walked.hash,
-        "The chain walked from the execution layer's unsafe head does not contain its finalized block"
-    );
-    SyncStartError::MismatchedFinalizedBlock { finalized, walked }
+    Err(SyncStartError::MismatchedFinalizedBlock { finalized, walked })
 }
 
 #[cfg(test)]
