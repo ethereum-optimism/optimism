@@ -89,13 +89,6 @@ impl TestChain {
         el.expect_block_by_number(number, Some(test_rpc_block(&self.blocks[number as usize])));
     }
 
-    fn el_serves_header(&self, el: &RpcMock, number: u64) {
-        el.expect_block_header_by_number(
-            number,
-            Some(test_rpc_block(&self.blocks[number as usize])),
-        );
-    }
-
     fn el_lacks(&self, el: &RpcMock, number: u64) {
         el.expect_block_by_number(number, None);
     }
@@ -575,7 +568,6 @@ async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_finalize
         chain.block(18),
     ));
     chain.el_serves(&node.el, 25);
-    chain.el_serves_header(&node.el, 20);
     let cross_safe_at_20 = initial.sync_state.with_safe_heads(chain.block(25), chain.block(20));
     node.expect_forkchoice(cross_safe_at_20, PayloadStatusEnum::Valid);
     chain.el_serves(&node.el, 18);
@@ -600,7 +592,6 @@ async fn local_safe_ahead_of_cross_safe_moves_each_label_separately_and_finalize
         chain.block(25),
     ));
     chain.el_serves(&node.el, 32);
-    chain.el_serves_header(&node.el, 28);
     let cross_safe_at_28 = finalized_at_18.with_safe_heads(chain.block(32), chain.block(28));
     node.expect_forkchoice(cross_safe_at_28, PayloadStatusEnum::Valid);
     chain.el_serves(&node.el, 25);
