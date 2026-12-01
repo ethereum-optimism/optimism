@@ -2,7 +2,7 @@
 
 mod helper;
 pub(in crate::task_queue) use helper::{
-    ForkchoiceReply, restore_forkchoice, synchronize, synchronize_unconditionally,
+    restore_forkchoice, synchronize, synchronize_unconditionally,
 };
 
 mod error;

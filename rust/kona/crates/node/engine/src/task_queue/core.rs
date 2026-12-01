@@ -5,12 +5,10 @@ use crate::{
     EngineClient, EngineState, EngineSyncStateUpdate, EngineTask, EngineTaskError,
     EngineTaskErrorSeverity, L2ForkchoiceState, Metrics, SyncStartError, SynchronizeTaskError,
     find_starting_forkchoice,
-    task_queue::{
-        EngineTaskErrors, ForkchoiceReply, restore_forkchoice, synchronize_unconditionally,
-    },
+    task_queue::{EngineTaskErrors, restore_forkchoice, synchronize_unconditionally},
 };
 use alloy_primitives::B256;
-use alloy_rpc_types_engine::ForkchoiceState;
+use alloy_rpc_types_engine::{ForkchoiceState, PayloadStatusEnum};
 use kona_genesis::RollupConfig;
 use kona_protocol::L2BlockInfo;
 use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc};
@@ -169,8 +167,9 @@ impl Engine {
     /// Puts the execution layer back on the chain of its finalized block, `el_finalized`. An
     /// engine that has established finality sends its own forkchoice again, which keeps its
     /// unsafe head. Its labels may include a delegated safe head that the execution layer never
-    /// accepted, or an unsafe head it does not have; when it rejects them or answers `SYNCING`,
-    /// and after a restart, a forkchoice of the finalized block alone restores its chain instead.
+    /// accepted, or an unsafe head it does not have; when it rejects them, finds their head invalid
+    /// or answers `SYNCING`, and after a restart, a forkchoice of the finalized block alone
+    /// restores its chain instead.
     async fn restore_finalized_chain(
         &self,
         client: &EngineClient,
@@ -179,9 +178,10 @@ impl Engine {
         if self.state.sync_state.established_finalized_head().is_some() {
             let engine_forkchoice = self.state.sync_state.create_forkchoice_state();
             match restore_forkchoice(client, engine_forkchoice).await {
-                Ok(ForkchoiceReply::Valid) => return Ok(()),
-                Ok(ForkchoiceReply::Syncing) |
+                Ok(PayloadStatusEnum::Valid) => return Ok(()),
+                Ok(PayloadStatusEnum::Syncing | PayloadStatusEnum::Invalid { .. }) |
                 Err(SynchronizeTaskError::InvalidForkchoiceState) => {}
+                Ok(status) => return Err(SynchronizeTaskError::UnexpectedPayloadStatus(status)),
                 Err(err) => return Err(err),
             }
         }
@@ -190,7 +190,10 @@ impl Engine {
             safe_block_hash: el_finalized,
             finalized_block_hash: el_finalized,
         };
-        restore_forkchoice(client, finalized_only).await.map(|_| ())
+        match restore_forkchoice(client, finalized_only).await? {
+            PayloadStatusEnum::Valid | PayloadStatusEnum::Syncing => Ok(()),
+            status => Err(SynchronizeTaskError::UnexpectedPayloadStatus(status)),
+        }
     }
 
     /// Clears the task queue.
@@ -383,19 +386,30 @@ mod recovery_tests {
         l2.assert_finished();
     }
 
-    /// The engine's own labels may carry a safe head the execution layer never accepted; when it
-    /// rejects them, a forkchoice of the finalized block alone restores its chain instead.
+    /// The engine's own labels may carry a safe head the execution layer never accepted. When it
+    /// refuses them (`refused`), or finds their head invalid (`invalid`), a forkchoice of the
+    /// finalized block alone restores its chain instead.
+    #[rstest::rstest]
+    #[case::refused(false)]
+    #[case::invalid(true)]
     #[tokio::test]
-    async fn rejected_restore_falls_back_to_the_finalized_block() {
+    async fn rejected_restore_falls_back_to_the_finalized_block(#[case] is_invalid: bool) {
         let el = ForkedExecutionLayer::new();
         let initial = el.engine_state();
         let finalized_only = el.finalized_only_forkchoice();
         let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
         el.expect_walk_on_fork(&l1, &l2);
-        l2.expect_error_code(
-            "engine_forkchoiceUpdatedV3",
-            i64::from(alloy_rpc_types_engine::INVALID_FORK_CHOICE_STATE_ERROR),
-        );
+        if is_invalid {
+            l2.expect_forkchoice_updated(
+                initial.sync_state.create_forkchoice_state(),
+                PayloadStatusEnum::Invalid { validation_error: "bad block".to_string() },
+            );
+        } else {
+            l2.expect_error_code(
+                "engine_forkchoiceUpdatedV3",
+                i64::from(alloy_rpc_types_engine::INVALID_FORK_CHOICE_STATE_ERROR),
+            );
+        }
         l2.expect_forkchoice_updated(finalized_only, PayloadStatusEnum::Valid);
         el.expect_walk_on_canonical_chain(&l1, &l2);
         l2.expect_forkchoice_updated(

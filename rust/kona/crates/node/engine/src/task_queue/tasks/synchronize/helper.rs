@@ -6,15 +6,6 @@ use crate::{
 use alloy_rpc_types_engine::{ForkchoiceState, INVALID_FORK_CHOICE_STATE_ERROR, PayloadStatusEnum};
 use op_alloy_provider::ext::engine::OpEngineApi;
 
-/// How the execution layer answered a forkchoice update it accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::task_queue) enum ForkchoiceReply {
-    /// The execution layer does not have the head block yet and is syncing toward it.
-    Syncing,
-    /// The execution layer applied the forkchoice.
-    Valid,
-}
-
 /// Applies `state_update` to the engine's sync state and synchronizes the execution layer's
 /// forkchoice with it, using an `engine_forkchoiceUpdated` call without payload attributes. An
 /// update that leaves the labels unchanged is skipped.
@@ -97,12 +88,18 @@ async fn send_and_apply_forkchoice(
     // Send the forkchoice update through the input.
     let forkchoice = new_sync_state.create_forkchoice_state();
     tracing::Span::current().record("forkchoice", tracing::field::debug(forkchoice));
-    let reply = send_forkchoice(client, forkchoice).await?;
+    let status = send_forkchoice(client, forkchoice).await?;
+    let is_valid = match status {
+        PayloadStatusEnum::Valid => true,
+        // The execution layer does not have the head yet, and syncs toward it.
+        PayloadStatusEnum::Syncing => false,
+        status => return Err(SynchronizeTaskError::UnexpectedPayloadStatus(status)),
+    };
 
     // Record whether the execution layer applied the forkchoice, and whether its sync has
     // finished, which only a `VALID` answer marks and nothing clears.
-    state.el_applied_last_forkchoice = reply == ForkchoiceReply::Valid;
-    if reply == ForkchoiceReply::Valid && !state.el_sync_finished {
+    state.el_applied_last_forkchoice = is_valid;
+    if is_valid && !state.el_sync_finished {
         info!(target: "engine", "Finished execution layer sync.");
         state.el_sync_finished = true;
     }
@@ -114,24 +111,25 @@ async fn send_and_apply_forkchoice(
 }
 
 /// Sends `forkchoice` to undo a forkchoice update that the execution layer made canonical before
-/// rejecting it. Neither the engine state nor its record of the execution layer's sync changes.
+/// rejecting it, and returns the execution layer's answer. Neither the engine state nor its record
+/// of the execution layer's sync changes.
 pub(in crate::task_queue) async fn restore_forkchoice(
     client: &EngineClient,
     forkchoice: ForkchoiceState,
-) -> Result<ForkchoiceReply, SynchronizeTaskError> {
-    let reply = send_forkchoice(client, forkchoice).await.inspect_err(|err| {
+) -> Result<PayloadStatusEnum, SynchronizeTaskError> {
+    let status = send_forkchoice(client, forkchoice).await.inspect_err(|err| {
         debug!(target: "engine", ?forkchoice, ?err, "Restoring a forkchoice failed");
     })?;
-    info!(target: "engine", ?forkchoice, ?reply, "Restored a forkchoice on the execution layer");
-    Ok(reply)
+    info!(target: "engine", ?forkchoice, ?status, "Restored a forkchoice on the execution layer");
+    Ok(status)
 }
 
-/// Sends `forkchoice` to the execution layer, with no payload attributes, and returns whether it
-/// applied the forkchoice or is still syncing toward its head.
+/// Sends `forkchoice` to the execution layer, with no payload attributes, and returns its answer.
+/// Fails only when the call fails, or the execution layer refuses the forkchoice as inconsistent.
 async fn send_forkchoice(
     client: &EngineClient,
     forkchoice: ForkchoiceState,
-) -> Result<ForkchoiceReply, SynchronizeTaskError> {
+) -> Result<PayloadStatusEnum, SynchronizeTaskError> {
     // NOTE: it doesn't matter which version we use here, because we're not sending any payload
     // attributes. The forkchoice updated call is version agnostic if no payload attributes are
     // provided.
@@ -147,14 +145,10 @@ async fn send_forkchoice(
             .unwrap_or_else(|| SynchronizeTaskError::ForkchoiceUpdateFailed(e))
     })?;
 
-    match &valid_response.payload_status.status {
-        PayloadStatusEnum::Valid => Ok(ForkchoiceReply::Valid),
+    let status = valid_response.payload_status.status;
+    if status == PayloadStatusEnum::Syncing {
         // If we're not building a new payload, we're driving EL sync.
-        PayloadStatusEnum::Syncing => {
-            debug!(target: "engine", "Attempting to update forkchoice state while EL syncing");
-            Ok(ForkchoiceReply::Syncing)
-        }
-        // Other codes are not expected.
-        status => Err(SynchronizeTaskError::UnexpectedPayloadStatus(status.clone())),
+        debug!(target: "engine", "Attempting to update forkchoice state while EL syncing");
     }
+    Ok(status)
 }
