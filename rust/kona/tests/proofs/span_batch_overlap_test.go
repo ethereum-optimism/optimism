@@ -56,7 +56,6 @@ func TestSpanBatchOverlapContent(gt *testing.T) {
 		for bigs.Uint64Strict(env.Engine.LatestHeader(t).Number) < 3 {
 			env.Sequencer.ActL2StartBlock(t)
 			env.Alice.L2.ActResetTxOpts(t)
-			env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 			env.Alice.L2.ActMakeTx(t)
 			env.Engine.ActL2IncludeTx(env.Alice.Address())(t)
 			env.Sequencer.ActL2EndBlock(t)
