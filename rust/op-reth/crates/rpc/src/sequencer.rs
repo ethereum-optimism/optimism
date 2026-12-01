@@ -13,9 +13,6 @@ use tracing::warn;
 /// Sequencer client error
 #[derive(Error, Debug)]
 pub enum Error {
-    /// Invalid scheme
-    #[error("Invalid scheme of sequencer url: {0}")]
-    InvalidScheme(String),
     /// Invalid header or value provided.
     #[error("Invalid header: {0}")]
     InvalidHeader(String),

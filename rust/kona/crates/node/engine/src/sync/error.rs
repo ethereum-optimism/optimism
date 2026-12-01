@@ -27,9 +27,6 @@ pub enum SyncStartError {
     /// Invalid L1 genesis hash.
     #[error("Invalid L1 genesis hash. Expected {0}, Got {1}")]
     InvalidL1GenesisHash(B256, B256),
-    /// Invalid L2 genesis hash.
-    #[error("Invalid L2 genesis hash. Expected {0}, Got {1}")]
-    InvalidL2GenesisHash(B256, B256),
     /// The execution layer returned no block at its finalized height, although its canonical chain
     /// extends above it, as a briefly inconsistent execution layer does.
     #[error("Execution layer has no block at finalized height {0}")]
@@ -62,10 +59,4 @@ pub enum SyncStartError {
     /// L1 origin mismatch.
     #[error("L1 origin mismatch")]
     L1OriginMismatch,
-    /// Non-zero sequence number.
-    #[error("Non-zero sequence number for block with different L1 origin")]
-    NonZeroSequenceNumber,
-    /// Inconsistent sequence number.
-    #[error("Inconsistent sequence number; Must monotonically increase.")]
-    InconsistentSequenceNumber,
 }

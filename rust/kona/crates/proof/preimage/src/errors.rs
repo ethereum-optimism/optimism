@@ -50,9 +50,6 @@ pub enum ChannelError {
     /// The channel is closed.
     #[error("Channel is closed.")]
     Closed,
-    /// Unexpected EOF.
-    #[error("Unexpected EOF in channel read operation.")]
-    UnexpectedEOF,
 }
 
 /// A [Result] type for the [`ChannelError`] enum.

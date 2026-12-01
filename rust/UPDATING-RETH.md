@@ -128,7 +128,7 @@ main's CI actually validated.
    The lockfiles record the resolved commit, so builds remain reproducible.
 
 4. Sync shared dependency versions to the new rev's pins. reth and the OP Stack
-   share the `revm`/`revm-*`, `alloy-*` (core and main), `alloy-eip7928`, and
+   share the `revm`/`revm-*`, `alloy-*` (core and main), and
    the published reth-core crate families (`reth-primitives-traits`,
    `reth-codecs`, `reth-rpc-traits`, `reth-zstd-compressors`). reth pins them
    in its own workspace `Cargo.toml`; ours must declare the same versions so we

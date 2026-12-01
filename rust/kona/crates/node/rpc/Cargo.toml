@@ -37,12 +37,6 @@ alloy-primitives = { workspace = true, features = ["map", "rlp", "serde", "std"]
 libp2p = { workspace = true, features = ["metrics"] }
 tracing.workspace = true
 thiserror.workspace = true
-derive_more = { workspace = true, default-features = false, features = [
-    "display",
-    "from",
-    "constructor",
-    "std",
-] }
 async-trait.workspace = true
 tokio = { workspace = true, features = ["time"] }
 ipnet = { workspace = true }
@@ -65,7 +59,6 @@ alloy-rpc-types-eth.workspace = true
 kona-engine = { workspace = true, features = ["test-utils"] }
 kona-safedb = { workspace = true, features = ["rocksdb"] }
 kona-sources.workspace = true
-op-alloy-consensus.workspace = true
 op-alloy-rpc-types.workspace = true
 rstest.workspace = true
 serde_json.workspace = true

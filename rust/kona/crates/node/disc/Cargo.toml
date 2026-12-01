@@ -42,7 +42,6 @@ metrics.workspace = true
 [dev-dependencies]
 rstest.workspace = true
 tempfile.workspace = true
-serde_json.workspace = true
 kona-cli.workspace = true
 
 [features]

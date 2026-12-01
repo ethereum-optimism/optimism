@@ -10,31 +10,10 @@ use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
 
 use crate::actors::generator::seed::SeedGenerator;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PayloadVersion {
-    V1,
-    #[allow(dead_code)]
-    V2,
-    #[allow(dead_code)]
-    V3,
-    #[allow(dead_code)]
-    V4,
-}
-
 impl SeedGenerator {
-    /// Generate a random op execution payload.
-    pub(crate) fn random_valid_payload(
-        &mut self,
-        version: PayloadVersion,
-    ) -> anyhow::Result<OpExecutionPayloadEnvelope> {
-        let block: Block<OpTxEnvelope> = match version {
-            PayloadVersion::V1 => self.v1_valid_block(),
-            PayloadVersion::V2 => self.v2_valid_block(),
-            PayloadVersion::V3 => self.v3_valid_block(),
-            PayloadVersion::V4 => self.v4_valid_block(),
-        };
-
-        Ok(OpExecutionPayloadEnvelope::from_block_slow(&block)?)
+    /// Generate a random V1 op execution payload.
+    pub(crate) fn random_valid_payload(&mut self) -> anyhow::Result<OpExecutionPayloadEnvelope> {
+        Ok(OpExecutionPayloadEnvelope::from_block_slow(&self.v1_valid_block())?)
     }
 
     fn valid_block(&mut self) -> Block<OpTxEnvelope> {
@@ -82,47 +61,5 @@ impl SeedGenerator {
         block.header.nonce = Default::default();
 
         block
-    }
-
-    /// Make the block v2 compatible
-    pub(crate) fn v2_valid_block(&mut self) -> Block<OpTxEnvelope> {
-        let mut block = self.v1_valid_block();
-
-        block.body.withdrawals = Some(vec![].into());
-        let withdrawals_root = alloy_consensus::proofs::calculate_withdrawals_root(
-            &block.body.withdrawals.clone().unwrap_or_default(),
-        );
-
-        block.header.withdrawals_root = Some(withdrawals_root);
-
-        block
-    }
-
-    /// Make the block v3 compatible
-    pub(crate) fn v3_valid_block(&mut self) -> Block<OpTxEnvelope> {
-        let mut block = self.valid_block();
-
-        block.body.withdrawals = Some(vec![].into());
-        let withdrawals_root = alloy_consensus::proofs::calculate_withdrawals_root(
-            &block.body.withdrawals.clone().unwrap_or_default(),
-        );
-        block.header.withdrawals_root = Some(withdrawals_root);
-
-        block.header.blob_gas_used = Some(0);
-        block.header.excess_blob_gas = Some(0);
-        block.header.parent_beacon_block_root =
-            Some(block.header.parent_beacon_block_root.unwrap_or_default());
-
-        block.header.requests_hash = None;
-        block.header.ommers_hash = EMPTY_OMMER_ROOT_HASH;
-        block.header.difficulty = Default::default();
-        block.header.nonce = Default::default();
-
-        block
-    }
-
-    /// Make the block v4 compatible
-    pub(crate) fn v4_valid_block(&mut self) -> Block<OpTxEnvelope> {
-        self.v3_valid_block()
     }
 }

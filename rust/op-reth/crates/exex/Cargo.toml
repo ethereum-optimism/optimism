@@ -33,7 +33,6 @@ futures-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-futures.workspace = true
 reth-db = { workspace = true, features = ["test-utils"] }
 reth-optimism-trie = { workspace = true, features = ["test-utils"] }
 reth-node-builder.workspace = true
@@ -67,5 +66,4 @@ development = [
     "reth-node-builder",
     "reth-optimism-node",
     "reth-optimism-chainspec",
-    "tempfile.workspace",
 ]

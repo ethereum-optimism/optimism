@@ -556,7 +556,7 @@ mod tests {
     use super::{
         BuildArgs, BuildResult, FlashBlockBuilder, is_consistent_speculative_parent_hashes,
     };
-    use crate::{TransactionCache, tx_cache::CachedExecutionMeta};
+    use crate::tx_cache::{CachedExecutionMeta, TransactionCache};
     use alloy_consensus::{Sealable, SignableTransaction, TxEip1559};
     use alloy_eips::eip2718::Encodable2718;
     use alloy_network::TxSignerSync;
@@ -958,11 +958,16 @@ mod tests {
             ],
             &mut tx_cache,
         );
-        assert_eq!(
-            tx_cache.executed_tx_hashes(),
-            &[B256::from(*f.tx_a.1.tx_hash())],
-            "the user-tx prefix is cached and the provisional 0x7D is not"
-        );
+        // A lookup with exactly `[tx_a]` resumes only if that is the whole cached list.
+        let skip = tx_cache
+            .get_resumable_state_with_execution_meta_for_parent(
+                block,
+                f.base.parent_hash,
+                &[B256::from(*f.tx_a.1.tx_hash())],
+                &[SDMGasEntry { index: 0, gas_refund: REFUND }],
+            )
+            .map(|(.., skip_count)| skip_count);
+        assert_eq!(skip, Some(1), "the user-tx prefix is cached and the provisional 0x7D is not");
 
         let second_txs = vec![
             f.tx_a.clone(),

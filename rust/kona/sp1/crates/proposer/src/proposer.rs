@@ -2427,12 +2427,6 @@ impl Proposer {
         }
     }
 
-    /// Returns the loaded program ELFs for `prestate`, if present in the
-    /// cache. The defend path proves with these.
-    pub async fn prestate_programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
-        self.prestates.programs(prestate).await
-    }
-
     /// Operator fee caps applied to every submitted transaction.
     const fn fee_caps_for(config: &ProposerConfig) -> FeeCaps {
         FeeCaps {

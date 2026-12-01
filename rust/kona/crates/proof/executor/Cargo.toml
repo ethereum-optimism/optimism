@@ -42,7 +42,6 @@ thiserror.workspace = true
 tracing.workspace = true
 
 # `test-utils` feature
-rand = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }
@@ -53,7 +52,6 @@ tempfile = { workspace = true, optional = true }
 alloy-rpc-types-engine = { workspace = true, optional = true }
 alloy-provider = { workspace = true, features = ["reqwest"], optional = true }
 alloy-rpc-client = { workspace = true, optional = true }
-alloy-transport = { workspace = true, optional = true }
 alloy-transport-http = { workspace = true, optional = true }
 
 # Mirrors the optional `test-utils` feature deps so `cargo test -p kona-executor`
@@ -63,7 +61,6 @@ alloy-transport-http = { workspace = true, optional = true }
 alloy-provider = { workspace = true, features = ["reqwest"] }
 alloy-rpc-client.workspace = true
 alloy-rpc-types-engine.workspace = true
-alloy-transport.workspace = true
 alloy-transport-http.workspace = true
 kona-registry.workspace = true
 rocksdb = { workspace = true, features = ["snappy"] }
@@ -78,10 +75,8 @@ test-utils = [
 	"dep:alloy-provider",
 	"dep:alloy-rpc-client",
 	"dep:alloy-rpc-types-engine",
-	"dep:alloy-transport",
 	"dep:alloy-transport-http",
 	"dep:kona-registry",
-	"dep:rand",
 	"dep:rocksdb",
 	"dep:rstest",
 	"dep:serde",

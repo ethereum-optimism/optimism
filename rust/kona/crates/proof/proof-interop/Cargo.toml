@@ -20,7 +20,6 @@ kona-mpt.workspace = true
 kona-executor.workspace = true
 kona-registry.workspace = true
 kona-genesis = { workspace = true, features = ["serde"] }
-kona-protocol.workspace = true
 
 # Alloy
 alloy-rlp.workspace = true
@@ -66,7 +65,6 @@ arbitrary = [
 	"dep:arbitrary",
 	"kona-genesis/arbitrary",
 	"kona-interop/arbitrary",
-	"kona-protocol/arbitrary",
 	"op-alloy-consensus/arbitrary",
 	"op-alloy-rpc-types-engine/arbitrary",
 	"revm/arbitrary",

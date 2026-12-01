@@ -9,18 +9,6 @@ pub enum BlockInfoError {
     /// Failed to parse the base fee scalar.
     #[error("Failed to parse the base fee scalar")]
     BaseFeeScalar,
-    /// Failed to parse the EIP-1559 denominator.
-    #[error("Failed to parse the EIP-1559 denominator")]
-    Eip1559Denominator,
-    /// Failed to parse the EIP-1559 elasticity parameter.
-    #[error("Failed to parse the EIP-1559 elasticity parameter")]
-    Eip1559Elasticity,
-    /// Failed to parse the Operator Fee Scalar.
-    #[error("Failed to parse the Operator fee scalar parameter")]
-    OperatorFeeScalar,
-    /// Failed to parse the Operator Fee Constant.
-    #[error("Failed to parse the Operator fee constant parameter")]
-    OperatorFeeConstant,
     /// The L1 header has no base fee.
     #[error("The L1 header has no base fee")]
     MissingL1BaseFee,
@@ -51,8 +39,4 @@ pub enum DecodeError {
     /// Arguments are the expected length and the actual length.
     #[error("Invalid jovian data length. Expected {0}, got {1}")]
     InvalidJovianLength(usize, usize),
-    /// Invalid length for the L1 info interop transaction.
-    /// Arguments are the expected length and the actual length.
-    #[error("Invalid interop data length. Expected {0}, got {1}")]
-    InvalidInteropLength(usize, usize),
 }
