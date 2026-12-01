@@ -264,6 +264,75 @@ func TestBackend_CheckAccessList_SupportLegacyCheckAccessListFormat(t *testing.T
 	require.NoError(t, err)
 }
 
+func newTestBackendWithMockValidator(chainID uint64) (*Backend, *mockCrossValidator) {
+	cv := &mockCrossValidator{}
+	return NewBackend(context.Background(), BackendParams{
+		Logger:         testlog.Logger(&testing.T{}, log.LevelCrit),
+		Metrics:        metrics.NoopMetrics,
+		Chains:         map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(chainID): newMockChainIngester()},
+		CrossValidator: cv,
+	}), cv
+}
+
+// validAccess builds an encodable access entry on testChainA.
+func validAccess(timestamp, blockNum uint64, logIdx uint32) messages.Access {
+	checksum := messages.ChecksumArgs{
+		BlockNumber: blockNum,
+		LogIndex:    logIdx,
+		Timestamp:   timestamp,
+		ChainID:     eth.ChainIDFromUInt64(testChainA),
+	}.Checksum()
+	return makeAccess(testChainA, timestamp, blockNum, logIdx, checksum)
+}
+
+// A repeated entry must not cost a block-record read per copy.
+func TestBackend_CheckAccessList_ValidatesRepeatedEntryOnce(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	access := validAccess(100, 10, 0)
+	accesses := make([]messages.Access, 945)
+	for i := range accesses {
+		accesses[i] = access
+	}
+
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.NoError(t, err)
+	require.Equal(t, 1, cv.validateCalls)
+}
+
+func TestBackend_CheckAccessList_DistinctEntriesAllValidated(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	accesses := []messages.Access{
+		validAccess(100, 10, 0),
+		validAccess(100, 10, 1),
+		validAccess(100, 10, 0),
+		validAccess(101, 11, 0),
+	}
+
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.NoError(t, err)
+	require.Equal(t, 3, cv.validateCalls)
+}
+
+// The caller (op-reth) gives up after a timeout; the filter must stop working for it too.
+func TestBackend_CheckAccessList_StopsWhenContextCancelled(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cv.onValidate = cancel
+	accesses := []messages.Access{
+		validAccess(100, 10, 0),
+		validAccess(100, 10, 1),
+		validAccess(100, 10, 2),
+	}
+
+	err := backend.CheckAccessList(ctx, messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, cv.validateCalls)
+}
+
 // =============================================================================
 // Failsafe reason logging
 // =============================================================================

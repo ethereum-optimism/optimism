@@ -456,8 +456,17 @@ func (b *Backend) CheckAccessList(ctx context.Context, inboxEntries []common.Has
 		b.log.Debug("Supporting legacy check access list format", "executing_chain", execDescriptor.ChainID)
 	}
 
+	// Each entry can cost a read of a whole block record, so validate repeats once and stop
+	// as soon as the caller gives up.
+	seen := make(map[messages.Access]struct{})
 	remaining := inboxEntries
 	for len(remaining) > 0 {
+		if err := ctx.Err(); err != nil {
+			b.metrics.RecordCheckAccessList(false)
+			b.metrics.RecordCheckAccessListRejection("cancelled")
+			return err
+		}
+
 		var access messages.Access
 		var err error
 		remaining, access, err = messages.ParseAccess(remaining)
@@ -466,6 +475,11 @@ func (b *Backend) CheckAccessList(ctx context.Context, inboxEntries []common.Has
 			b.metrics.RecordCheckAccessListRejection("parse_error")
 			return fmt.Errorf("failed to parse access entry: %w", err)
 		}
+
+		if _, dup := seen[access]; dup {
+			continue
+		}
+		seen[access] = struct{}{}
 
 		if err := b.crossValidator.ValidateAccessEntry(access, minSafety, execDescriptor); err != nil {
 			b.metrics.RecordCheckAccessList(false)
