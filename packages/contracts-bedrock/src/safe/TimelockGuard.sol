@@ -489,9 +489,10 @@ abstract contract TimelockGuard is BaseGuard {
     ///      1. Safe disables the guard via GuardManager.setGuard(address(0)).
     ///      2. Safe calls this clearTimelockGuard() function to remove stored configuration.
     ///      3. If Safe later re-enables the guard, it must call configureTimelockGuard() again.
-    ///      Warning: Clearing the configuration allows all transactions previously scheduled to be
-    ///      scheduled again, including cancelled transactions. It is strongly recommended to
-    ///      manually increment the Safe's nonce when a scheduled transaction is cancelled.
+    ///      Warning: Clearing the configuration allows previously scheduled transactions, including
+    ///      cancelled ones, to be scheduled again if their nonce is at or above the Safe's current
+    ///      nonce. It is strongly recommended to manually increment the Safe's nonce when a
+    ///      scheduled transaction is cancelled.
     function clearTimelockGuard() external {
         Safe callingSafe = Safe(payable(msg.sender));
 

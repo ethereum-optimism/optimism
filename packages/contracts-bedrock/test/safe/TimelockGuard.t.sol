@@ -436,14 +436,16 @@ contract TimelockGuard_ScheduleTransaction_Test is TimelockGuard_TestInit {
         dummyTx.scheduleTransaction(timelockGuard);
     }
 
-    /// @notice Ensures past nonces are rejected before signature validation.
+    /// @notice Ensures an already-executed transaction with valid signatures cannot be scheduled.
     function test_scheduleTransaction_pastNonce_reverts() external {
-        uint256 currentNonce = safe.nonce();
-        assertGt(currentNonce, 0);
-        TimelockGuard.ExecTransactionParams memory params;
+        TransactionBuilder.Transaction memory oldTx = _createDummyTransaction(unguardedSafe);
+        oldTx.executeTransaction(unguardedSafe.owners[0]);
+        _enableGuard(unguardedSafe);
+        _configureGuard(unguardedSafe, TIMELOCK_DELAY);
 
         vm.expectRevert(TimelockGuard.TimelockGuard_InvalidNonce.selector);
-        timelockGuard.scheduleTransaction(safe, currentNonce - 1, params, "");
+        oldTx.scheduleTransaction(timelockGuard);
+        assertEq(timelockGuard.pendingTransactions(unguardedSafe.safe).length, 0);
     }
 
     // A test which demonstrates that if the guard is enabled but not explicitly configured,
