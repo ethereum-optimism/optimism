@@ -272,7 +272,29 @@ pub fn expect_sync_start_walk(
     l1_origin_is_canonical: bool,
     parents: &[&OpBlock],
 ) {
-    for (label, block) in [("finalized", finalized), ("safe", latest), ("latest", latest)] {
+    expect_sync_start_walk_with_safe(
+        l1,
+        l2,
+        finalized,
+        latest,
+        latest,
+        l1_origin_is_canonical,
+        parents,
+    );
+}
+
+/// Like [`expect_sync_start_walk`], but with the execution layer answering `safe` for its safe
+/// block.
+pub fn expect_sync_start_walk_with_safe(
+    l1: &RpcMock,
+    l2: &RpcMock,
+    finalized: &OpBlock,
+    safe: &OpBlock,
+    latest: &OpBlock,
+    l1_origin_is_canonical: bool,
+    parents: &[&OpBlock],
+) {
+    for (label, block) in [("finalized", finalized), ("safe", safe), ("latest", latest)] {
         l2.expect_params(
             "eth_getBlockByNumber",
             serde_json::json!([label, true]),

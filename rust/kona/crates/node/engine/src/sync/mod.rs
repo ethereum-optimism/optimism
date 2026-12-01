@@ -10,7 +10,7 @@ pub use forkchoice::L2ForkchoiceState;
 mod error;
 pub use error::SyncStartError;
 
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::EngineClient;
 
@@ -35,10 +35,8 @@ const MAX_REORG_SEQ_WINDOWS: u64 = 5;
 ///
 /// Like op-node's `FindL2Heads`, this fails rather than return a forkchoice that rewinds past the
 /// finalized head, builds on another L1 genesis, or rewinds the unsafe head across more than
-/// `MAX_REORG_SEQ_WINDOWS` sequence windows. The one exception, also like op-node, is an execution
-/// layer whose head is below its finalized or safe block, as after a rewind without a forkchoice
-/// update: the blocks above its head are gone, so every label goes to the head, and derivation or
-/// the follow source brings the chain back.
+/// `MAX_REORG_SEQ_WINDOWS` sequence windows. Unlike op-node, it never moves the finalized block
+/// back, not even for a head below it.
 pub async fn find_starting_forkchoice(
     cfg: &RollupConfig,
     engine_client: &EngineClient,
@@ -52,18 +50,17 @@ pub async fn find_starting_forkchoice(
         "Loaded current L2 EL forkchoice state"
     );
 
+    // A head at or above the finalized block is walked, which checks that its chain contains that
+    // block. A head below it is on a fork, as after a rejected update that the execution layer made
+    // canonical first, or the execution layer moved its head back without a forkchoice update.
+    // Either way the execution layer still has the finalized block, since it just served it, so
+    // the reset's restore can make that block's chain canonical again.
     let head = current_fc.un_safe;
-    if head.block_info.number < current_fc.finalized.block_info.number ||
-        head.block_info.number < current_fc.safe.block_info.number
-    {
-        warn!(
-            target: "sync_start",
-            unsafe = %head.block_info.number,
-            safe = %current_fc.safe.block_info.number,
-            finalized = %current_fc.finalized.block_info.number,
-            "The execution layer's head is below its safe or finalized block, so it lost blocks without a forkchoice update; starting over from its head"
-        );
-        return Ok(L2ForkchoiceState { un_safe: head, safe: head, finalized: head });
+    if head.block_info.number < current_fc.finalized.block_info.number {
+        return Err(SyncStartError::MismatchedFinalizedBlock {
+            finalized: current_fc.finalized.block_info.id(),
+            walked: head.block_info.id(),
+        });
     }
 
     // An L1 origin above the L1 head cannot be checked yet, so it is never looked up by number:
@@ -254,8 +251,8 @@ async fn ensure_finalized_block_on_walked_chain(
 mod finality_tests {
     use super::*;
     use crate::test_utils::{
-        expect_sync_start_walk, test_engine_client, test_l2_block_at_l1_origin, test_l2_chain,
-        test_rpc_block,
+        expect_sync_start_walk, expect_sync_start_walk_with_safe, test_engine_client,
+        test_l2_block_at_l1_origin, test_l2_chain, test_rpc_block,
     };
     use alloy_primitives::B256;
     use std::sync::Arc;
@@ -285,27 +282,24 @@ mod finality_tests {
         l2.assert_finished();
     }
 
-    /// The execution layer's head is block 2, below its finalized block (`below_finalized`) or
-    /// its safe block (`below_safe`) on the same chain, as after a rewind without a forkchoice
-    /// update. The blocks above the head are gone, so the sync start takes every label to the
-    /// head, as op-node does, without walking or asking L1.
+    /// The execution layer's head is block 2, below its finalized block 3, on a fork (`fork`), as
+    /// after a rejected forkchoice update that it made canonical first, or on the same chain
+    /// (`same_chain`), as after a rewind without a forkchoice update. It just served block 3, so
+    /// the restore can make its chain canonical again: the sync start refuses the head, without
+    /// walking or asking L1, and never moves the finalized block back.
     #[rstest::rstest]
-    #[case::below_finalized(3, 3)]
-    #[case::below_safe(1, 3)]
+    #[case::fork(FORK)]
+    #[case::same_chain(CANONICAL)]
     #[tokio::test]
-    async fn head_below_the_finalized_or_safe_block_takes_every_label_to_it(
-        #[case] finalized: usize,
-        #[case] safe: usize,
-    ) {
+    async fn head_below_the_finalized_block_is_refused(#[case] head_chain: u8) {
         let cfg = Arc::new(RollupConfig::default());
         let (client, l1, l2) = test_engine_client(cfg.clone());
         let canonical = test_l2_chain(B256::ZERO, 1, 3, CANONICAL);
-        let head = &canonical[1];
-        for (label, block) in [
-            ("finalized", &canonical[finalized - 1]),
-            ("safe", &canonical[safe - 1]),
-            ("latest", head),
-        ] {
+        let head_chain = test_l2_chain(B256::ZERO, 1, 2, head_chain);
+        let head = &head_chain[1];
+        for (label, block) in
+            [("finalized", &canonical[2]), ("safe", &canonical[2]), ("latest", head)]
+        {
             l2.expect_params(
                 "eth_getBlockByNumber",
                 serde_json::json!([label, true]),
@@ -313,10 +307,52 @@ mod finality_tests {
             );
         }
 
-        let start = find_starting_forkchoice(&cfg, &client).await.unwrap();
+        let error = find_starting_forkchoice(&cfg, &client).await.unwrap_err();
 
-        let head = L2BlockInfo::from_block_and_genesis(head, &cfg.genesis).unwrap();
-        assert_eq!((start.un_safe, start.safe, start.finalized), (head, head, head));
+        assert!(
+            matches!(
+                error,
+                SyncStartError::MismatchedFinalizedBlock { finalized, walked }
+                    if finalized.hash == canonical[2].header.hash_slow()
+                        && walked.hash == head.header.hash_slow()
+            ),
+            "got {error:?}"
+        );
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// The execution layer's head is fork block 2', at or above its finalized block 1 but below its
+    /// safe block 3, as after a rejected forkchoice update for a lagging source on a fork from
+    /// below the finalized block. The walk reaches the finalized height on fork block 1', so the
+    /// sync start refuses the fork rather than take the labels to the head.
+    #[tokio::test]
+    async fn head_on_a_fork_below_the_safe_block_is_refused() {
+        let cfg = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        let canonical = test_l2_chain(B256::ZERO, 1, 3, CANONICAL);
+        let fork = test_l2_chain(B256::ZERO, 1, 2, FORK);
+        expect_sync_start_walk_with_safe(
+            &l1,
+            &l2,
+            &canonical[0],
+            &canonical[2],
+            &fork[1],
+            true,
+            &[&fork[0]],
+        );
+
+        let error = find_starting_forkchoice(&cfg, &client).await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                SyncStartError::MismatchedFinalizedBlock { finalized, walked }
+                    if finalized.hash == canonical[0].header.hash_slow()
+                        && walked.hash == fork[0].header.hash_slow()
+            ),
+            "got {error:?}"
+        );
         l1.assert_finished();
         l2.assert_finished();
     }
