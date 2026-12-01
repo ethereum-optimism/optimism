@@ -1,5 +1,6 @@
 use crate::{
-    DaFootprintExceedsGasLimit, InvalidCrossTx, OpPooledTx, interop_filter::InteropFilterClient,
+    DaFootprintExceedsGasLimit, InvalidCrossTx, OpPooledTx,
+    interop_filter::{InteropFilterClient, parse_access_list_items_to_inbox_entries},
 };
 use alloy_consensus::{BlockHeader, Transaction};
 use alloy_primitives::U256;
@@ -284,29 +285,37 @@ where
             );
         }
 
-        // Interop cross tx validation
-        match self.is_valid_cross_tx(&transaction).await {
-            Some(Err(err)) => {
-                let err = match err {
-                    InvalidCrossTx::CrossChainTxPreInterop => {
-                        InvalidTransactionError::TxTypeNotSupported.into()
-                    }
-                    err => InvalidPoolTransactionError::Other(Box::new(err)),
-                };
-                return TransactionValidationOutcome::Invalid(transaction, err);
-            }
-            Some(Ok(_)) => {
-                // valid interop tx
-                transaction
-                    .set_interop_deadline(self.block_timestamp() + CHECK_ACCESS_LIST_TIMEOUT_SECS);
-            }
-            _ => {}
-        }
-
         let outcome = self.inner.validate_one_with_state(origin, transaction, state);
         let outcome = self.apply_da_footprint_check(outcome);
+        let outcome = self.apply_op_checks(outcome);
 
-        self.apply_op_checks(outcome)
+        // The interop check is a remote call that holds this validation worker, and a rejected
+        // transaction pays nothing, so it runs last: only for transactions the sender can pay for.
+        let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
+            return outcome;
+        };
+        if self.interop_client.is_some() && has_inbox_entries(transaction.transaction()) {
+            // Don't hold the state provider's database read transaction across the remote call.
+            state.take();
+        }
+        let err: InvalidPoolTransactionError =
+            match self.is_valid_cross_tx(transaction.transaction()).await {
+                None => return outcome,
+                Some(Ok(())) => {
+                    transaction.transaction().set_interop_deadline(
+                        self.block_timestamp() + CHECK_ACCESS_LIST_TIMEOUT_SECS,
+                    );
+                    return outcome;
+                }
+                Some(Err(InvalidCrossTx::CrossChainTxPreInterop)) => {
+                    InvalidTransactionError::TxTypeNotSupported.into()
+                }
+                Some(Err(err)) => InvalidPoolTransactionError::Other(Box::new(err)),
+            };
+        let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+            unreachable!("matched as valid above")
+        };
+        TransactionValidationOutcome::Invalid(transaction.into_transaction(), err)
     }
 
     /// Since Jovian a block's total DA footprint must not exceed its gas limit
@@ -488,6 +497,13 @@ where
             new_tip_block.body().transactions().first(),
         );
     }
+}
+
+/// Whether the transaction names any `CrossL2Inbox` entry, i.e. would be sent to the interop
+/// filter.
+fn has_inbox_entries<Tx: Transaction>(tx: &Tx) -> bool {
+    tx.access_list()
+        .is_some_and(|list| parse_access_list_items_to_inbox_entries(list.iter()).next().is_some())
 }
 
 /// Keeps track of whether certain forks are activated
@@ -1010,6 +1026,202 @@ mod tests {
             };
             assert!(err.is_other::<DaFootprintExceedsGasLimit>(), "got {err:?}");
             assert!(!penalizes_peer(err));
+        }
+    }
+
+    /// The interop filter is a remote call that holds a validation worker, so it must run only
+    /// for transactions that pass the cheap stateful checks.
+    mod interop_ordering {
+        use crate::{
+            InvalidCrossTx, OpL1BlockInfo, OpPooledTransaction, OpTransactionValidator,
+            interop::MaybeInteropTransaction,
+            interop_filter::{CROSS_L2_INBOX_ADDRESS, InteropFilterClient},
+        };
+        use alloy_consensus::{SignableTransaction, TxEip1559, transaction::Recovered};
+        use alloy_eips::{
+            eip2718::Encodable2718,
+            eip2930::{AccessList, AccessListItem},
+        };
+        use alloy_primitives::{Address, B256, Signature, TxKind, U256};
+        use jsonrpsee_server::{RpcModule, ServerBuilder, ServerHandle};
+        use op_revm::L1BlockInfo;
+        use parking_lot::RwLock;
+        use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
+        use reth_optimism_evm::OpEvmConfig;
+        use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
+        use reth_primitives_traits::transaction::error::InvalidTransactionError;
+        use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
+        use reth_transaction_pool::{
+            PoolTransaction, TransactionOrigin, TransactionValidationOutcome,
+            blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
+            validate::EthTransactionValidatorBuilder,
+        };
+        use std::{
+            net::SocketAddr,
+            sync::{
+                Arc,
+                atomic::{AtomicU64, AtomicUsize, Ordering},
+            },
+        };
+
+        const SIGNER: Address = Address::with_last_byte(1);
+
+        /// A mock filter that answers every request with `accept` and counts them.
+        async fn counting_filter(calls: Arc<AtomicUsize>, accept: bool) -> (String, ServerHandle) {
+            let server = ServerBuilder::default()
+                .build("127.0.0.1:0".parse::<SocketAddr>().unwrap())
+                .await
+                .unwrap();
+            let addr = server.local_addr().unwrap();
+            let mut module = RpcModule::new(calls);
+            module
+                .register_method("interop_checkAccessList", move |_params, calls, _| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if accept {
+                        Ok(())
+                    } else {
+                        Err(jsonrpsee::types::ErrorObjectOwned::owned(
+                            -32602,
+                            "invalid executing message",
+                            None::<()>,
+                        ))
+                    }
+                })
+                .unwrap();
+            module
+                .register_method("admin_getFailsafeEnabled", |_params, _, _| {
+                    Ok::<bool, jsonrpsee::types::ErrorObjectOwned>(false)
+                })
+                .unwrap();
+            (format!("http://{addr}"), server.start(module))
+        }
+
+        fn interop_tx() -> OpPooledTransaction {
+            let tx: OpTransactionSigned = TxEip1559 {
+                chain_id: 10,
+                nonce: 0,
+                gas_limit: 50_000,
+                max_fee_per_gas: 1_000_000_000,
+                to: TxKind::Call(Address::with_last_byte(0x42)),
+                access_list: AccessList(vec![AccessListItem {
+                    address: CROSS_L2_INBOX_ADDRESS,
+                    storage_keys: vec![B256::with_last_byte(1)],
+                }]),
+                ..Default::default()
+            }
+            .into_signed(Signature::test_signature())
+            .into();
+            let recovered = Recovered::new_unchecked(tx, SIGNER);
+            let len = recovered.encode_2718_len();
+            OpPooledTransaction::new(recovered, len)
+        }
+
+        async fn validator(
+            balance: U256,
+            filter_url: String,
+            interop_active: bool,
+        ) -> OpTransactionValidator<
+            MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
+            OpPooledTransaction,
+            OpEvmConfig,
+        > {
+            let client = MockEthProvider::<OpPrimitives>::new()
+                .with_chain_spec(OP_MAINNET.clone())
+                .with_genesis_block();
+            client.add_account(SIGNER, ExtendedAccount::new(0, balance));
+            let inner = EthTransactionValidatorBuilder::new(
+                client,
+                OpEvmConfig::optimism(OP_MAINNET.clone()),
+            )
+            .build(InMemoryBlobStore::default());
+            let interop = InteropFilterClient::builder(vec![filter_url], 10).build().await;
+            let validator = OpTransactionValidator::with_block_info(
+                inner,
+                OpL1BlockInfo {
+                    l1_block_info: RwLock::new(L1BlockInfo::default()),
+                    timestamp: AtomicU64::new(0),
+                },
+            )
+            .with_interop(interop);
+            validator.fork_tracker.interop.store(interop_active, Ordering::Relaxed);
+            validator
+        }
+
+        const FUNDED: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+
+        #[tokio::test]
+        async fn unfunded_interop_tx_is_rejected_without_calling_the_filter() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = counting_filter(calls.clone(), true).await;
+            let validator = validator(U256::ZERO, url, true).await;
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Invalid(_, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert!(
+                matches!(err, InvalidPoolTransactionError::Consensus(_)),
+                "expected a balance rejection, got {err:?}"
+            );
+            assert!(!err.is_other::<InvalidCrossTx>());
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "filter must not be called");
+        }
+
+        #[tokio::test]
+        async fn funded_interop_tx_is_checked_and_gets_a_deadline() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = counting_filter(calls.clone(), true).await;
+            let validator = validator(FUNDED, url, true).await;
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+                panic!("expected a valid outcome, got {outcome:?}");
+            };
+            assert!(transaction.transaction().interop_deadline().is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn funded_interop_tx_rejected_by_the_filter_is_invalid() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = counting_filter(calls.clone(), false).await;
+            let validator = validator(FUNDED, url, true).await;
+            let tx = interop_tx();
+            let hash = *tx.hash();
+
+            let outcome = validator.validate_one(TransactionOrigin::External, tx).await;
+
+            let TransactionValidationOutcome::Invalid(tx, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert_eq!(*tx.hash(), hash);
+            assert!(err.is_other::<InvalidCrossTx>(), "got {err:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn funded_cross_chain_tx_before_interop_is_unsupported() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = counting_filter(calls.clone(), true).await;
+            let validator = validator(FUNDED, url, false).await;
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Invalid(_, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert!(
+                matches!(
+                    err,
+                    InvalidPoolTransactionError::Consensus(
+                        InvalidTransactionError::TxTypeNotSupported
+                    )
+                ),
+                "got {err:?}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
         }
     }
 }

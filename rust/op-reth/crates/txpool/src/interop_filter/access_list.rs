@@ -18,6 +18,14 @@
 use crate::interop_filter::CROSS_L2_INBOX_ADDRESS;
 use alloy_eips::eip2930::AccessListItem;
 use alloy_primitives::B256;
+use std::collections::HashSet;
+
+/// Most accesses (executing messages) one transaction may declare, repeats included. Matches
+/// op-interop-filter's default `--max-access-entries`.
+pub const MAX_ACCESS_ENTRIES: usize = 64;
+
+/// First byte of the inbox entry that ends an access.
+const CHECKSUM_ENTRY_PREFIX: u8 = 3;
 
 /// Parses [`AccessListItem`]s to inbox entries.
 ///
@@ -38,4 +46,101 @@ fn parse_access_list_item_to_inbox_entries(
 ) -> Option<impl Iterator<Item = &B256>> {
     (access_list_item.address == CROSS_L2_INBOX_ADDRESS)
         .then(|| access_list_item.storage_keys.iter())
+}
+
+/// Returns the inbox entries with repeated accesses removed, or `None` if they declare more than
+/// [`MAX_ACCESS_ENTRIES`] accesses.
+///
+/// The filter checks each access against its source block, and a transaction it rejects pays
+/// nothing, so repeats only add unpaid work. An access is a run of entries ending in a checksum
+/// entry; entries after the last checksum are forwarded as they are, for the filter to reject.
+pub(crate) fn dedup_inbox_entries(entries: &[B256]) -> Option<Vec<B256>> {
+    // An access spans at most three entries, so this also bounds lists with few checksum entries.
+    if entries.len() > 3 * MAX_ACCESS_ENTRIES {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut deduped = Vec::with_capacity(entries.len());
+    let mut accesses = 0;
+    let mut start = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        if entry[0] != CHECKSUM_ENTRY_PREFIX {
+            continue;
+        }
+        accesses += 1;
+        if accesses > MAX_ACCESS_ENTRIES {
+            return None;
+        }
+        let access = &entries[start..=i];
+        if seen.insert(access) {
+            deduped.extend_from_slice(access);
+        }
+        start = i + 1;
+    }
+    deduped.extend_from_slice(&entries[start..]);
+    Some(deduped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(prefix: u8, tag: u8) -> B256 {
+        let mut b = B256::ZERO;
+        b[0] = prefix;
+        b[31] = tag;
+        b
+    }
+
+    /// An access: a lookup entry, then a checksum entry.
+    fn access(tag: u8) -> [B256; 2] {
+        [entry(1, tag), entry(3, tag)]
+    }
+
+    #[test]
+    fn dedup_removes_repeated_accesses() {
+        let (a, b) = (access(1), access(2));
+        let entries = [a, a, b, a].concat();
+        assert_eq!(dedup_inbox_entries(&entries), Some([a, b].concat()));
+    }
+
+    #[test]
+    fn dedup_groups_chain_id_extension_with_its_access() {
+        let extended = [entry(1, 1), entry(2, 9), entry(3, 1)];
+        let entries = [extended.as_slice(), &access(1), &extended].concat();
+        assert_eq!(dedup_inbox_entries(&entries), Some([extended.as_slice(), &access(1)].concat()));
+    }
+
+    #[test]
+    fn dedup_keeps_accesses_that_differ_only_in_checksum() {
+        let entries = [entry(1, 1), entry(3, 1), entry(1, 1), entry(3, 2)];
+        assert_eq!(dedup_inbox_entries(&entries), Some(entries.to_vec()));
+    }
+
+    #[test]
+    fn dedup_forwards_a_trailing_partial_access_unchanged() {
+        let entries = [access(1).as_slice(), &access(1), &[entry(1, 2)]].concat();
+        assert_eq!(
+            dedup_inbox_entries(&entries),
+            Some([access(1).as_slice(), &[entry(1, 2)]].concat())
+        );
+    }
+
+    #[test]
+    fn cap_counts_repeats() {
+        let at_cap = access(1).repeat(MAX_ACCESS_ENTRIES);
+        assert_eq!(dedup_inbox_entries(&at_cap), Some(access(1).to_vec()));
+
+        let over_cap = access(1).repeat(MAX_ACCESS_ENTRIES + 1);
+        assert_eq!(dedup_inbox_entries(&over_cap), None);
+    }
+
+    #[test]
+    fn cap_bounds_entries_without_checksums() {
+        let at_bound = vec![entry(1, 1); 3 * MAX_ACCESS_ENTRIES];
+        assert_eq!(dedup_inbox_entries(&at_bound), Some(at_bound.clone()));
+
+        let over_bound = vec![entry(1, 1); 3 * MAX_ACCESS_ENTRIES + 1];
+        assert_eq!(dedup_inbox_entries(&over_bound), None);
+    }
 }
