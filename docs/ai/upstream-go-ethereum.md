@@ -134,11 +134,10 @@ only standard fields (logs).
 L1 values for consensus-relevant fee parameters.
 
 `GethChainConfig()` returns the go-ethereum config with the Ethereum fork schedule derived from
-the OP schedule: Shanghai = Canyon, Cancun = Ecotone, Prague = Isthmus, Osaka = Karst (op-geth's
-loader lacked Osaka = Karst; the monorepo follows op-reth). It carries nothing else, so
-go-ethereum code reading it applies Ethereum rules: it is fit for the genesis state root and
-header encoding, not for executing OP blocks or computing OP fees. Chain ID 10 gets OP Mainnet's
-legacy Berlin and London blocks.
+the OP schedule: Shanghai = Canyon, Cancun = Ecotone, Prague = Isthmus, Osaka = Karst. It carries
+nothing else, so go-ethereum code reading it applies Ethereum rules: it is fit for the genesis
+state root and header encoding, not for executing OP blocks or computing OP fees. Chain ID 10
+gets OP Mainnet's legacy Berlin and London blocks.
 
 The JSON encoding of `ChainConfig` is a go-ethereum chain config with the OP keys added: the
 go-ethereum config `GethChainConfig()` derives and the OP fields, both embedded in one struct.
