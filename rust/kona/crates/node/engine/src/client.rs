@@ -1,6 +1,6 @@
 //! An Engine API Client.
 
-use alloy_eips::{BlockId, eip1898::BlockNumberOrTag};
+use alloy_eips::{BlockId, BlockNumHash, eip1898::BlockNumberOrTag};
 use alloy_network::Network;
 use alloy_primitives::B256;
 use alloy_provider::{EthGetBlock, Provider, RootProvider};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 mod query;
-pub use query::EngineQueryClient;
+pub use query::{BlockLogs, EngineQueryClient};
 
 /// An error that occurred in the [`EngineClient`] or [`EngineQueryClient`].
 #[derive(Error, Debug)]
@@ -35,6 +35,15 @@ pub enum EngineClientError {
     /// The block has no withdrawals root while Isthmus is active.
     #[error("No block withdrawals root while Isthmus is active")]
     NoWithdrawalsRoot,
+
+    /// The execution layer answered a block or receipts that are not the ones asked for.
+    #[error("Execution layer answered data that is not block {block:?}'s: {reason}")]
+    BlockMismatch {
+        /// The block.
+        block: BlockNumHash,
+        /// What does not match.
+        reason: String,
+    },
 }
 /// Client for L1 reads and L2 Engine API calls. Providers erase their transport type, so tests
 /// use the same client with a mock transport. Task helpers select the Engine API version.

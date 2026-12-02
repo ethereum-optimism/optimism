@@ -59,7 +59,7 @@ mod block_sink;
 pub use block_sink::{ImportedBlockSink, NoopBlockSink};
 
 mod client;
-pub use client::{EngineClient, EngineClientError, EngineQueryClient};
+pub use client::{BlockLogs, EngineClient, EngineClientError, EngineQueryClient};
 
 mod request;
 pub use request::{
