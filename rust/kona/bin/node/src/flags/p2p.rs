@@ -438,6 +438,12 @@ impl P2PArgs {
                  advertised IP fixed",
             );
         }
+        if !self.no_discovery && !self.discovery_private && !self.allowed_subnets.is_empty() {
+            warnings.push(
+                "Discovery only uses public addresses, so with --p2p.netrestrict it finds no \
+                 peers in private subnets unless --p2p.discovery.private is set",
+            );
+        }
         if self.has_static_peer_outside_allowed_subnets() {
             warnings.push(
                 "Some static peers are outside the --p2p.netrestrict subnets, so the node never \
@@ -1267,7 +1273,24 @@ mod tests {
             args.extend(["--p2p.netrestrict", subnet]);
         }
         let warnings = peering_warnings_on(OP_MAINNET_CHAIN_ID, &args);
-        assert_eq!(warnings.iter().any(|w| w.contains("--p2p.netrestrict")), warns, "{warnings:?}");
+        let warned = warnings.iter().any(|w| w.contains("static peers are outside"));
+        assert_eq!(warned, warns, "{warnings:?}");
+    }
+
+    /// With allowed subnets, the node points out that discovery uses only public addresses unless
+    /// `--p2p.discovery.private` is set, as the subnets are likely private.
+    #[rstest]
+    #[case::public_only(&["--p2p.netrestrict", "10.0.0.0/8"], true)]
+    #[case::private(&["--p2p.netrestrict", "10.0.0.0/8", "--p2p.discovery.private"], false)]
+    #[case::no_discovery(&["--p2p.netrestrict", "10.0.0.0/8", "--p2p.no-discovery"], false)]
+    #[case::no_subnets(&[], false)]
+    fn test_peering_warnings_allowed_subnets_without_private_discovery(
+        #[case] args: &[&str],
+        #[case] warns: bool,
+    ) {
+        let warnings = peering_warnings_on(OP_MAINNET_CHAIN_ID, args);
+        let warned = warnings.iter().any(|w| w.contains("--p2p.discovery.private"));
+        assert_eq!(warned, warns, "{warnings:?}");
     }
 
     #[test]
