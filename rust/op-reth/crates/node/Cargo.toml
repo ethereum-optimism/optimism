@@ -47,6 +47,7 @@ metrics.workspace = true
 
 # op-reth
 reth-optimism-payload-builder.workspace = true
+reth-optimism-engine.workspace = true
 reth-optimism-evm = { workspace = true, features = ["std", "rpc"] }
 reth-optimism-rpc.workspace = true
 reth-optimism-storage.workspace = true

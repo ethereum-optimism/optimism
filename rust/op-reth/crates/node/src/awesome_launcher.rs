@@ -35,6 +35,7 @@ use reth_node_builder::{
 use reth_node_core::{args::PruneConfigKind, exit::NodeExitFuture, primitives::Head};
 use reth_node_events::node;
 use reth_optimism_chainspec::OpChainSpec;
+use reth_optimism_engine::{OpRequest, OpRequestHandler, OpTreeHandler};
 use reth_optimism_evm::OpEvmConfig;
 use reth_optimism_primitives::OpPrimitives;
 use reth_provider::{
@@ -154,7 +155,8 @@ impl AwesomeLauncher {
         // create pipeline
         let network_handle = ctx.components().network().clone();
         let network_client = network_handle.fetch_client().await?;
-        let (consensus_engine_tx, consensus_engine_rx) = unbounded_channel();
+        let (op_tx, op_rx) = unbounded_channel::<OpRequest>();
+        let op_stream = UnboundedReceiverStream::new(op_rx); // Item = OpRequest, so Into is the identity
 
         let node_config = ctx.node_config();
 
@@ -201,6 +203,7 @@ impl AwesomeLauncher {
 
         let event_sender = EventSender::default();
 
+        let (consensus_engine_tx, _) = unbounded_channel();
         let beacon_engine_handle = ConsensusEngineHandle::new(consensus_engine_tx.clone());
 
         // The JWT secret is only used by the auth server, so don't read or create it when the auth
@@ -229,29 +232,6 @@ impl AwesomeLauncher {
 
         // Create the consensus engine stream with optional reorg
         let reorg_overlay_manager = overlay_manager.clone();
-        let consensus_engine_stream = UnboundedReceiverStream::from(consensus_engine_rx)
-            .maybe_skip_fcu(node_config.debug.skip_fcu)
-            .maybe_skip_new_payload(node_config.debug.skip_new_payload)
-            .maybe_reorg(
-                ctx.blockchain_db().clone(),
-                ctx.components().evm_config().clone(),
-                || async {
-                    validator_builder
-                        .build_tree_validator(
-                            &add_ons_ctx,
-                            engine_tree_config.clone(),
-                            reorg_overlay_manager.clone(),
-                        )
-                        .await
-                },
-                node_config.debug.reorg_frequency,
-                node_config.debug.reorg_depth,
-            )
-            .await?
-            // Store messages _after_ skipping so that `replay-engine` command
-            // would replay only the messages that were observed by the engine
-            // during this run.
-            .maybe_store_messages(node_config.debug.engine_api_store.clone());
 
         let (backfill_client, backfill_factory) =
             (network_client.clone(), ctx.provider_factory().clone());
@@ -300,6 +280,7 @@ impl AwesomeLauncher {
         );
         let blockchain_db = ctx.blockchain_db().clone();
         let canonical_in_memory_state = blockchain_db.canonical_in_memory_state();
+        /*
         let (to_tree_tx, from_tree) = EngineApiTreeHandler::spawn_new(
             blockchain_db,
             consensus,
@@ -314,8 +295,9 @@ impl AwesomeLauncher {
             ctx.task_executor().clone(),
         );
         let engine_handler = EngineApiRequestHandler::new(to_tree_tx, from_tree);
-        let handler =
-            EngineHandler::new(engine_handler, downloader, Box::pin(consensus_engine_stream));
+        */
+        let op_handler = OpTreeHandler::spawn();
+        let handler = EngineHandler::new(op_handler, downloader, Box::pin(op_stream));
         let mut orchestrator = ChainOrchestrator::new(handler, backfill_sync);
 
         info!(target: "reth::cli", "Consensus engine initialized");
@@ -431,12 +413,12 @@ impl AwesomeLauncher {
                             }
                         }
                     }
-                    Some(payload) = built_payloads.next(), if !built_payloads.is_terminated() => {
-                        if let Some(executed_block) = payload.executed_block() {
-                            debug!(target: "reth::cli", block=?executed_block.recovered_block.num_hash(),  "inserting built payload");
-                            orchestrator.handler_mut().handler_mut().on_event(EngineApiRequest::InsertExecutedBlock(executed_block).into());
-                        }
-                    }
+                    //Some(payload) = built_payloads.next(), if !built_payloads.is_terminated() => {
+                    //    if let Some(executed_block) = payload.executed_block() {
+                    //        debug!(target: "reth::cli", block=?executed_block.recovered_block.num_hash(),  "inserting built payload");
+                    //        orchestrator.handler_mut().handler_mut().on_event(EngineApiRequest::InsertExecutedBlock(executed_block).into());
+                    //    }
+                    //}
                     shutdown_req = &mut shutdown_rx => {
                         if let Ok(req) = shutdown_req {
                             debug!(target: "reth::cli", "received engine shutdown request");

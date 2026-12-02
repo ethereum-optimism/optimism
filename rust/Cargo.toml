@@ -329,6 +329,7 @@ op-reth = { path = "op-reth/bin/" }
 reth-optimism-chainspec = { path = "op-reth/crates/chainspec/", default-features = false }
 reth-optimism-cli = { path = "op-reth/crates/cli/", default-features = false }
 reth-optimism-consensus = { path = "op-reth/crates/consensus/", default-features = false }
+reth-optimism-engine = { path = "op-reth/crates/engine/" }
 reth-optimism-evm = { path = "op-reth/crates/evm/", default-features = false }
 reth-optimism-flashblocks = { path = "op-reth/crates/flashblocks/" }
 reth-optimism-forks = { path = "op-reth/crates/hardforks/", default-features = false }

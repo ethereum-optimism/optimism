@@ -14166,6 +14166,7 @@ dependencies = [
  "reth-node-events",
  "reth-optimism-chainspec",
  "reth-optimism-consensus",
+ "reth-optimism-engine",
  "reth-optimism-evm",
  "reth-optimism-exex",
  "reth-optimism-forks",
