@@ -194,9 +194,9 @@ genesis state with forge (`L2Genesis.s.sol`).
 
 - **`op-service/log`** is the monorepo's logging API: the `Logger` interface, its slog-backed
   implementation, the global logger and the package-level `Trace`…`Crit`. Import it instead of
-  `go-ethereum/log`: `op-service/log/geth.go` is the only file that imports the latter, which
-  the `geth-log` depguard rule enforces. `ToGeth` converts a `Logger` where a go-ethereum API
-  takes one; `SetDefault` also installs it as go-ethereum's global logger.
+  `go-ethereum/log`: `op-service/log/geth.go` and its test are the only files that import the
+  latter, which the `geth-log` depguard rule enforces. `ToGeth` converts a `Logger` where a
+  go-ethereum API takes one; `SetDefault` also installs it as go-ethereum's global logger.
 - **`op-service/jsonrpc`** owns RPC call recording (`Recorder`, `Message`, `Response`,
   `RecordDone`) and the JSON-RPC `Error`. `op-service/client` records calls in its own wrapper
   around the go-ethereum client; subscriptions are not recorded. Code embedding `op-service/rpc`
