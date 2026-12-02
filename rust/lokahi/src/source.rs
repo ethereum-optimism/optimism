@@ -30,7 +30,8 @@ use url::Url;
 /// Timeout of each request to a source node.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The highest L2 gas limit the `SystemConfig` contract accepts.
+/// The highest L2 gas limit the `SystemConfig` contract accepts: its `MAX_GAS_LIMIT`, which
+/// `maximumGasLimit()` returns. Keep the two equal.
 const MAX_L2_GAS_LIMIT: u64 = 500_000_000;
 
 /// The least gas the log declaring an executing message costs: a `LOG2` of the message hash and
