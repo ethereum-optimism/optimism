@@ -69,7 +69,7 @@ func TestAbsorbNextLeaf_ReferenceCommitments(t *testing.T) {
 			s := NewStateMatrix()
 			commitments := []common.Hash{s.StateCommitment()}
 			in := bytes.NewReader(test.Input)
-			for {
+			for index := uint64(0); ; index++ {
 				readData, err := s.absorbNextLeafInput(in, s.StateCommitment)
 				isEOF := errors.Is(err, io.EOF)
 				if !isEOF {
@@ -78,6 +78,7 @@ func TestAbsorbNextLeaf_ReferenceCommitments(t *testing.T) {
 				}
 				prestate, _ := s.PrestateWithProof()
 				poststate, _ := s.PoststateWithProof()
+				require.Equal(t, index, poststate.Index)
 				require.Equal(t, prevLeaf, prestate, "Prestate should be the previous post state")
 				require.Equal(t, poststate.Input[:len(readData)], readData, "Post state should have returned input data")
 				prevLeaf = poststate
