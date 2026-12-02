@@ -691,12 +691,39 @@ mod recovery_tests {
         l2.assert_finished();
     }
 
+    /// A block missing on the walk after a restore, as an execution layer that restarted can have
+    /// lost it, keeps the reset retried.
+    #[tokio::test]
+    async fn missing_block_after_a_restore_is_retried() {
+        let el = ForkedExecutionLayer::new();
+        let initial = el.engine_state();
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        el.expect_walk_on_fork(&l1, &l2);
+        l2.expect_forkchoice_updated(
+            initial.sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Valid,
+        );
+        expect_sync_start_walk(&l1, &l2, &el.canonical[1], &el.canonical[3], true, &[]);
+        l2.expect("eth_getBlockByHash", None::<crate::test_utils::TestRpcBlock>);
+
+        let error = reset_from(initial, client).await.unwrap_err();
+
+        assert!(
+            matches!(error, EngineResetError::SyncStart(SyncStartError::BlockNotFound(_))),
+            "got {error:?}"
+        );
+        assert!(error.is_temporary());
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
     /// A reset retries the sync-start errors that a lagging, restarted or briefly inconsistent
     /// provider causes, and stops the node on data that cannot be right.
     #[rstest::rstest]
     #[case::finalized_height_unavailable(SyncStartError::FinalizedHeightUnavailable(2), true)]
     #[case::l1_block_missing(SyncStartError::L1BlockMissing { number: 2, l1_head: 3 }, true)]
     #[case::l2_block_not_found(SyncStartError::BlockNotFound(2u64.into()), true)]
+    #[case::l2_genesis_missing(SyncStartError::L2GenesisMissing(2), false)]
     #[case::invalid_l1_genesis(
         SyncStartError::InvalidL1GenesisHash(B256::ZERO, B256::repeat_byte(1)),
         false
