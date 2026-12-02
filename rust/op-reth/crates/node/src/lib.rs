@@ -17,6 +17,10 @@ use reth_db_api as _;
 /// CLI argument parsing for the optimism node.
 pub mod args;
 
+/// A custom node launcher wrapping reth's engine launcher.
+pub mod awesome_launcher;
+pub use awesome_launcher::AwesomeLauncher;
+
 /// The OP engine API validator and its payload and attribute checks.
 pub mod engine;
 pub use engine::OpEngineTypes;

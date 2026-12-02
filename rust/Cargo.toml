@@ -382,6 +382,7 @@ reth-e2e-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag =
 reth-engine-local = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-engine-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0", default-features = false }
 reth-engine-tree = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
+reth-engine-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-eth-wire = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-eth-wire-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
@@ -432,6 +433,7 @@ reth-storage-api = { git = "https://github.com/ethereum-optimism/reth", tag = "o
 reth-storage-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0", default-features = false }
 reth-storage-overlay = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-tasks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
+reth-tokio-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-tracing = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0", default-features = false }
 reth-transaction-pool = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }
 reth-trie = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-0" }

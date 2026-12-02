@@ -37,6 +37,12 @@ reth-db.workspace = true
 reth-db-api.workspace = true
 reth-chain-state.workspace = true
 reth-metrics.workspace = true
+reth-storage-overlay.workspace = true
+reth-engine-tree.workspace = true
+reth-engine-util.workspace = true
+reth-exex.workspace = true
+reth-node-events.workspace = true
+reth-tokio-util.workspace = true
 metrics.workspace = true
 
 # op-reth
@@ -82,6 +88,8 @@ clap.workspace = true
 eyre.workspace = true
 url.workspace = true
 futures-util.workspace = true
+futures.workspace = true
+tokio-stream.workspace = true
 
 # test-utils dependencies
 reth-e2e-test-utils = { workspace = true, optional = true }
@@ -109,7 +117,6 @@ alloy-rlp.workspace = true
 alloy-rpc-types-trace.workspace = true
 alloy-rpc-types-admin.workspace = true
 alloy-signer-local.workspace = true
-futures.workspace = true
 jsonrpsee.workspace = true
 metrics-util = { workspace = true, features = ["debugging"] }
 # Fatal-signal handler in tests/it/crash_backtrace.rs.

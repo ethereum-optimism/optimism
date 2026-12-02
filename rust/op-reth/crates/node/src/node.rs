@@ -1,7 +1,7 @@
 //! Optimism Node types config.
 
 use crate::{
-    OpEngineApiBuilder, OpEngineTypes,
+    AwesomeLauncher, OpEngineApiBuilder, OpEngineTypes,
     args::RollupArgs,
     derived_payload_service::DerivedPayloadServiceBuilder,
     engine::OpEngineValidator,
@@ -27,8 +27,8 @@ use reth_node_api::{
     PrimitivesTy, TxTy,
 };
 use reth_node_builder::{
-    BuilderContext, DebugNode, Node, NodeAdapter, NodeBuilder, NodeComponentsBuilder,
-    WithLaunchContext,
+    BuilderContext, DebugNode, DebugNodeLauncher, LaunchContext, Node, NodeAdapter, NodeBuilder,
+    NodeComponentsBuilder, WithLaunchContext,
     components::{
         ComponentsBuilder, ConsensusBuilder, ExecutorBuilder, NetworkBuilder,
         PayloadBuilderBuilder, PoolBuilder, PoolBuilderConfigOverrides,
@@ -384,6 +384,9 @@ pub async fn launch_node(
         "--engine.num-state-masking-blocks must be 0 on op-reth: state masking is not supported"
     );
 
+    // Read before `node` moves into `builder.node(node)` below.
+    let awesome_launcher = node.args.awesome_launcher;
+
     let builder = if node.args.proofs_history {
         // Defaults to `<reth-data-dir>/historical-proofs` when not supplied — see
         // [`ProofsHistoryStorageArgs::resolve_storage_path`].
@@ -460,20 +463,29 @@ pub async fn launch_node(
         builder.node(node)
     };
 
-    let handle = builder.launch_with_debug_capabilities().await?;
-    match handle.node.provider.database_provider_ro() {
-        Ok(provider) if !provider.cached_storage_settings().is_v2() => {
-            warn!(
-                target: "reth::cli",
-                "Storage V1 is deprecated and will be removed in January 2027. Stop the node, then migrate to Storage V2 with `op-reth db migrate-v2` using the same chain and data-directory arguments."
-            );
+    if awesome_launcher {
+        let launcher = DebugNodeLauncher::new(AwesomeLauncher::new(
+            LaunchContext::new(builder.task_executor().clone(), builder.config().datadir()),
+            builder.config().tree_config(),
+        ));
+        let handle = builder.launch_with(launcher).await?;
+        handle.node_exit_future.await
+    } else {
+        let handle = builder.launch_with_debug_capabilities().await?;
+        match handle.node.provider.database_provider_ro() {
+            Ok(provider) if !provider.cached_storage_settings().is_v2() => {
+                warn!(
+                    target: "reth::cli",
+                    "Storage V1 is deprecated and will be removed in January 2027. Stop the node, then migrate to Storage V2 with `op-reth db migrate-v2` using the same chain and data-directory arguments."
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(target: "reth::cli", %err, "Failed to check whether Storage V1 deprecation applies");
+            }
         }
-        Ok(_) => {}
-        Err(err) => {
-            warn!(target: "reth::cli", %err, "Failed to check whether Storage V1 deprecation applies");
-        }
+        handle.node_exit_future.await
     }
-    handle.node_exit_future.await
 }
 
 impl<N> Node<N> for OpNode

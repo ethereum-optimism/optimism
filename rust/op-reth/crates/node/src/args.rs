@@ -148,6 +148,10 @@ impl Default for ProofsHistoryBackfillArgs {
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 #[command(next_help_heading = "Rollup")]
 pub struct RollupArgs {
+    /// Launch the node with [`crate::AwesomeLauncher`] instead of the default debug launcher.
+    #[arg(long = "rollup.awesome-launcher")]
+    pub awesome_launcher: bool,
+
     /// Endpoint for the sequencer mempool (can be both HTTP and WS)
     #[arg(long = "rollup.sequencer", visible_aliases = ["rollup.sequencer-http", "rollup.sequencer-ws"])]
     pub sequencer: Option<String>,
@@ -341,6 +345,7 @@ pub struct RollupArgs {
 impl Default for RollupArgs {
     fn default() -> Self {
         Self {
+            awesome_launcher: false,
             sequencer: None,
             disable_txpool_gossip: false,
             compute_pending_block: false,
