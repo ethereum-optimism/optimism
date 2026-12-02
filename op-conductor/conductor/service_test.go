@@ -274,10 +274,11 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyTicker() {
 	s.Nil(oc.policyTicker)
 }
 
-func (s *OpConductorTestSuite) TestLeadershipPolicyStopsActiveSequencerBeforeTransfer() {
+func (s *OpConductorTestSuite) TestLeadershipPolicyStopsUnhealthySequencerBeforeTransfer() {
 	oc := s.conductor
 	oc.prevState = NewState(true, true, true)
 	oc.seqActive.Store(true)
+	oc.healthy.Store(false)
 	target := consensus.ServerInfo{ID: "other", Addr: "127.0.0.1:9000"}
 	WithLeadershipPolicy(testLeadershipPolicy{targets: func(state LeadershipState) TransferTargets {
 		s.True(state.Active)
@@ -296,19 +297,66 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyStopsActiveSequencerBeforeTra
 	s.cons.AssertExpectations(s.T())
 }
 
-func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterHealthySequencerStopFails() {
-	s.testLeadershipPolicyTransfersAfterStopFailure(true)
-}
-
-func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterUnhealthySequencerStopFails() {
-	s.testLeadershipPolicyTransfersAfterStopFailure(false)
-}
-
-func (s *OpConductorTestSuite) testLeadershipPolicyTransfersAfterStopFailure(healthy bool) {
+func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersBeforeStoppingHealthySequencer() {
 	oc := s.conductor
 	oc.prevState = NewState(true, true, true)
 	oc.seqActive.Store(true)
-	oc.healthy.Store(healthy)
+	target := consensus.ServerInfo{ID: "other", Addr: "127.0.0.1:9000"}
+	WithLeadershipPolicy(testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
+		return TransferTargets{Targets: []consensus.ServerInfo{target}}
+	}})(oc)
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil)
+	transfer := s.cons.On("TransferLeaderTo", target.ID, target.Addr).Return(nil).Once()
+	stop := s.ctrl.On("StopSequencer", mock.Anything).Return(common.Hash{}, nil).Once()
+	mock.InOrder(transfer, stop)
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.True(oc.seqActive.Load())
+	s.ctrl.AssertNotCalled(s.T(), "StopSequencer", mock.Anything)
+
+	oc.handleLeaderUpdate(false)
+	oc.loopAction()
+	s.False(oc.seqActive.Load())
+	s.ctrl.AssertExpectations(s.T())
+	s.cons.AssertExpectations(s.T())
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyKeepsHealthySequencerActiveAfterFailedTransfers() {
+	oc := s.conductor
+	oc.prevState = NewState(true, true, true)
+	oc.seqActive.Store(true)
+	targets := []consensus.ServerInfo{
+		{ID: "first", Addr: "127.0.0.1:9000"},
+		{ID: "second", Addr: "127.0.0.1:9001"},
+	}
+	WithLeadershipPolicy(testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
+		return TransferTargets{Targets: targets, AllowRaftFallback: false}
+	}})(oc)
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Twice()
+	transferErr := errors.New("transfer failed")
+	for _, target := range targets {
+		s.cons.EXPECT().TransferLeaderTo(target.ID, target.Addr).Return(transferErr).Twice()
+	}
+	s.ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Maybe()
+
+	oc.handleLeaderUpdate(true)
+	for range 2 {
+		s.Require().Len(oc.actionCh, 1)
+		oc.loopAction()
+		s.True(oc.leader.Load())
+		s.True(oc.seqActive.Load())
+	}
+	s.ctrl.AssertNotCalled(s.T(), "StopSequencer", mock.Anything)
+	s.cons.AssertNotCalled(s.T(), "TransferLeader")
+	s.cons.AssertExpectations(s.T())
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterUnhealthySequencerStopFails() {
+	oc := s.conductor
+	oc.prevState = NewState(true, true, true)
+	oc.seqActive.Store(true)
+	oc.healthy.Store(false)
 	target := consensus.ServerInfo{ID: "other", Addr: "127.0.0.1:9000"}
 	WithLeadershipPolicy(testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
 		return TransferTargets{Targets: []consensus.ServerInfo{target}}

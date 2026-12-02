@@ -74,7 +74,9 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
 		return false, nil
 	}
 	var stopErr error
-	if status.active {
+	// Healthy leaders keep sequencing until they lose leadership, as with a
+	// manual transfer. Failed handbacks leave the sequencer running.
+	if status.active && !status.healthy {
 		stopErr = oc.stopSequencer()
 		if oc.leadershipStatus() != leadership {
 			return true, stopErr
