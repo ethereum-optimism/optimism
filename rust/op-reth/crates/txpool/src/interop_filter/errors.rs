@@ -22,6 +22,42 @@ const FUTURE_DATA_CODE: i32 = -321401;
 const UNINITIALIZED_CODE: i32 = -320400;
 const OUT_OF_SCOPE_CODE: i32 = -321100;
 
+/// Why a quorum check failed: the most severe non-response among the endpoints that did not return
+/// a verdict. Variants are ordered least to most severe; the aggregator keeps the maximum, so
+/// [`NotYetKnown`](Self::NotYetKnown) is reported only when every non-response was a filter that
+/// answered but had not yet seen the initiating message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoQuorumCause {
+    /// The filter has not yet ingested or cross-validated the initiating message. Expected for a
+    /// promptly relayed message. A filter whose progress stalls reports it through its own
+    /// metrics, not through this answer.
+    NotYetKnown,
+    /// The filter has not finished initializing.
+    NotReady,
+    /// The request to the endpoint timed out.
+    Timeout,
+    /// Transport failure or a filter-internal error.
+    Unavailable,
+}
+
+impl NoQuorumCause {
+    /// Stable label value, used for the `reason` label of `rejected_no_quorum` decisions.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotYetKnown => "not_yet_known",
+            Self::NotReady => "not_ready",
+            Self::Timeout => "timeout",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl core::fmt::Display for NoQuorumCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Starts the message of every definitive rejection. RPC clients such as op-service/txinclude
 /// match it to stop resubmitting a transaction, so it must not change.
 const DEFINITIVE_REJECTION_PREFIX: &str = "interop filter rejected access list";
@@ -66,12 +102,16 @@ pub enum InteropTxValidatorError {
 
     /// Not enough endpoints returned a definitive verdict to satisfy the configured quorum.
     /// Produced only by the multi-endpoint aggregator; never fed back into the classifier.
-    #[error("interop quorum not reached: {received} definitive responses, {required} required")]
+    #[error(
+        "interop quorum not reached: {received} definitive responses, {required} required ({cause})"
+    )]
     QuorumNotReached {
         /// Number of definitive verdicts (valid + invalid) collected.
         received: usize,
         /// Number of definitive verdicts required to decide.
         required: usize,
+        /// The most severe reason an endpoint did not return a verdict.
+        cause: NoQuorumCause,
     },
 
     /// The endpoints that responded definitively disagreed on the verdict.
@@ -107,6 +147,17 @@ impl InteropTxValidatorError {
     /// message.
     pub const fn is_message_too_recent(&self) -> bool {
         matches!(self, Self::DataUnavailable { code: OUT_OF_SCOPE_CODE })
+    }
+
+    /// Classifies a non-response for [`QuorumNotReached`](Self::QuorumNotReached) by the filter's
+    /// answer.
+    pub(crate) const fn no_quorum_cause(&self) -> NoQuorumCause {
+        match self {
+            Self::Timeout(_) => NoQuorumCause::Timeout,
+            Self::DataUnavailable { code: UNINITIALIZED_CODE } => NoQuorumCause::NotReady,
+            Self::DataUnavailable { .. } => NoQuorumCause::NotYetKnown,
+            _ => NoQuorumCause::Unavailable,
+        }
     }
 
     /// Returns a new instance of [`Other`](Self::Other) error variant.
@@ -199,7 +250,11 @@ mod tests {
     ))]
     #[case::rejected(InteropTxValidatorError::Rejected { code: -32602, message: "bad entry".into() })]
     #[case::failsafe(InteropTxValidatorError::FailsafeEnabled)]
-    #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached { received: 0, required: 1 })]
+    #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached {
+        received: 0,
+        required: 1,
+        cause: NoQuorumCause::Unavailable,
+    })]
     fn message_prefix_marks_definitive_rejections(#[case] err: InteropTxValidatorError) {
         assert_eq!(
             err.to_string().starts_with("interop filter rejected access list"),

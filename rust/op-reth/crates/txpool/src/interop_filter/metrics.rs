@@ -1,6 +1,6 @@
 //! Optimism interop txpool metrics.
 
-use crate::interop_filter::InteropTxValidatorError;
+use crate::interop_filter::{InteropTxValidatorError, NoQuorumCause};
 use op_alloy_rpc_types::SuperchainDAError;
 use reth_metrics::{
     Metrics,
@@ -39,7 +39,8 @@ const ENDPOINT_QUERY_LATENCY: &str = "optimism_transaction_pool.interop.endpoint
 ///
 /// A check cancelled by fast-accept or by the poll's short-circuit, and a
 /// [too recent](InteropTxValidatorError::is_message_too_recent) answer leave it unchanged. That
-/// answer still misses quorum, so `rejected_no_quorum` can fire at full headroom, and a filter
+/// answer still misses quorum, so `rejected_no_quorum{reason="not_yet_known"}` can fire at full
+/// headroom, and a filter
 /// whose ingestion stalled keeps its last value; its `verdicts{verdict="valid"}` rate falls
 /// against its peers instead, and the filter's own
 /// `op_interop_filter_default_ingestion_lag_seconds` rises.
@@ -63,7 +64,9 @@ pub(crate) const RESULT_REJECTED_TOO_MANY_ENTRIES: &str = "rejected_too_many_ent
 pub(crate) const RESULT_REJECTED_INVALID: &str = "rejected_invalid";
 /// The endpoints that responded definitively disagreed (a mix of valid and invalid).
 pub(crate) const RESULT_REJECTED_DISAGREEMENT: &str = "rejected_disagreement";
-/// Too few definitive verdicts were collected to satisfy the configured quorum (fail closed).
+/// Too few definitive verdicts were collected to satisfy the configured quorum (fail closed). The
+/// `reason` label carries the [`NoQuorumCause`]; `not_yet_known` means the filters answered but had
+/// not yet seen the initiating message, every other reason is a filter availability problem.
 pub(crate) const RESULT_REJECTED_NO_QUORUM: &str = "rejected_no_quorum";
 /// No trustworthy answer was produced for this tx (a non-response surfaced as the decision). The
 /// quorum aggregator never returns this — it folds non-responses into `rejected_no_quorum` — so
@@ -255,8 +258,8 @@ pub(crate) const fn decision_for_error(
         // A definitive rejection that is not a recognized DA code (e.g. a generic `-32602`).
         InteropTxValidatorError::Rejected { .. } => (RESULT_REJECTED_INVALID, REASON_OTHER),
         InteropTxValidatorError::Disagreement { .. } => (RESULT_REJECTED_DISAGREEMENT, REASON_NONE),
-        InteropTxValidatorError::QuorumNotReached { .. } => {
-            (RESULT_REJECTED_NO_QUORUM, REASON_NONE)
+        InteropTxValidatorError::QuorumNotReached { cause, .. } => {
+            (RESULT_REJECTED_NO_QUORUM, cause.as_str())
         }
         InteropTxValidatorError::FailsafeEnabled => (RESULT_REJECTED_FAILSAFE, REASON_NONE),
         InteropTxValidatorError::Timeout(_) => (RESULT_ERRORED, REASON_TIMEOUT),
@@ -276,7 +279,10 @@ const STRUCTURAL_DECISIONS: &[(&str, &str)] = &[
     (RESULT_REJECTED_PRE_INTEROP, REASON_NONE),
     (RESULT_REJECTED_FAILSAFE, REASON_NONE),
     (RESULT_REJECTED_DISAGREEMENT, REASON_NONE),
-    (RESULT_REJECTED_NO_QUORUM, REASON_NONE),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::NotYetKnown.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::NotReady.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::Timeout.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::Unavailable.as_str()),
     (RESULT_ERRORED, REASON_TIMEOUT),
     (RESULT_ERRORED, REASON_OTHER),
     // A definitive rejection that carries no recognized DA reason (e.g. a generic `-32602`).
@@ -495,9 +501,18 @@ mod tests {
         assert_eq!(
             decision_for_error(&InteropTxValidatorError::QuorumNotReached {
                 received: 1,
-                required: 2
+                required: 2,
+                cause: NoQuorumCause::NotYetKnown,
             }),
-            (RESULT_REJECTED_NO_QUORUM, REASON_NONE)
+            (RESULT_REJECTED_NO_QUORUM, "not_yet_known")
+        );
+        assert_eq!(
+            decision_for_error(&InteropTxValidatorError::QuorumNotReached {
+                received: 0,
+                required: 1,
+                cause: NoQuorumCause::Unavailable,
+            }),
+            (RESULT_REJECTED_NO_QUORUM, "unavailable")
         );
         assert_eq!(
             decision_for_error(&InteropTxValidatorError::FailsafeEnabled),
@@ -539,7 +554,26 @@ mod tests {
         let errors = [
             InteropTxValidatorError::Rejected { code: -32602, message: String::new() },
             InteropTxValidatorError::Disagreement { valid: 1, invalid: 1 },
-            InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::NotYetKnown,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::NotReady,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::Timeout,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::Unavailable,
+            },
             InteropTxValidatorError::FailsafeEnabled,
             InteropTxValidatorError::Timeout(1),
             InteropTxValidatorError::DataUnavailable { code: -1 },
