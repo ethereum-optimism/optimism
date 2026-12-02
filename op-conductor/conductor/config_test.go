@@ -3,6 +3,7 @@ package conductor
 import (
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
@@ -14,7 +15,7 @@ import (
 
 func TestNewConfigWithoutRegistry(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		testConductorCLIConfig(t, nil, 1000, nil)
+		testConductorCLIConfig(t, nil, 1000, time.Second, nil)
 	})
 	t.Run("legacy settings", func(t *testing.T) {
 		t.Setenv("OP_CONDUCTOR_NETWORK", "unknown-network")
@@ -24,14 +25,16 @@ func TestNewConfigWithoutRegistry(t *testing.T) {
 			"--rollup.config", t.TempDir() + "/missing.json",
 			"--override.canyon", "0",
 			"--override.keep-karst-upgrade-gas=false",
-		}, 256, []string{
+			"--healthcheck.unsafe-interval", "0",
+			"--raft.election-timeout", "2s",
+		}, 256, 2*time.Second, []string{
 			"network", "rollup.config", "override.canyon",
 			"override.pectrablobschedule", "override.keep-karst-upgrade-gas",
 		})
 	})
 }
 
-func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, deprecated []string) {
+func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, electionTimeout time.Duration, deprecated []string) {
 	t.Helper()
 	logger, captured := testlog.CaptureLogger(t, slog.LevelWarn)
 	app := cli.NewApp()
@@ -55,6 +58,7 @@ func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, dep
 		require.NoError(t, err)
 		require.NoError(t, cfg.Check())
 		require.Equal(t, cacheSize, cfg.ExecutionHeaderCacheSize)
+		require.Equal(t, electionTimeout, cfg.RaftElectionTimeout)
 		return nil
 	}
 	args := []string{

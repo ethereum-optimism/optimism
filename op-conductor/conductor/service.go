@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/hashicorp/raft"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/ethereum-optimism/optimism/op-conductor/client"
 	"github.com/ethereum-optimism/optimism/op-conductor/consensus"
@@ -61,10 +62,6 @@ func NewOpConductor(
 	hmon health.HealthMonitor,
 	opts ...Option,
 ) (*OpConductor, error) {
-	if err := cfg.Check(); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
-	}
-
 	oc := &OpConductor{
 		log:          log,
 		version:      version,
@@ -75,15 +72,23 @@ func NewOpConductor(
 		resumeCh:     make(chan struct{}),
 		resumeDoneCh: make(chan struct{}),
 		actionCh:     make(chan struct{}, 1),
-		ctrl:         ctrl,
 		cons:         cons,
-		hmon:         hmon,
 		retryBackoff: func() time.Duration { return time.Duration(rand.Intn(2000)) * time.Millisecond },
 	}
 	oc.loopActionFn = oc.loopAction
 
 	for _, opt := range opts {
 		opt(oc)
+	}
+	controlFromOption := oc.ctrl != nil
+	if oc.ctrl == nil {
+		oc.ctrl = ctrl
+	}
+	if oc.hmon == nil {
+		oc.hmon = hmon
+	}
+	if err := cfg.check(oc.ctrl != nil && oc.hmon != nil); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 	// Fall back to the strategy implied by configuration if none was injected.
 	// Leaving it nil means deferring to the consensus layer's own selection.
@@ -102,7 +107,7 @@ func NewOpConductor(
 	// do not rely on the default context, use a dedicated context for shutdown.
 	oc.shutdownCtx, oc.shutdownCancel = context.WithCancel(context.Background())
 
-	err := oc.init(ctx)
+	err := oc.init(ctx, controlFromOption)
 	if err != nil {
 		log.Error("failed to initialize OpConductor", "err", err)
 		// ensure we always close the resources if we fail to initialize the conductor.
@@ -116,22 +121,49 @@ func NewOpConductor(
 	return oc, nil
 }
 
-func (c *OpConductor) init(ctx context.Context) error {
+func (c *OpConductor) init(ctx context.Context, controlFromOption bool) error {
 	c.log.Info("initializing OpConductor", "version", c.version)
+	if c.ctrl != nil && (controlFromOption || c.leadershipPolicy != nil) {
+		if err := c.updateSequencerActiveStatus(ctx); err != nil {
+			return fmt.Errorf("failed to get initial sequencer status: %w", err)
+		}
+	}
 	if err := c.initSequencerControl(ctx); err != nil {
 		return fmt.Errorf("failed to initialize sequencer control: %w", err)
 	}
 	if err := c.initConsensus(ctx); err != nil {
 		return fmt.Errorf("failed to initialize consensus: %w", err)
 	}
+	c.leaderUpdateCh = c.cons.LeaderCh()
 	if err := c.initHealthMonitor(ctx); err != nil {
 		return fmt.Errorf("failed to initialize health monitor: %w", err)
 	}
+	c.healthUpdateCh = c.hmon.Subscribe()
 	if err := c.initRPCServer(ctx); err != nil {
 		return fmt.Errorf("failed to initialize rpc server: %w", err)
 	}
 	if err := c.initFlashblocksHandler(ctx); err != nil {
 		return fmt.Errorf("failed to initialize flashblocks handler: %w", err)
+	}
+	return c.registerMetricsCollectors()
+}
+
+func (c *OpConductor) registerMetricsCollectors() error {
+	if len(c.extraCollectors) == 0 {
+		return nil
+	}
+	m, ok := c.metrics.(opmetrics.RegistryMetricer)
+	if !ok {
+		return fmt.Errorf("metricer %T does not expose a registry for additional collectors", c.metrics)
+	}
+	registry := m.Registry()
+	for i, collector := range c.extraCollectors {
+		if err := registry.Register(collector); err != nil {
+			for _, registered := range c.extraCollectors[:i] {
+				registry.Unregister(registered)
+			}
+			return fmt.Errorf("failed to register metrics collector: %w", err)
+		}
 	}
 	return nil
 }
@@ -182,7 +214,7 @@ func (c *OpConductor) initSequencerControl(ctx context.Context) error {
 		return errors.New("conductor is not enabled on sequencer, exiting...")
 	}
 
-	return c.updateSequencerActiveStatus()
+	return c.updateSequencerActiveStatus(c.shutdownCtx)
 }
 
 func (c *OpConductor) initConsensus(ctx context.Context) error {
@@ -202,6 +234,7 @@ func (c *OpConductor) initConsensus(ctx context.Context) error {
 		SnapshotThreshold:  c.cfg.RaftSnapshotThreshold,
 		TrailingLogs:       c.cfg.RaftTrailingLogs,
 		HeartbeatTimeout:   c.cfg.RaftHeartbeatTimeout,
+		ElectionTimeout:    c.cfg.RaftElectionTimeout,
 		LeaderLeaseTimeout: c.cfg.RaftLeaderLeaseTimeout,
 	}
 	cons, err := consensus.NewRaftConsensus(c.log, raftConsensusConfig)
@@ -214,7 +247,6 @@ func (c *OpConductor) initConsensus(ctx context.Context) error {
 		c.paused.Store(true)
 	}
 	c.cons = cons
-	c.leaderUpdateCh = c.cons.LeaderCh()
 	return nil
 }
 
@@ -277,8 +309,6 @@ func (c *OpConductor) initHealthMonitor(ctx context.Context) error {
 		c.cfg.HealthCheck.RollupBoostPartialHealthinessToleranceLimit,
 		c.cfg.HealthCheck.RollupBoostPartialHealthinessToleranceIntervalSeconds,
 	)
-	c.healthUpdateCh = c.hmon.Subscribe()
-
 	return nil
 }
 
@@ -290,13 +320,14 @@ func (oc *OpConductor) initRPCServer(ctx context.Context) error {
 		"listen_port", oc.cfg.RPC.ListenPort,
 		"http_body_limit_mb", oc.cfg.HTTPBodyLimitMB)
 
-	server := oprpc.NewServer(
-		oc.cfg.RPC.ListenAddr,
-		oc.cfg.RPC.ListenPort,
-		oc.version,
+	opts := []oprpc.Option{
 		oprpc.WithLogger(oc.log),
 		oprpc.WithHTTPBodyLimit(httpBodyLimit),
-	)
+	}
+	for _, middleware := range oc.rpcMiddleware {
+		opts = append(opts, oprpc.WithMiddleware(middleware))
+	}
+	server := oprpc.NewServer(oc.cfg.RPC.ListenAddr, oc.cfg.RPC.ListenPort, oc.version, opts...)
 	api := conductorrpc.NewAPIBackend(oc.log, oc)
 	server.AddAPI(rpc.API{
 		Namespace: conductorrpc.RPCNamespace,
@@ -400,7 +431,12 @@ type OpConductor struct {
 	loopActionFn   func() // loopActionFn defines the logic to be executed inside control loop.
 
 	transferStrategy TransferStrategy
+	leadershipPolicy LeadershipPolicy
+	leaderEpoch      uint64 // Leadership gains observed through a custom consensus implementation.
+	policyTicker     *time.Ticker
 	extraAPIs        []rpc.API
+	rpcMiddleware    []func(http.Handler) http.Handler
+	extraCollectors  []prometheus.Collector
 
 	wg             sync.WaitGroup
 	pauseCh        chan struct{}
@@ -478,6 +514,7 @@ func (oc *OpConductor) Start(ctx context.Context) error {
 		oc.metricsServer = metricsServer
 	}
 
+	oc.prevState = NewState(oc.leader.Load(), oc.healthy.Load(), oc.seqActive.Load())
 	oc.wg.Add(1)
 	go oc.loop()
 
@@ -486,7 +523,6 @@ func (oc *OpConductor) Start(ctx context.Context) error {
 
 	oc.log.Info("OpConductor started")
 	// queue an action in case sequencer is not in the desired state.
-	oc.prevState = NewState(oc.leader.Load(), oc.healthy.Load(), oc.seqActive.Load())
 	oc.queueAction()
 
 	return nil
@@ -566,7 +602,7 @@ func (oc *OpConductor) Pause(ctx context.Context) error {
 
 // Resume resumes the control loop of OpConductor.
 func (oc *OpConductor) Resume(ctx context.Context) error {
-	err := oc.updateSequencerActiveStatus()
+	err := oc.updateSequencerActiveStatus(oc.shutdownCtx)
 	if err != nil {
 		return fmt.Errorf("cannot resume because failed to get sequencer active status: %w", err)
 	}
@@ -678,6 +714,7 @@ func (oc *OpConductor) LatestUnsafePayload(_ context.Context) (*eth.ExecutionPay
 
 func (oc *OpConductor) loop() {
 	defer oc.wg.Done()
+	defer oc.stopPolicyTicker()
 
 	for {
 		startTime := time.Now()
@@ -692,11 +729,23 @@ func (oc *OpConductor) loop() {
 }
 
 func (oc *OpConductor) loopAction() {
+	var reevaluate <-chan time.Time
+	if oc.policyTicker != nil {
+		reevaluate = oc.policyTicker.C
+	}
 	select {
-	case healthy := <-oc.healthUpdateCh:
-		oc.handleHealthUpdate(healthy)
+	case healthErr, ok := <-oc.healthUpdateCh:
+		if !ok {
+			oc.healthUpdateCh = nil
+			return
+		}
+		oc.handleHealthUpdate(healthErr)
 	case leader := <-oc.leaderUpdateCh:
 		oc.handleLeaderUpdate(leader)
+	case <-reevaluate:
+		if oc.leader.Load() && !oc.Paused() {
+			oc.queueAction()
+		}
 	case <-oc.pauseCh:
 		oc.paused.Store(true)
 		oc.pauseDoneCh <- struct{}{}
@@ -725,8 +774,27 @@ func (oc *OpConductor) queueAction() {
 func (oc *OpConductor) handleLeaderUpdate(leader bool) {
 	oc.log.Info("Leadership status changed", "server", oc.cons.ServerID(), "leader", leader)
 
-	oc.leader.Store(leader)
+	wasLeader := oc.leader.Swap(leader)
+	if oc.leadershipPolicy != nil {
+		switch {
+		case !leader:
+			oc.stopPolicyTicker()
+		case !wasLeader:
+			oc.leaderEpoch++
+			oc.stopPolicyTicker()
+			if interval := oc.leadershipPolicy.ReevaluateInterval(); interval > 0 {
+				oc.policyTicker = time.NewTicker(interval)
+			}
+		}
+	}
 	oc.queueAction()
+}
+
+func (oc *OpConductor) stopPolicyTicker() {
+	if oc.policyTicker != nil {
+		oc.policyTicker.Stop()
+		oc.policyTicker = nil
+	}
 }
 
 // handleHealthUpdate handles health update from health monitor.
@@ -757,12 +825,18 @@ func (oc *OpConductor) action() {
 		return
 	}
 
-	var err error
 	status := NewState(oc.leader.Load(), oc.healthy.Load(), oc.seqActive.Load())
 	oc.log.Debug("entering action with status", "status", status)
 
-	// exhaust all cases below for completeness, 3 state, 8 cases.
+	var handled bool
+	var err error
+	if status.leader && oc.leadershipPolicy != nil {
+		handled, err = oc.applyLeadershipPolicy(status)
+	}
+
 	switch {
+	case handled || err != nil:
+		// The leadership policy handled this action or needs a retry.
 	case !status.leader && !status.healthy && !status.active:
 		// if follower is not healthy and not sequencing, just log an error
 		oc.log.Error("server (follower) is not healthy", "server", oc.cons.ServerID())
@@ -878,7 +952,10 @@ func (oc *OpConductor) executeTransfer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return oc.executeTransferTargets(selection, true)
+}
 
+func (oc *OpConductor) executeTransferTargets(selection TransferTargets, acceptInProgress bool) error {
 	self := oc.cons.ServerID()
 	var lastErr error
 	for i, target := range selection.Targets {
@@ -895,10 +972,12 @@ func (oc *OpConductor) executeTransfer(ctx context.Context) error {
 			return nil
 		}
 
-		// A transfer is already underway; let it finish rather than piling on.
 		if errors.Is(err, raft.ErrLeadershipTransferInProgress) {
-			oc.log.Debug("leadership transfer already in progress, waiting for completion")
-			return nil
+			if acceptInProgress {
+				oc.log.Debug("leadership transfer already in progress, waiting for completion")
+				return nil
+			}
+			return err
 		}
 
 		oc.log.Warn("failed to transfer leadership to target",
@@ -1039,8 +1118,8 @@ func (oc *OpConductor) compareUnsafeHead(ctx context.Context) (*eth.ExecutionPay
 	return unsafeInCons, unsafeInNode, nil
 }
 
-func (oc *OpConductor) updateSequencerActiveStatus() error {
-	active, err := oc.ctrl.SequencerActive(oc.shutdownCtx)
+func (oc *OpConductor) updateSequencerActiveStatus(ctx context.Context) error {
+	active, err := oc.ctrl.SequencerActive(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get sequencer active status: %w", err)
 	}
