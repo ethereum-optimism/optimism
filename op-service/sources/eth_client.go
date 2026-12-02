@@ -22,7 +22,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	optypes "github.com/ethereum-optimism/optimism/op-core/types"
@@ -178,36 +177,10 @@ func NewEthClient(client client.RPC, log log.Logger, metrics caching.Metrics, co
 }
 
 // SubscribeNewHead subscribes to notifications about the current blockchain head on the given channel.
-// The subscription fails on a head that [eth.CheckHeader] rejects.
 func (s *EthClient) SubscribeNewHead(ctx context.Context, ch chan<- *types.Header) (ethereum.Subscription, error) {
 	// Note that *types.Header does not cache the block hash unlike *HeaderInfo, it always recomputes.
 	// Inefficient if used poorly, but no trust issue.
-	heads := make(chan *types.Header, 10)
-	// client.PollingClient only accepts a send-only channel.
-	sub, err := s.client.Subscribe(ctx, "eth", (chan<- *types.Header)(heads), "newHeads")
-	if err != nil {
-		return nil, err
-	}
-	return event.NewSubscription(func(quit <-chan struct{}) error {
-		defer sub.Unsubscribe()
-		for {
-			select {
-			case header := <-heads:
-				if err := eth.CheckHeader(header); err != nil {
-					return fmt.Errorf("invalid new head: %w", err)
-				}
-				select {
-				case ch <- header:
-				case <-quit:
-					return nil
-				}
-			case err := <-sub.Err():
-				return err
-			case <-quit:
-				return nil
-			}
-		}
-	}), nil
+	return s.client.Subscribe(ctx, "eth", ch, "newHeads")
 }
 
 // rpcBlockID is an internal type to enforce header and block call results match the requested identifier
