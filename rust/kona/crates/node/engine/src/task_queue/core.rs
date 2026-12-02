@@ -276,14 +276,18 @@ impl EngineResetError {
         match self {
             // After a restore the execution layer holds the engine's chain, and retrying gives it
             // time to make that chain canonical. A missing block at the finalized height means
-            // the execution layer answered inconsistently. A missing L1 block below the head means
-            // a lagging backend that may catch up, and any other L1 failure is an RPC failure.
+            // the execution layer answered inconsistently, and a missing L2 block can follow an
+            // execution layer restart. A missing L1 block below the head means a lagging backend
+            // that may catch up, and any other L1 failure is an RPC failure. Every other
+            // sync-start error is data that cannot be right, which stops the node so that the
+            // operator fixes the RPC.
             Self::FinalityNotRestored(_) |
             Self::SyncStart(
                 SyncStartError::FinalizedHeightUnavailable(_) |
                 SyncStartError::RpcError(_) |
                 SyncStartError::L1(_) |
-                SyncStartError::L1BlockMissing { .. },
+                SyncStartError::L1BlockMissing { .. } |
+                SyncStartError::BlockNotFound(_),
             ) => true,
             Self::SyncStart(_) => false,
             Self::Forkchoice(err) => err.severity() != EngineTaskErrorSeverity::Critical,
@@ -303,11 +307,13 @@ mod recovery_tests {
             test_rpc_block,
         },
     };
+    use alloy_eips::BlockNumHash;
     use alloy_primitives::B256;
     use alloy_rpc_types_engine::{
         BlobsBundleV1, ExecutionPayloadV1, ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated,
         PayloadId, PayloadStatus, PayloadStatusEnum,
     };
+    use kona_protocol::FromBlockError;
     use op_alloy_consensus::OpBlock;
     use op_alloy_rpc_types_engine::{OpExecutionPayloadEnvelope, OpExecutionPayloadEnvelopeV3};
 
@@ -669,6 +675,35 @@ mod recovery_tests {
             PayloadStatusEnum::Valid,
         );
         expect_sync_start_walk(&l1, &l2, &el.canonical[1], &el.canonical[3], true, &[]);
+        // A block without its L1 info deposit cannot be right, unlike a missing block.
+        let mut undecodable = crate::test_utils::TestRpcBlock::default();
+        undecodable.header.inner.number = 2;
+        l2.expect("eth_getBlockByHash", Some(undecodable));
+
+        let error = reset_from(initial, client).await.unwrap_err();
+
+        assert!(
+            matches!(error, EngineResetError::SyncStart(SyncStartError::FromBlock(_))),
+            "got {error:?}"
+        );
+        assert!(!error.is_temporary());
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A block missing on the walk after a restore, as an execution layer that restarted can have
+    /// lost it, keeps the reset retried.
+    #[tokio::test]
+    async fn missing_block_after_a_restore_is_retried() {
+        let el = ForkedExecutionLayer::new();
+        let initial = el.engine_state();
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        el.expect_walk_on_fork(&l1, &l2);
+        l2.expect_forkchoice_updated(
+            initial.sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Valid,
+        );
+        expect_sync_start_walk(&l1, &l2, &el.canonical[1], &el.canonical[3], true, &[]);
         l2.expect("eth_getBlockByHash", None::<crate::test_utils::TestRpcBlock>);
 
         let error = reset_from(initial, client).await.unwrap_err();
@@ -677,17 +712,37 @@ mod recovery_tests {
             matches!(error, EngineResetError::SyncStart(SyncStartError::BlockNotFound(_))),
             "got {error:?}"
         );
-        assert!(!error.is_temporary());
+        assert!(error.is_temporary());
         l1.assert_finished();
         l2.assert_finished();
     }
 
-    /// A reset retries the sync-start errors that a lagging or briefly inconsistent provider
-    /// causes, and stops the node on the others.
+    /// A reset retries the sync-start errors that a lagging, restarted or briefly inconsistent
+    /// provider causes, and stops the node on data that cannot be right.
     #[rstest::rstest]
     #[case::finalized_height_unavailable(SyncStartError::FinalizedHeightUnavailable(2), true)]
     #[case::l1_block_missing(SyncStartError::L1BlockMissing { number: 2, l1_head: 3 }, true)]
-    #[case::block_not_found(SyncStartError::BlockNotFound(2u64.into()), false)]
+    #[case::l2_block_not_found(SyncStartError::BlockNotFound(2u64.into()), true)]
+    #[case::l2_genesis_missing(SyncStartError::L2GenesisMissing(2), false)]
+    #[case::invalid_l1_genesis(
+        SyncStartError::InvalidL1GenesisHash(B256::ZERO, B256::repeat_byte(1)),
+        false
+    )]
+    #[case::too_deep_reorg(
+        SyncStartError::TooDeepReorg { unsafe_head: 1, previous_unsafe_head: 100 },
+        false
+    )]
+    #[case::mismatched_finalized(
+        SyncStartError::MismatchedFinalizedBlock {
+            finalized: BlockNumHash { number: 2, hash: B256::ZERO },
+            walked: BlockNumHash { number: 2, hash: B256::repeat_byte(1) },
+        },
+        false
+    )]
+    #[case::undecodable_l2_block(
+        SyncStartError::FromBlock(FromBlockError::MissingL1InfoDeposit(B256::ZERO)),
+        false
+    )]
     fn sync_start_errors_a_reset_retries(
         #[case] error: SyncStartError,
         #[case] is_temporary: bool,

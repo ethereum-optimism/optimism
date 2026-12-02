@@ -139,7 +139,7 @@ where
                 }
             }
             Err(EngineError::EngineReset(err)) if err.is_temporary() => {
-                warn!(target: "engine", ?err, "Reset dependency unavailable; retaining reset");
+                warn!(target: "engine", %err, "Reset dependency unavailable; retaining reset");
                 self.defer_retry();
             }
             Err(err) => return Err(err),
