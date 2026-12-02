@@ -18,9 +18,15 @@ use kona_engine::{
 use kona_genesis::{Predeploys, RollupConfig};
 use kona_interop::{ExecutingMessage, MessageIdentifier};
 use kona_protocol::{L2BlockInfo, OutputRoot};
-use kona_safedb::{SafeDatabase, SafeDb, SafeHeadRecord};
+use kona_safedb::{SafeDatabase, SafeDb, SafeDbError, SafeHeadRecord};
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tempfile::TempDir;
 use tokio::sync::watch;
 
@@ -472,6 +478,78 @@ async fn a_block_below_the_recorded_history_says_so() {
 
     node.transport.assert_finished();
     assert_eq!(err.code(), HISTORY_UNAVAILABLE_CODE);
+}
+
+/// A safe head database that has not recorded anything yet for its first `misses` lookups, as
+/// when the engine has published a local-safe head that derivation has not recorded yet.
+#[derive(Debug)]
+struct Lagging {
+    database: SafeDatabase,
+    misses: AtomicUsize,
+}
+
+impl SafeDb for Lagging {
+    fn safe_head_updated(
+        &self,
+        safe_head: L2BlockInfo,
+        l1_head: alloy_eips::BlockNumHash,
+    ) -> Result<(), SafeDbError> {
+        self.database.safe_head_updated(safe_head, l1_head)
+    }
+
+    fn safe_head_reset(&self, safe_head: L2BlockInfo) -> Result<(), SafeDbError> {
+        self.database.safe_head_reset(safe_head)
+    }
+
+    fn safe_head_at_l1(&self, l1_block_num: u64) -> Result<SafeHeadRecord, SafeDbError> {
+        self.database.safe_head_at_l1(l1_block_num)
+    }
+
+    fn first_entry(&self) -> Result<SafeHeadRecord, SafeDbError> {
+        self.database.first_entry()
+    }
+
+    fn last_entry(&self) -> Result<SafeHeadRecord, SafeDbError> {
+        self.database.last_entry()
+    }
+
+    fn l1_at_safe_head(&self, target_l2_num: u64) -> Result<SafeHeadRecord, SafeDbError> {
+        let misses = self.misses.load(Ordering::SeqCst);
+        if misses > 0 {
+            self.misses.store(misses - 1, Ordering::SeqCst);
+            return Err(SafeDbError::L1AtSafeHeadNotFound);
+        }
+        self.database.l1_at_safe_head(target_l2_num)
+    }
+
+    fn clear(&self) -> Result<(), SafeDbError> {
+        self.database.clear()
+    }
+}
+
+/// A local-safe head the safe head database has not recorded yet is read again until it has,
+/// rather than answered with the database's error.
+#[tokio::test]
+async fn a_local_safe_head_not_recorded_yet_is_read_again() {
+    let dir = TempDir::new().unwrap();
+    let database = SafeDatabase::new(dir.path()).unwrap();
+    for (block, l1) in recorded() {
+        database.safe_head_updated(block, l1_block(l1).id()).unwrap();
+    }
+    let record = database.l1_at_safe_head(LOCAL_SAFE).unwrap();
+    let lagging = Lagging { database, misses: AtomicUsize::new(server::MAX_READ_ATTEMPTS - 1) };
+    let node = node_with(
+        l2_block(LOCAL_SAFE),
+        Some(Arc::new(lagging)),
+        Some((output(LOCAL_SAFE), record)),
+        dir,
+    );
+    expect_logs(&node.transport, l2_header(LOCAL_SAFE), vec![vec![]]);
+
+    let response = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(response.block.unwrap().header, l2_header(LOCAL_SAFE));
 }
 
 /// An undo during the read moves the epoch and the local-safe head together, so the read is

@@ -62,26 +62,33 @@ impl LocalSafeHistory {
         &self.engine_client
     }
 
-    /// The record of the safe head database that first reached block `block_number`. The genesis
-    /// block needs no L1 data and no database.
-    fn record(&self, block_number: u64) -> Result<SafeHeadRecord, HistoryError> {
+    /// The record of the safe head database that first reached block `block_number`, or `None`
+    /// when the database has not recorded a head that high. The genesis block needs no L1 data
+    /// and no database.
+    fn record(&self, block_number: u64) -> Result<Option<SafeHeadRecord>, HistoryError> {
         if block_number == self.rollup_config.genesis.l2.number {
-            return Ok(SafeHeadRecord {
+            return Ok(Some(SafeHeadRecord {
                 l1: BlockNumHash { hash: B256::ZERO, number: 0 },
                 safe_head: self.rollup_config.genesis.l2,
-            });
+            }));
         }
-        self.safe_db
+        match self
+            .safe_db
             .as_ref()
             .ok_or(SafeDbError::NotEnabled)
             .and_then(|database| database.l1_at_safe_head(block_number))
-            .map_err(|error| HistoryError::SafeDb { block_number, error })
+        {
+            Ok(record) => Ok(Some(record)),
+            Err(SafeDbError::L1AtSafeHeadNotFound) => Ok(None),
+            Err(error) => Err(HistoryError::SafeDb { block_number, error }),
+        }
     }
 
     /// Block `block_number`, read once against `sync`, whose local-safe head is at or above it.
     ///
-    /// Returns `None` when the read does not hold together: the safe head database recorded a
-    /// head above `sync`'s local-safe head, or its record changed during the read, or the
+    /// Returns `None` when the read does not hold together: the safe head database has not
+    /// recorded `sync`'s local-safe head yet, as the engine publishes a head before derivation
+    /// records it, or recorded a head above it, or its record changed during the read, or the
     /// execution layer no longer has the recorded head on its canonical chain. A retry once the
     /// node settles can succeed. Whether the local-safe head itself moved during the read is for
     /// the caller to check, against its own view of the node.
@@ -91,7 +98,10 @@ impl LocalSafeHistory {
         sync: &EngineSyncState,
     ) -> Result<Option<LocalSafeOutput>, HistoryError> {
         let local_safe = sync.local_safe_head().block_info;
-        let record = self.record(block_number)?;
+        let Some(record) = self.record(block_number)? else {
+            warn!(block_number, local_safe = ?local_safe.id(), "The safe head database has not recorded the local-safe head yet");
+            return Ok(None);
+        };
         if record.safe_head.number > local_safe.number {
             warn!(block_number, recorded_head = ?record.safe_head, "Recorded history is ahead of the local-safe head");
             return Ok(None);
@@ -101,7 +111,7 @@ impl LocalSafeHistory {
             .output_at_ancestor(block_number, record.safe_head)
             .await
             .map_err(|error| HistoryError::Engine { block_number, error })?;
-        let history_unchanged = self.record(block_number)? == record;
+        let history_unchanged = self.record(block_number)? == Some(record);
         let Some((block, output)) = output else { return Ok(None) };
         let within_local_safe =
             block.block_info.number < local_safe.number || block.block_info.id() == local_safe.id();

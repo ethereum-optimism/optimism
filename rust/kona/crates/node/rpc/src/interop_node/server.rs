@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 /// How often a read is tried before the node answers that its view kept changing.
-const MAX_READ_ATTEMPTS: usize = 3;
+pub(super) const MAX_READ_ATTEMPTS: usize = 3;
 
 /// The server of [`InteropNodeApiServer`].
 #[derive(Debug)]
