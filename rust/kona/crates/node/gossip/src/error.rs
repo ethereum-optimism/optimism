@@ -148,6 +148,12 @@ pub enum DialError {
         /// The IP address that belongs to a blocked subnet range
         ip: CanonicalIp,
     },
+    /// IP address is outside the subnets the gate allows.
+    #[error("IP address {ip} is outside the allowed subnets")]
+    OutsideAllowedSubnets {
+        /// The IP address that is in none of the allowed subnets
+        ip: CanonicalIp,
+    },
     /// No address is left to dial, though the gate refused none: none is for the peer, or a DNS
     /// name didn't resolve.
     #[error("No address to dial peer: {peer_id}")]
@@ -178,6 +184,7 @@ impl DialError {
             Self::InvalidIpAddress { .. } => "invalid_ip_address",
             Self::AddressBlocked { .. } => "blocked_address",
             Self::SubnetBlocked { .. } => "blocked_subnet",
+            Self::OutsideAllowedSubnets { .. } => "outside_allowed_subnets",
             Self::NoAddresses { .. } => "no_addresses",
             Self::SwarmRefused { .. } => "swarm_refused",
         }

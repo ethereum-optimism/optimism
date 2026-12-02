@@ -16,8 +16,8 @@ use std::{convert::Infallible, error::Error, time::Duration};
 use tokio::sync::watch;
 
 use crate::{
-    Behaviour, BlockHandler, ConnectionGate, GaterConfig, GossipDriverBuilderError,
-    GossipDriverConfig, GossipDriverStarter, PeerAddr,
+    Behaviour, BlockHandler, CanonicalNet, ConnectionGate, GaterConfig, GossipDriverBuilderError,
+    GossipDriverConfig, GossipDriverStarter, PeerAddr, gate,
 };
 
 /// How long a connection with no open streams stays open, unless set with
@@ -75,6 +75,8 @@ pub struct GossipDriverBuilder {
     transport: GossipTransport,
     /// The peers to dial at startup and keep connected.
     static_peers: Vec<PeerAddr>,
+    /// The subnets the swarm may connect with. Empty allows every address.
+    allowed_subnets: Vec<CanonicalNet>,
 }
 
 impl GossipDriverBuilder {
@@ -101,6 +103,7 @@ impl GossipDriverBuilder {
             topic_scoring: false,
             transport: GossipTransport::default(),
             static_peers: Vec::new(),
+            allowed_subnets: Vec::new(),
         }
     }
 
@@ -125,6 +128,14 @@ impl GossipDriverBuilder {
     /// Sets how soon a static peer is dialed again after its connection closes.
     pub const fn with_static_peer_reconnect_delay(mut self, delay: Duration) -> Self {
         self.driver_config.static_peer_reconnect_delay = delay;
+        self
+    }
+
+    /// Restricts the swarm's connections, inbound and outbound, to IP addresses in
+    /// `allowed_subnets`, as op-node's `--p2p.netrestrict` restricts its discovery. An empty list
+    /// restricts nothing, as by default.
+    pub fn with_allowed_subnets(mut self, allowed_subnets: Vec<CanonicalNet>) -> Self {
+        self.allowed_subnets = allowed_subnets;
         self
     }
 
@@ -211,6 +222,7 @@ impl GossipDriverBuilder {
             topic_scoring,
             transport,
             static_peers,
+            allowed_subnets,
         } = self;
 
         let mut static_peers = PeerAddr::group_by_peer(static_peers);
@@ -241,7 +253,12 @@ impl GossipDriverBuilder {
             config.validation_mode(),
             config.max_transmit_size()
         );
-        let mut behaviour = Behaviour::new(keypair.public(), config, &[Box::new(handler.clone())])?;
+        let mut behaviour = Behaviour::new(
+            keypair.public(),
+            config,
+            &[Box::new(handler.clone())],
+            gate::Behaviour::restricted_to(allowed_subnets),
+        )?;
 
         // If peer scoring is configured, set it on the behaviour.
         match scoring {
@@ -398,6 +415,20 @@ pub(crate) mod tests {
             driver.static_peers,
             HashMap::from([(static_peer.peer_id(), vec![static_peer.addr().clone()])])
         );
+    }
+
+    /// The allowed subnets reach the swarm's gate, which checks every connection.
+    #[test]
+    fn test_build_restricts_the_gate_to_the_allowed_subnets() {
+        let driver = memory_driver_builder()
+            .with_allowed_subnets(vec!["10.0.0.0/8".parse().unwrap()])
+            .build()
+            .expect("build gossip driver");
+
+        let gate = &driver.swarm.behaviour().gate;
+        assert!(gate.check_ip("10.0.0.1".parse().unwrap()).is_ok());
+        let refusal = gate.check_ip("192.168.0.1".parse().unwrap());
+        assert!(matches!(refusal, Err(crate::DialError::OutsideAllowedSubnets { .. })));
     }
 
     /// Peer scoring parameters that gossipsub rejects fail the build, rather than leave the node

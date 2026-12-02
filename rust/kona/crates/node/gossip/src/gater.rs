@@ -406,6 +406,25 @@ fn test_unresolved_dns_name_counts_as_no_ip() {
     assert!(matches!(refusal, Err(DialError::InvalidIpAddress { .. })), "{refusal:?}");
 }
 
+/// An address outside the allowed subnets isn't dialed. Every dial goes through this check, so
+/// that covers static peers, `opp2p_connectPeer` and the records discovery hands over.
+#[test]
+fn test_addr_outside_allowed_subnets_is_not_dialed() {
+    use crate::{ConnectionGate, DialError};
+
+    let gater = ConnectionGater::new(GaterConfig::default());
+    let gate = gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()]);
+    let peer_id = PeerId::random();
+    let can_dial = |ip: &str| {
+        let addr = format!("/ip4/{ip}/tcp/9222/p2p/{peer_id}").parse().unwrap();
+        gater.can_dial_addr(&peer_id, &addr, &gate)
+    };
+
+    assert!(can_dial("10.0.0.1").is_ok());
+    let refusal = can_dial("192.168.0.1");
+    assert!(matches!(refusal, Err(DialError::OutsideAllowedSubnets { .. })), "{refusal:?}");
+}
+
 #[test]
 fn test_dns_multiaddr_detection() {
     let peer = "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp";
