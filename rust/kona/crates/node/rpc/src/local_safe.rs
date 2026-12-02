@@ -1,0 +1,93 @@
+//! Reads of the node's local-safe blocks, with the L1 block that first made each safe.
+
+use crate::safe_db_error::safe_db_error;
+use alloy_eips::BlockNumHash;
+use alloy_primitives::B256;
+use jsonrpsee::{
+    core::RpcResult,
+    types::{ErrorCode, ErrorObject},
+};
+use kona_engine::{EngineQueryClient, EngineSyncState};
+use kona_genesis::RollupConfig;
+use kona_protocol::{L2BlockInfo, OutputRoot};
+use kona_safedb::{SafeDb, SafeDbError, SafeHeadRecord};
+use std::sync::Arc;
+
+/// A local-safe block, its output and the L1 block that first made it safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LocalSafeOutput {
+    /// The block.
+    pub(crate) block: L2BlockInfo,
+    /// The block's output root preimage.
+    pub(crate) output: OutputRoot,
+    /// The L1 block that first made the block safe.
+    pub(crate) required_l1: BlockNumHash,
+}
+
+/// Reads local-safe blocks from the safe head database and the execution layer.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalSafeHistory {
+    engine_client: EngineQueryClient,
+    rollup_config: Arc<RollupConfig>,
+    safe_db: Option<Arc<dyn SafeDb>>,
+}
+
+impl LocalSafeHistory {
+    pub(crate) const fn new(
+        engine_client: EngineQueryClient,
+        rollup_config: Arc<RollupConfig>,
+        safe_db: Option<Arc<dyn SafeDb>>,
+    ) -> Self {
+        Self { engine_client, rollup_config, safe_db }
+    }
+
+    /// The record of the safe head database that first reached block `block_number`. The genesis
+    /// block needs no L1 data and no database.
+    fn record(&self, block_number: u64) -> RpcResult<SafeHeadRecord> {
+        if block_number == self.rollup_config.genesis.l2.number {
+            return Ok(SafeHeadRecord {
+                l1: BlockNumHash { hash: B256::ZERO, number: 0 },
+                safe_head: self.rollup_config.genesis.l2,
+            });
+        }
+        self.safe_db
+            .as_ref()
+            .ok_or(SafeDbError::NotEnabled)
+            .and_then(|database| database.l1_at_safe_head(block_number))
+            .map_err(|error| safe_db_error(error, format_args!("l1AtSafeHead@{block_number}")))
+    }
+
+    /// Block `block_number`, read once against `sync`, whose local-safe head is at or above it.
+    ///
+    /// Returns `None` when the read does not hold together: the safe head database recorded a
+    /// head above `sync`'s local-safe head, or its record changed during the read, or the
+    /// execution layer no longer has the recorded head on its canonical chain. A retry once the
+    /// node settles can succeed. Whether the local-safe head itself moved during the read is for
+    /// the caller to check, against its own view of the node.
+    pub(crate) async fn read(
+        &self,
+        block_number: u64,
+        sync: &EngineSyncState,
+    ) -> RpcResult<Option<LocalSafeOutput>> {
+        let local_safe = sync.local_safe_head().block_info;
+        let record = self.record(block_number)?;
+        if record.safe_head.number > local_safe.number {
+            warn!(block_number, recorded_head = ?record.safe_head, "Recorded history is ahead of the local-safe head");
+            return Ok(None);
+        }
+        let output = self
+            .engine_client
+            .output_at_ancestor(block_number, record.safe_head)
+            .await
+            .map_err(|error| {
+                error!(block_number, recorded_head = ?record.safe_head, ?error, "Failed to read the output of a local-safe block");
+                ErrorObject::from(ErrorCode::InternalError)
+            })?;
+        let history_unchanged = self.record(block_number)? == record;
+        let Some((block, output)) = output else { return Ok(None) };
+        let within_local_safe =
+            block.block_info.number < local_safe.number || block.block_info.id() == local_safe.id();
+        Ok((history_unchanged && within_local_safe && block.block_info.number == block_number)
+            .then_some(LocalSafeOutput { block, output, required_l1: record.l1 }))
+    }
+}
