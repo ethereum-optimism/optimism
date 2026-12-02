@@ -79,9 +79,9 @@ func WithFixedDialBackoff(d time.Duration) RPCOption {
 }
 
 // WithMaxResponseSize sets the largest JSON-RPC response, in bytes, that the client reads over
-// HTTP or websocket. A call whose response is larger fails with ErrResponseTooLarge over HTTP,
-// and with a websocket read limit error over websocket. The default, also for a size of 0 or
-// less, is DefaultMaxResponseSize.
+// HTTP or websocket. A larger response fails the call with ErrResponseTooLarge over HTTP; over
+// websocket it closes the connection with a read limit error. A size of 0 or less selects
+// DefaultMaxResponseSize; unlike geth's WithWebsocketMessageSizeLimit, it never removes the limit.
 func WithMaxResponseSize(size int64) RPCOption {
 	return func(cfg *rpcConfig) {
 		cfg.maxResponseSize = size
@@ -96,6 +96,8 @@ func WithHttpPollInterval(duration time.Duration) RPCOption {
 }
 
 // WithGethRPCOptions passes the list of go-ethereum RPC options to the internal RPC instance.
+// They are applied after the response size limit of WithMaxResponseSize, so rpc.WithHTTPClient
+// removes the limit over HTTP and rpc.WithWebsocketMessageSizeLimit changes it over websocket only.
 func WithGethRPCOptions(gethRPCOptions ...rpc.ClientOption) RPCOption {
 	return func(cfg *rpcConfig) {
 		cfg.gethRPCOptions = append(cfg.gethRPCOptions, gethRPCOptions...)

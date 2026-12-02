@@ -34,6 +34,9 @@ const (
 	// responseSize is the size of the responses in TestResponseSizeParity: just above
 	// gethWebsocketLimit, which op-service's dial replaces with its own limit.
 	responseSize = gethWebsocketLimit + 1<<20
+	// jsonRPCEnvelopeMargin is more than the JSON-RPC envelope around a result takes, so a result
+	// this much below a limit fits and one this much above it doesn't.
+	jsonRPCEnvelopeMargin = 1 << 10
 
 	// testPrivateKey is the first well-known development account, for txmgr's signer.
 	testPrivateKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
@@ -194,9 +197,8 @@ func TestResponseSizeLimit(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(cl.Close)
 				call := rpcCaller(cl)
-				// The JSON-RPC envelope around the result takes less than 1 KiB.
-				require.NoError(t, call(ctx, limit-1<<10))
-				require.ErrorContains(t, call(ctx, limit+1<<10), tr.err)
+				require.NoError(t, call(ctx, limit-jsonRPCEnvelopeMargin))
+				require.ErrorContains(t, call(ctx, limit+jsonRPCEnvelopeMargin), tr.err)
 			})
 		}
 	}

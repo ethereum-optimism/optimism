@@ -14,9 +14,9 @@ import (
 const (
 	DefaultTimeoutSeconds = 30
 
-	// DefaultHTTPMaxResponseSize is the size limit for a successful BasicHTTPClient response. A
+	// MaxBasicHTTPResponseSize is the size limit for a successful BasicHTTPClient response. A
 	// beacon API blobs response takes about 262 KB per blob, so this fits over 200 blobs.
-	DefaultHTTPMaxResponseSize = 64 << 20
+	MaxBasicHTTPResponseSize = 64 << 20
 )
 
 var _ HTTP = (*BasicHTTPClient)(nil)
@@ -39,7 +39,7 @@ func NewBasicHTTPClient(endpoint string, log log.Logger, opts ...BasicHTTPClient
 		endpoint:        endpoint,
 		log:             log,
 		client:          &http.Client{Timeout: DefaultTimeoutSeconds * time.Second},
-		maxResponseSize: DefaultHTTPMaxResponseSize,
+		maxResponseSize: MaxBasicHTTPResponseSize,
 	}
 
 	for _, opt := range opts {
@@ -74,7 +74,7 @@ func WithTransport(t http.RoundTripper) BasicHTTPClientOption {
 var ErrNoEndpoint = errors.New("no endpoint is configured")
 
 // Get sends a GET request for path p. Reading the body of a successful (2xx) response fails with
-// ErrResponseTooLarge after DefaultHTTPMaxResponseSize bytes; the body of any other response is
+// ErrResponseTooLarge after MaxBasicHTTPResponseSize bytes; the body of any other response is
 // cut off after 1 KiB.
 func (cl *BasicHTTPClient) Get(ctx context.Context, p string, query url.Values, headers http.Header) (*http.Response, error) {
 	if cl.endpoint == "" {

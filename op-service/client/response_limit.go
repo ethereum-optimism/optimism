@@ -23,7 +23,7 @@ func limitResponseBody(resp *http.Response, limit int64) {
 		resp.Body = &truncatedBody{Reader: io.LimitReader(resp.Body, maxErrorBodySize), Closer: resp.Body}
 		return
 	}
-	resp.Body = &limitedBody{rc: resp.Body, remaining: limit, limit: limit}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: limit, limit: limit}
 }
 
 type truncatedBody struct {
@@ -34,7 +34,7 @@ type truncatedBody struct {
 // limitedBody is like io.LimitReader, but returns ErrResponseTooLarge instead of io.EOF when
 // the underlying reader has more than limit bytes.
 type limitedBody struct {
-	rc        io.ReadCloser
+	io.ReadCloser
 	remaining int64
 	limit     int64
 }
@@ -47,7 +47,7 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 	if int64(len(p)) > b.remaining {
 		p = p[:b.remaining+1]
 	}
-	n, err := b.rc.Read(p)
+	n, err := b.ReadCloser.Read(p)
 	if int64(n) <= b.remaining {
 		b.remaining -= int64(n)
 		return n, err
@@ -59,10 +59,6 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 
 func (b *limitedBody) tooLarge() error {
 	return fmt.Errorf("%w: exceeds %d bytes", ErrResponseTooLarge, b.limit)
-}
-
-func (b *limitedBody) Close() error {
-	return b.rc.Close()
 }
 
 // limitedTransport applies limitResponseBody to every response of its base transport.
