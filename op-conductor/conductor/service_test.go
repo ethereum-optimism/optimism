@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -395,6 +396,75 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyKeepsHealthySequencerActiveAf
 	}
 	s.ctrl.AssertNotCalled(s.T(), "StopSequencer", mock.Anything)
 	s.cons.AssertNotCalled(s.T(), "TransferLeader")
+	s.cons.AssertExpectations(s.T())
+}
+
+type transferRecordingMetrics struct {
+	metrics.NoopMetricsImpl
+	transfers []bool
+}
+
+func (m *transferRecordingMetrics) RecordLeaderTransfer(success bool) {
+	m.transfers = append(m.transfers, success)
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyWaitsForUpdateAfterLosingLeadership() {
+	oc := s.conductor
+	oc.prevState = NewState(true, true, true)
+	oc.seqActive.Store(true)
+	metricer := &transferRecordingMetrics{}
+	oc.metrics = metricer
+	targets := []consensus.ServerInfo{
+		{ID: "first", Addr: "127.0.0.1:9000"},
+		{ID: "second", Addr: "127.0.0.1:9001"},
+	}
+	oc.leadershipPolicy = testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
+		return TransferTargets{Targets: targets, AllowRaftFallback: true}
+	}}
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Once()
+	s.cons.EXPECT().TransferLeaderTo(targets[0].ID, targets[0].Addr).Return(raft.ErrNotLeader).Once()
+	s.cons.EXPECT().TransferLeaderTo(targets[1].ID, targets[1].Addr).Return(raft.ErrNotLeader).Maybe()
+	s.cons.EXPECT().TransferLeader().Return(raft.ErrNotLeader).Maybe()
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.Empty(oc.actionCh)
+	s.Empty(metricer.transfers)
+	s.cons.AssertNotCalled(s.T(), "TransferLeaderTo", targets[1].ID, targets[1].Addr)
+	s.cons.AssertNotCalled(s.T(), "TransferLeader")
+	s.cons.AssertExpectations(s.T())
+
+	s.ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once()
+	oc.handleLeaderUpdate(false)
+	oc.loopAction()
+	s.False(oc.seqActive.Load())
+	s.ctrl.AssertExpectations(s.T())
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyRetriesWhenTransferAlreadyInProgress() {
+	oc := s.conductor
+	oc.prevState = NewState(true, true, true)
+	oc.seqActive.Store(true)
+	metricer := &transferRecordingMetrics{}
+	oc.metrics = metricer
+	target := consensus.ServerInfo{ID: "other", Addr: "127.0.0.1:9000"}
+	oc.leadershipPolicy = testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
+		return TransferTargets{Targets: []consensus.ServerInfo{target}}
+	}}
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Twice()
+	s.cons.EXPECT().TransferLeaderTo(target.ID, target.Addr).Return(raft.ErrLeadershipTransferInProgress).Once()
+	s.cons.EXPECT().TransferLeaderTo(target.ID, target.Addr).Return(nil).Once()
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.True(oc.leader.Load())
+	s.True(oc.seqActive.Load())
+	s.Empty(metricer.transfers)
+	s.Require().Len(oc.actionCh, 1)
+
+	oc.loopAction()
+	s.False(oc.leader.Load())
+	s.Equal([]bool{true}, metricer.transfers)
 	s.cons.AssertExpectations(s.T())
 }
 

@@ -828,13 +828,13 @@ func (oc *OpConductor) action() {
 	status := NewState(oc.leader.Load(), oc.healthy.Load(), oc.seqActive.Load())
 	oc.log.Debug("entering action with status", "status", status)
 
-	var handled, retrySelection bool
+	var handled, retryPolicy bool
 	var err error
 	if status.leader && oc.leadershipPolicy != nil {
-		handled, err = oc.applyLeadershipPolicy(status)
+		handled, retryPolicy, err = oc.applyLeadershipPolicy(status)
 		if !handled && err != nil {
 			oc.log.Warn("leadership policy could not select targets, continuing with the control loop", "err", err)
-			retrySelection, err = true, nil
+			retryPolicy, err = true, nil
 		}
 	}
 
@@ -911,7 +911,7 @@ func (oc *OpConductor) action() {
 		oc.metrics.RecordStateChange(status.leader, status.healthy, status.active)
 	}
 
-	if err != nil || retrySelection {
+	if err != nil || retryPolicy {
 		select {
 		case <-oc.shutdownCtx.Done():
 		case <-time.After(oc.retryBackoff()):
@@ -957,10 +957,10 @@ func (oc *OpConductor) executeTransfer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return oc.executeTransferTargets(selection, true)
+	return oc.executeTransferTargets(selection, false)
 }
 
-func (oc *OpConductor) executeTransferTargets(selection TransferTargets, acceptInProgress bool) error {
+func (oc *OpConductor) executeTransferTargets(selection TransferTargets, policyHandoff bool) error {
 	self := oc.cons.ServerID()
 	var lastErr error
 	for i, target := range selection.Targets {
@@ -977,8 +977,11 @@ func (oc *OpConductor) executeTransferTargets(selection TransferTargets, acceptI
 			return nil
 		}
 
+		if policyHandoff && errors.Is(err, raft.ErrNotLeader) {
+			return err
+		}
 		if errors.Is(err, raft.ErrLeadershipTransferInProgress) {
-			if acceptInProgress {
+			if !policyHandoff {
 				oc.log.Debug("leadership transfer already in progress, waiting for completion")
 				return nil
 			}

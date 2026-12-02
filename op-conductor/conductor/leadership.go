@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/raft"
+
 	"github.com/ethereum-optimism/optimism/op-conductor/consensus"
 )
 
@@ -42,10 +44,10 @@ func (oc *OpConductor) leadershipStatus() consensus.LeadershipStatus {
 }
 
 // applyLeadershipPolicy reports whether it took over sequencing decisions for this action.
-func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
+func (oc *OpConductor) applyLeadershipPolicy(status *state) (handled, retry bool, err error) {
 	leadership := oc.leadershipStatus()
 	if !leadership.Leader {
-		return true, nil
+		return true, false, nil
 	}
 	targets, err := oc.selectHandoffTargets(LeadershipState{
 		Self:        oc.cons.ServerID(),
@@ -55,10 +57,10 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
 		ViaTransfer: leadership.ViaTransfer,
 	})
 	if oc.shutdownCtx.Err() != nil || oc.leadershipStatus() != leadership {
-		return true, nil
+		return true, false, nil
 	}
 	if err != nil || len(targets.Targets) == 0 {
-		return false, err
+		return false, false, err
 	}
 	var stopErr error
 	// Healthy leaders keep sequencing until they lose leadership, as with a
@@ -66,17 +68,24 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
 	if status.active && !status.healthy {
 		stopErr = oc.stopSequencer()
 		if oc.leadershipStatus() != leadership {
-			return true, stopErr
+			return true, false, stopErr
 		}
 	}
 	// Raft fences new payload commits after handoff. Returning a stop error
 	// schedules another stop attempt when this conductor is a follower.
-	err = oc.executeTransferTargets(targets, false)
-	oc.metrics.RecordLeaderTransfer(err == nil)
-	if err == nil {
+	err = oc.executeTransferTargets(targets, true)
+	switch {
+	case errors.Is(err, raft.ErrNotLeader):
+		oc.log.Debug("lost leadership before policy handoff")
+		return true, false, stopErr
+	case errors.Is(err, raft.ErrLeadershipTransferInProgress):
+		oc.log.Debug("leadership transfer already in progress, waiting for completion")
+		return true, oc.leadershipStatus() == leadership, stopErr
+	case err == nil:
 		oc.leader.Store(false)
 	}
-	return true, errors.Join(stopErr, err)
+	oc.metrics.RecordLeaderTransfer(err == nil)
+	return true, false, errors.Join(stopErr, err)
 }
 
 func (oc *OpConductor) selectHandoffTargets(state LeadershipState) (TransferTargets, error) {
