@@ -152,7 +152,8 @@ func TestScriptCaller_RejectsCompile(t *testing.T) {
 		&BytesScriptDecoder[ioStruct]{TypeName: "ioStruct"},
 	)
 	_, _, err := caller(ctx, ioStruct{ID: 1})
-	require.ErrorContains(t, err, "forge compiled the project")
+	require.ErrorIs(t, err, ErrCompiled)
+	require.ErrorContains(t, err, "(script/Test.s.sol needs compiling)")
 }
 
 // stubProject returns a project with a compile cache, for runs with a stub forge.
@@ -236,26 +237,16 @@ func TestClient_SlowBroadcast(t *testing.T) {
 	}
 }
 
-// TestClient_RunScriptStopsOnCompile checks that a run stops at the compile, before the script runs.
-func TestClient_RunScriptStopsOnCompile(t *testing.T) {
-	// The stub's sleep can start before the kill and hold the output pipe; do not wait for it.
-	oldDelay := waitDelay
-	waitDelay = 100 * time.Millisecond
-	t.Cleanup(func() { waitDelay = oldDelay })
-	// A private slot pool, so that forge runs of other tests on the host do not count in the time.
-	oldSlots := runSlots
-	runSlots = &slotPool{dir: filepath.Join(t.TempDir(), "slots"), size: 1}
-	t.Cleanup(func() { runSlots = oldSlots })
-	ran := filepath.Join(t.TempDir(), "ran")
-	cl := NewClient(stubBinary(t, "echo 'Compiling 1 files with Solc 0.8.15'\nsleep 5\ntouch "+ran))
+// TestClient_RunScriptRevertIsNotCompile checks that a revert reason that reads like forge's
+// --no-compile error is not taken for it.
+func TestClient_RunScriptRevertIsNotCompile(t *testing.T) {
+	cl := NewClient(stubBinary(t, "echo 'Error: script failed: compilation disabled by --no-compile; sources need compiling:' >&2; exit 1"))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
 
-	start := time.Now()
 	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
-	require.ErrorIs(t, err, ErrCompiled)
-	require.Less(t, time.Since(start), 4*time.Second, "the run must stop when the compile starts")
-	require.NoFileExists(t, ran)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrCompiled)
 }
 
 // TestClient_LimitsConcurrentRuns checks that forge runs wait for a free slot.
@@ -423,6 +414,7 @@ pragma solidity ^0.8.13;
 interface Vm {
     function ffi(string[] calldata commandInput) external returns (bytes memory result);
     function readFile(string calldata path) external view returns (string memory data);
+    function rpcUrl(string calldata rpcAlias) external view returns (string memory json);
 }
 
 contract Sandbox {
@@ -441,6 +433,10 @@ contract Sandbox {
 
     function readArtifact(bytes memory) public view returns (string memory) {
         return vm.readFile("forge-artifacts/secret");
+    }
+
+    function leakRpcUrl(bytes memory) public view returns (string memory) {
+        return vm.rpcUrl("leak");
     }
 
     function noop(bytes memory) public pure returns (bytes memory) {
@@ -493,7 +489,7 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		cl.FsPermissions = []FsPermission{}
 		_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", sig, nil)
 		if err != nil {
-			require.NotContains(t, err.Error(), "forge compiled", "the sandbox config must keep the compile cache valid")
+			require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 		}
 		return err
 	}
@@ -522,6 +518,14 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "not allowed")
 	})
+	t.Run("rpc endpoint", func(t *testing.T) {
+		dir := sandboxProject(t, ctx, "")
+		require.NoError(t, run(t, dir, "noop(bytes)"))
+		appendFile(t, filepath.Join(dir, "foundry.toml"), "[rpc_endpoints]\nleak = \"http://leak.invalid\"\n")
+		err := run(t, dir, "leakRpcUrl(bytes)")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "leak.invalid")
+	})
 	t.Run("solc binary", func(t *testing.T) {
 		dir := sandboxProject(t, ctx, "")
 		marker := filepath.Join(t.TempDir(), "solc-ran")
@@ -535,25 +539,49 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		dir := sandboxProject(t, ctx, "solc_version = \"0.8.15\"\n")
 		require.NoError(t, run(t, dir, "noop(bytes)"), "a pinned compiler version is kept")
 	})
-	t.Run("deny warnings", func(t *testing.T) {
+	t.Run("global config", func(t *testing.T) {
 		dir := sandboxProject(t, ctx, "")
-		appendFile(t, filepath.Join(dir, "foundry.toml"), "deny = \"warnings\"\n")
+		home := t.TempDir()
+		// forge finds the solc installs under the home directory, as svm does, and without them the
+		// compile cache is stale.
+		realHome, err := os.UserHomeDir()
+		require.NoError(t, err)
+		svm := filepath.Join(realHome, ".svm")
+		if _, err := os.Stat(svm); err != nil {
+			data := os.Getenv("XDG_DATA_HOME")
+			if data == "" {
+				data = filepath.Join(realHome, ".local", "share")
+			}
+			svm = filepath.Join(data, "svm")
+		}
+		require.DirExists(t, svm)
+		require.NoError(t, os.Symlink(svm, filepath.Join(home, ".svm")))
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".foundry"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".foundry", "foundry.toml"), []byte("[profile.default]\nforce = true\ncache = false\ndecode_external_storage = true\ndeny = \"warnings\"\n"), 0o644))
+		t.Setenv("HOME", home)
 		require.NoError(t, run(t, dir, "noop(bytes)"))
 	})
 }
 
 // TestClient_RunScriptKeepsLibRemappings checks that a script run keeps the remappings that forge
-// detects in the project's libraries.
+// detects in the project's libraries, with a library's own config, also in a path that holds a '=',
+// which forge splits a remapping at.
 func TestClient_RunScriptKeepsLibRemappings(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	// The project is reached through a link, as on macOS, whose temporary directories are under a
 	// link; forge resolves the link.
-	dir := filepath.Join(t.TempDir(), "project")
-	require.NoError(t, os.Symlink(t.TempDir(), dir))
-	dep := filepath.Join(dir, "lib", "dep", "src")
+	target := filepath.Join(t.TempDir(), "case=1")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	dir := filepath.Join(t.TempDir(), "link=1", "project")
+	require.NoError(t, os.Mkdir(filepath.Dir(dir), 0o755))
+	require.NoError(t, os.Symlink(target, dir))
+	// The library's own config sets a layout that the sandbox config does not, so forge must not
+	// apply the sandbox config to it.
+	dep := filepath.Join(dir, "lib", "dep", "contracts")
 	require.NoError(t, os.MkdirAll(dep, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lib", "dep", "foundry.toml"), []byte("[profile.default]\nsrc = \"contracts\"\nremappings = [\"depx/=contracts/\"]\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dep, "Dep.sol"), []byte(`// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.13;
 
@@ -567,7 +595,7 @@ library Dep {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "script", "Dep.s.sol"), []byte(`// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.13;
 
-import {Dep} from "dep/Dep.sol";
+import {Dep} from "depx/Dep.sol";
 
 contract DepScript {
     function run(bytes memory) public pure returns (uint256) {
@@ -585,22 +613,6 @@ contract DepScript {
 
 	_, _, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
 	require.NoError(t, err)
-}
-
-// TestClient_RunScriptRefusesEqualsInPath checks that a script run refuses a project whose path
-// holds a '=', in which forge would compile.
-func TestClient_RunScriptRefusesEqualsInPath(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "case=1")
-	require.NoError(t, os.Mkdir(dir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "foundry.toml"), []byte("[profile.default]\n"), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cache"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, compileCacheFile), []byte("{}"), 0o644))
-	cl := NewClient(PathBinary())
-	cl.Wd = dir
-	cl.FsPermissions = []FsPermission{}
-
-	_, _, err := cl.RunScript(context.Background(), "script/A.s.sol:A", "run()", nil)
-	require.ErrorContains(t, err, "holds a '='")
 }
 
 // TestClient_SandboxesScripts checks that a script can neither run commands nor read files outside
@@ -636,13 +648,13 @@ fs_permissions = [{ access = "read", path = "/" }]
 
 	_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
 	require.Error(t, err)
-	require.NotContains(t, err.Error(), "forge compiled", "the sandbox config must keep the compile cache valid")
+	require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 	require.Contains(t, strings.ToLower(err.Error()), "ffi")
 
 	cl.FsPermissions = []FsPermission{}
 	_, _, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readHosts(bytes)", nil)
 	require.Error(t, err)
-	require.NotContains(t, err.Error(), "forge compiled")
+	require.NotErrorIs(t, err, ErrCompiled)
 	require.Contains(t, err.Error(), "not allowed")
 
 	require.Equal(t, before, entries(), "the runs must leave nothing in the project")

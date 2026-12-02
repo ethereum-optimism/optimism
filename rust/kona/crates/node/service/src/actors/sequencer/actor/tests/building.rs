@@ -355,7 +355,7 @@ async fn rejected_build_retries_on_new_head_and_keeps_admin_responsive(
 #[case::dead_engine(crate::EngineClientError::RequestError("engine stopped".into()))]
 #[case::critical_build(crate::EngineClientError::StartBuildError(
     kona_engine::BuildTaskError::EngineBuildError(
-        kona_engine::EngineBuildError::FinalizedAheadOfUnsafe(1, 2)
+        kona_engine::EngineBuildError::FinalizedAheadOfUnsafe { unsafe_head: 1, finalized: 2 }
     )
 ))]
 #[tokio::test(start_paused = true)]

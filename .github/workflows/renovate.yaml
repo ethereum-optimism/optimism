@@ -16,10 +16,13 @@ on:
 
 jobs:
   renovate:
-    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@0e7698dcc639d694b5751e7168918aab481a0767
+    if: github.repository == 'ethereum-optimism/optimism'
+    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@6e7f689a68004a095366844b0baa07275c3838ec
     permissions:
       contents: read
-    secrets: inherit
+      id-token: write
+    secrets:
+      NOVE_RENOVATE_URL: ${{ secrets.NOVE_RENOVATE_URL }}
     with:
       logLevel: ${{ inputs.logLevel || 'info' }}
       dryRun: ${{ inputs.dryRun || false }}

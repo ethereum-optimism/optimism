@@ -23,7 +23,6 @@ func runBadTxInBatchTest(gt *testing.T, testCfg *helpers.TestCfg[int64]) {
 
 	// Build a block on L2 with 1 tx.
 	env.Alice.L2.ActResetTxOpts(t)
-	env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 	env.Alice.L2.ActMakeTx(t)
 
 	env.Sequencer.ActL2StartBlock(t)
@@ -106,7 +105,6 @@ func runBadTxInBatch_ResubmitBadFirstFrame_Test(gt *testing.T, testCfg *helpers.
 	// Build 2 blocks on L2 with 1 tx each.
 	for i := 0; i < 2; i++ {
 		env.Alice.L2.ActResetTxOpts(t)
-		env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 		env.Alice.L2.ActMakeTx(t)
 
 		env.Sequencer.ActL2StartBlock(t)

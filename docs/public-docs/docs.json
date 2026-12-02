@@ -7,6 +7,15 @@
     "light": "#FF0420",
     "dark": "#FF0420"
   },
+  "icons": {
+    "library": "lucide"
+  },
+  "background": {
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#111111"
+    }
+  },
   "thumbnails": {
     "preset": "classic",
     "appearance": "dark",
@@ -65,7 +74,7 @@
   },
   "footer": {
     "socials": {
-      "twitter": "https://twitter.com/optimism",
+      "x": "https://x.com/optimism",
       "github": "https://github.com/ethereum-optimism"
     }
   },
@@ -1049,6 +1058,18 @@
     {
       "source": "/notices/stake-based-priority-ordering",
       "destination": "/notices/archive/stake-based-priority-ordering"
+    },
+    {
+      "source": "/notices/upgrade-21",
+      "destination": "/notices/archive/upgrade-21"
+    },
+    {
+      "source": "/notices/subblocks",
+      "destination": "/notices/archive/subblocks"
+    },
+    {
+      "source": "/notices/preconfirmation-architecture-transition",
+      "destination": "/notices/archive/preconfirmation-architecture-transition"
     },
     {
       "source": "/operators/chain-operators",
@@ -3387,6 +3408,7 @@
                       "app-developers/reference/actions/integrating-wallets",
                       "app-developers/reference/actions/wallet-definitions",
                       "app-developers/reference/actions/lend-documentation",
+                      "app-developers/reference/actions/borrow-documentation",
                       "app-developers/reference/actions/swap-documentation"
                     ]
                   },
@@ -3505,6 +3527,7 @@
                       "op-stack/zk-proofs/zk-dispute-game",
                       "op-stack/zk-proofs/proof-system",
                       "op-stack/zk-proofs/components",
+                      "op-stack/zk-proofs/interop-sets",
                       "op-stack/zk-proofs/security",
                       "op-stack/zk-proofs/reference"
                     ]
@@ -3669,15 +3692,13 @@
                   {
                     "group": "Network Upgrades",
                     "pages": [
-                      "notices/upgrade-21",
+                      "notices/upgrade-22",
                       "notices/interop-prep"
                     ]
                   },
                   {
                     "group": "Operations",
                     "pages": [
-                      "notices/preconfirmation-architecture-transition",
-                      "notices/subblocks",
                       "notices/specialized-node-topology",
                       "notices/op-reth-storage-v1-deprecation"
                     ]
@@ -3792,7 +3813,9 @@
                       "ko/chain-operators/guides/configuration/getting-started",
                       "ko/chain-operators/guides/configuration/batcher",
                       "ko/chain-operators/guides/configuration/proposer",
-                      "ko/chain-operators/guides/configuration/op-challenger-config-guide"
+                      "ko/chain-operators/guides/configuration/op-challenger-config-guide",
+                      "ko/chain-operators/guides/configuration/zk-proposer",
+                      "ko/chain-operators/guides/configuration/zk-challenger"
                     ]
                   },
                   {
@@ -3866,7 +3889,9 @@
                       "ko/chain-operators/tutorials/kona-custom-prestate",
                       "ko/chain-operators/tutorials/dispute-games",
                       "ko/chain-operators/tutorials/migrating-permissionless",
-                      "ko/chain-operators/tutorials/merge-shared-dispute-game"
+                      "ko/chain-operators/tutorials/merge-shared-dispute-game",
+                      "ko/chain-operators/tutorials/zk-prestate",
+                      "ko/chain-operators/tutorials/migrate-to-zk-proofs"
                     ]
                   },
                   {
@@ -4382,6 +4407,7 @@
                       "ko/app-developers/reference/actions/integrating-wallets",
                       "ko/app-developers/reference/actions/wallet-definitions",
                       "ko/app-developers/reference/actions/lend-documentation",
+                      "ko/app-developers/reference/actions/borrow-documentation",
                       "ko/app-developers/reference/actions/swap-documentation"
                     ]
                   },
@@ -4493,6 +4519,19 @@
                     ]
                   },
                   {
+                    "group": "ZK 증명",
+                    "pages": [
+                      "ko/op-stack/zk-proofs/index",
+                      "ko/op-stack/zk-proofs/explainer",
+                      "ko/op-stack/zk-proofs/zk-dispute-game",
+                      "ko/op-stack/zk-proofs/proof-system",
+                      "ko/op-stack/zk-proofs/components",
+                      "ko/op-stack/zk-proofs/interop-sets",
+                      "ko/op-stack/zk-proofs/security",
+                      "ko/op-stack/zk-proofs/reference"
+                    ]
+                  },
+                  {
                     "group": "상호운용성",
                     "pages": [
                       "ko/op-stack/interop/index",
@@ -4559,6 +4598,7 @@
                         "pages": [
                           "ko/op-stack/components/op-proposer",
                           "ko/op-stack/components/op-challenger",
+                          "ko/op-stack/components/op-zk-proposer",
                           "ko/op-stack/components/cannon",
                           "ko/op-stack/components/kona-client",
                           "ko/op-stack/components/kona-host",
@@ -4651,15 +4691,13 @@
                   {
                     "group": "네트워크 업그레이드",
                     "pages": [
-                      "ko/notices/upgrade-21",
+                      "ko/notices/upgrade-22",
                       "ko/notices/interop-prep"
                     ]
                   },
                   {
                     "group": "운영",
                     "pages": [
-                      "ko/notices/preconfirmation-architecture-transition",
-                      "ko/notices/subblocks",
                       "ko/notices/specialized-node-topology",
                       "ko/notices/op-reth-storage-v1-deprecation"
                     ]
@@ -4711,17 +4749,17 @@
         {
           "anchor": "Status",
           "href": "https://status.optimism.io",
-          "icon": "signal-bars"
+          "icon": "signal"
         },
         {
           "anchor": "Faucet",
           "href": "https://console.optimism.io/faucet",
-          "icon": "gas-pump"
+          "icon": "fuel"
         },
         {
           "anchor": "Bridge",
           "href": "https://app.optimism.io/bridge/deposit",
-          "icon": "bridge-water"
+          "icon": "arrow-left-right"
         }
       ]
     }

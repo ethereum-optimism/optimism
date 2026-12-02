@@ -20,12 +20,12 @@
     "sourceCodeHash": "0x85a79686cf3a9f15b4f4aa25b98d83b38d334db8a62132f290bbf0142ac50dd2"
   },
   "src/L1/OPContractsManagerStandardValidator.sol:OPContractsManagerStandardValidator": {
-    "initCodeHash": "0x7323c9cea0470aef08deb2e30facc0f6fee1d4b489d9a3401e5987f23b88724c",
-    "sourceCodeHash": "0x2893631d080f825c430239b8a74d2266a7077f2521ebea659f234d60a9481daf"
+    "initCodeHash": "0x6423ae819ce52ed08fb3791ac550e8024f3b455d068cb8b62649a11705e3c72c",
+    "sourceCodeHash": "0x2790debd49c07974749f48d3e21c7ad6584183aa9bc1674a061e8c378feef777"
   },
   "src/L1/OptimismPortal2.sol:OptimismPortal2": {
-    "initCodeHash": "0xaf476ce9f7a74f2cf49d0e94396bc023ed37bc8117a8a6cd5d4f33ccb6e8eba8",
-    "sourceCodeHash": "0xa791942b59ca976619515a2084e2373354b7b9461dbb4926f7cbeecf2a0dadcc"
+    "initCodeHash": "0x9626918e18730c072bc7bb26be4e81d7ec9a956f4c0f5e78cf8f9c44140a3c36",
+    "sourceCodeHash": "0xe088c622b113c68a856a61a600d38a2a2a0529c8d1d1a23284cff7c2c84d0852"
   },
   "src/L1/SuperchainConfig.sol:SuperchainConfig": {
     "initCodeHash": "0x54277894f57cf988465a397cda2840e2e70e5e362c146c3b201e366da1390c9f",
@@ -36,8 +36,8 @@
     "sourceCodeHash": "0x1f2793450fa627428450c2040cab19a63db235f2cccdae63baa4959bec7f9d8c"
   },
   "src/L1/opcm/OPContractsManagerV2.sol:OPContractsManagerV2": {
-    "initCodeHash": "0x936a28f9627d5b895c105ec8a91331d99efadaa7c69a8fd876a135435b5085dd",
-    "sourceCodeHash": "0x9128176d512b3571833cbf7c97db655825a199f6a71ab1cb9ff524d3bd0d1df8"
+    "initCodeHash": "0xd1814b1a02e4ca80d8b880f8635156419e2dcf59c0b1085c722efdbbeb2c4bfc",
+    "sourceCodeHash": "0x03e19cbb16046d937daf2c13bf627c9e9e1754fa3023da388e03ae733464d6d3"
   },
   "src/L2/BaseFeeVault.sol:BaseFeeVault": {
     "initCodeHash": "0x18650c65fa6f23fefc6f0c5fff605f12be99fce0bfbcbc0644403138e4c8bb12",
@@ -159,6 +159,10 @@
     "initCodeHash": "0x1486cd02fb30dbcb63267b2e5b023b4d4acb9707d4d3fb7fb074242d74d07ff8",
     "sourceCodeHash": "0x241bc9b4a0dd72dbdd1434185153962860bdca767584c22f146ade9c66002126"
   },
+  "src/compliance/VisionPolicyV1.sol:VisionPolicyV1": {
+    "initCodeHash": "0x2bdfb1e54c8ae7eaf675df32c707e3fd7ab9bec71dcb470014bb7df8708f447e",
+    "sourceCodeHash": "0xcb0ac1039ded22b6c33f2fb8db58da9cde27a142912a2c13aaae82db8e27c9cb"
+  },
   "src/dispute/AnchorStateRegistry.sol:AnchorStateRegistry": {
     "initCodeHash": "0x18d8dfc7dde36b3778514aa0e7b93148d0a89a461621d6aede07e8cf2d540166",
     "sourceCodeHash": "0xa13e520e2f0f7f6fda7bea42d0ecf22445ca5fbec1670f192c74236e6ff88d3c"
@@ -224,8 +228,8 @@
     "sourceCodeHash": "0x7415aa2ca4bd8b7677f314b183f6015ad2b1425013d4caae1dfc334077eceb38"
   },
   "src/safe/SaferSafes.sol:SaferSafes": {
-    "initCodeHash": "0x841042eeab4ff85b371aae0c4ee9c17b0a0757bca04fb8ce3054cc7503df9ace",
-    "sourceCodeHash": "0x426f80c0cb5e237c87326daeb2bda675ab9a54531405f108075c8b8aa4743b48"
+    "initCodeHash": "0xde3652cfd686c7125dbe13e7da54c61f89fb8acbb8b0f3d3937f7dc0d38af3f5",
+    "sourceCodeHash": "0x55ed6918d983fb62324d4c024e46208831bbd0c7db4d7474cd3df97670e88a77"
   },
   "src/universal/OptimismMintableERC20.sol:OptimismMintableERC20": {
     "initCodeHash": "0x3c85eed0d017dca8eda6396aa842ddc12492587b061e8c756a8d32c4610a9658",
