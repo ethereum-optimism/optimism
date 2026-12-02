@@ -487,9 +487,10 @@ impl ChainSource {
     ///
     /// Every answer must be of the block asked for, and hold every index asked for below the
     /// block's log count and no other. A header that does not hash to the block hash asked for,
-    /// or that has another timestamp than the chain's at its height, stops the verifier, as does
-    /// an answer with other logs than asked for. An answer of another height than asked for by
-    /// number, or of another block than an earlier request's, is retried.
+    /// or that has another timestamp than the chain's at its height, stops the verifier, as do an
+    /// answer with other logs than asked for and a block's log count that changes between
+    /// requests. An answer of another height than asked for by number, or of another block than
+    /// an earlier request's, is retried.
     pub(crate) async fn logs_at(
         &self,
         number: u64,
@@ -523,9 +524,17 @@ impl ChainSource {
                 log_count: response.log_count,
                 logs: HashMap::default(),
             });
-            if (block_logs.header.hash(), block_logs.log_count) != (actual.hash, response.log_count)
-            {
+            if block_logs.header.hash() != actual.hash {
                 return Err(SourceError::WrongBlock { requested, actual });
+            }
+            if block_logs.log_count != response.log_count {
+                return Err(SourceError::Inconsistent {
+                    block: actual.hash,
+                    reason: format!(
+                        "counted {} logs, then {}",
+                        block_logs.log_count, response.log_count
+                    ),
+                });
             }
             block_logs.insert(chunk, response.logs)?;
         }
@@ -1032,30 +1041,52 @@ mod tests {
         assert_eq!(commitment(logs).log_count(), u64::from(LOG_COUNT));
     }
 
+    /// What the second of several `interop_logsAt` answers for one block changes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum SecondAnswer {
+        /// Nothing: it is of the same block, with the same log count.
+        Same,
+        /// The block's log count.
+        LogCount,
+        /// The block, to the source's canonical block at the height.
+        Block,
+    }
+
     /// More log indexes than one request may name are asked for in several requests, whose
-    /// answers must all be of the same block.
+    /// answers must all be of the same block. Another block at the height, which a lookup by
+    /// number can meet, is retried; the same block with another log count contradicts the
+    /// earlier answer and stops the verifier, whichever way the block was asked for.
     #[rstest::rstest]
-    #[case::of_one_block(false)]
-    #[case::of_a_block_changing_between_them(true)]
+    #[case::of_one_block(true, SecondAnswer::Same)]
+    #[case::of_one_block_by_number(false, SecondAnswer::Same)]
+    #[case::with_another_log_count(true, SecondAnswer::LogCount)]
+    #[case::with_another_log_count_by_number(false, SecondAnswer::LogCount)]
+    #[case::of_another_block_by_number(false, SecondAnswer::Block)]
     #[tokio::test]
-    async fn many_log_indexes_are_asked_for_in_several_requests(#[case] changing: bool) {
+    async fn many_log_indexes_are_asked_for_in_several_requests(
+        #[case] by_hash: bool,
+        #[case] second: SecondAnswer,
+    ) {
         let calls = Arc::new(Mutex::new(0));
         let counted = calls.clone();
         let (source, _server, requests) = source_answering(move |_, indexes| {
             let mut calls = counted.lock().unwrap();
             *calls += 1;
-            let mut answer = honest(header(3, VERIFIED), vec![]);
+            let tag =
+                if second == SecondAnswer::Block && *calls > 1 { CANONICAL } else { VERIFIED };
+            let mut answer = honest(header(3, tag), vec![]);
             answer.log_count = 2 * MAX_LOG_INDEXES as u64;
             answer.logs = indexes.into_iter().map(log).collect();
-            if changing && *calls > 1 {
+            if second == SecondAnswer::LogCount && *calls > 1 {
                 answer.log_count += 1;
             }
             Ok(answer)
         })
         .await;
         let indexes: BTreeSet<u32> = (0..MAX_LOG_INDEXES as u32 + 10).collect();
+        let hash = by_hash.then(|| verified().hash);
 
-        let read = source.logs_at(3, Some(verified().hash), &indexes).await;
+        let read = source.logs_at(3, hash, &indexes).await;
 
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
@@ -1064,11 +1095,15 @@ mod tests {
             requests[1].1,
             (MAX_LOG_INDEXES as u32..MAX_LOG_INDEXES as u32 + 10).collect::<Vec<_>>()
         );
-        match read {
-            Ok(_) if changing => panic!("answers of two blocks were taken as one"),
-            Err(SourceError::WrongBlock { .. }) if changing => {}
-            Ok(logs) => assert_eq!(logs.logs.len(), indexes.len()),
-            Err(err) => panic!("got {err:?}"),
+        match (second, read) {
+            (SecondAnswer::Same, Ok(logs)) => assert_eq!(logs.logs.len(), indexes.len()),
+            (SecondAnswer::LogCount, Err(SourceError::Inconsistent { block, .. })) => {
+                assert_eq!(block, verified().hash);
+            }
+            (SecondAnswer::Block, Err(SourceError::WrongBlock { actual, .. })) => {
+                assert_eq!(actual, canonical(3));
+            }
+            (second, read) => panic!("{second:?}: got {read:?}"),
         }
     }
 
