@@ -5,7 +5,7 @@ use discv5::Config as Discv5Config;
 use kona_disc::{Discv5Builder, LocalNode};
 use kona_genesis::RollupConfig;
 use kona_gossip::{GaterConfig, GossipDriverBuilder, GossipTransport, PeerAddr};
-use kona_peers::{BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring, PeerScoreLevel};
+use kona_peers::{AllowedSubnets, BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
 use libp2p::{Multiaddr, identity::Keypair};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -116,8 +116,8 @@ impl NetworkBuilder {
     }
 
     /// Restricts the node to `allowed_subnets`: gossip connects only with addresses in them, in
-    /// either direction, and discovery uses only records in them. An empty list restricts nothing.
-    pub fn with_allowed_subnets(self, allowed_subnets: Vec<CanonicalNet>) -> Self {
+    /// either direction, and discovery uses only records in them.
+    pub fn with_allowed_subnets(self, allowed_subnets: AllowedSubnets) -> Self {
         Self {
             discovery: self.discovery.with_allowed_subnets(allowed_subnets.clone()),
             gossip: self.gossip.with_allowed_subnets(allowed_subnets),

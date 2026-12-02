@@ -46,4 +46,4 @@ mod monitoring;
 pub use monitoring::PeerMonitoring;
 
 mod canonical;
-pub use canonical::{CanonicalIp, CanonicalNet};
+pub use canonical::{AllowedSubnets, CanonicalIp, CanonicalNet};

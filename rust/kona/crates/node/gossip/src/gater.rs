@@ -419,7 +419,7 @@ fn test_addr_outside_allowed_subnets_is_not_dialed() {
     use crate::{ConnectionGate, DialError};
 
     let gater = ConnectionGater::new(GaterConfig::default());
-    let gate = gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()]);
+    let gate = gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
     let peer_id = PeerId::random();
     let can_dial = |ip: &str| {
         let addr = format!("/ip4/{ip}/tcp/9222/p2p/{peer_id}").parse().unwrap();
@@ -436,7 +436,7 @@ fn test_addr_outside_allowed_subnets_is_not_dialed() {
 /// `opp2p_connectPeer`, by that last IP too.
 #[cfg(test)]
 #[rstest::rstest]
-#[case::outside_allowed_subnets(|| gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()]))]
+#[case::outside_allowed_subnets(|| gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into()))]
 #[case::blocked_address(|| {
     let mut gate = gate::Behaviour::default();
     gate.block_addr("192.168.0.1".parse::<IpAddr>().unwrap().into());

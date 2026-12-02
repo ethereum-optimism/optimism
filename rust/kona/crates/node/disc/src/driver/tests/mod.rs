@@ -28,8 +28,8 @@ fn record_filter(table_filter: fn(&Enr) -> bool, allowed_subnets: &[&str]) -> Re
     RecordFilter::new(table_filter, subnets(allowed_subnets), discv5::IpMode::Ip4)
 }
 
-/// Parses each of `subnets`.
-fn subnets(subnets: &[&str]) -> Vec<kona_peers::CanonicalNet> {
+/// The subnets given, parsed.
+fn subnets(subnets: &[&str]) -> kona_peers::AllowedSubnets {
     subnets.iter().map(|subnet| subnet.parse().expect("a valid subnet")).collect()
 }
 

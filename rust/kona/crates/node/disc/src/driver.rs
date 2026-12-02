@@ -5,7 +5,7 @@ use derive_more::Debug;
 use discv5::{Config, Discv5, Enr, NodeContact, kbucket::NodeStatus};
 use enr::NodeId;
 use kona_peers::{
-    BootNode, BootNodes, BootStore, BootStoreEntry, BootStoreError, CanonicalNet, EnrValidation,
+    AllowedSubnets, BootNode, BootNodes, BootStore, BootStoreEntry, BootStoreError, EnrValidation,
     peer_id_to_node_id,
 };
 use libp2p::{Multiaddr, multiaddr::Protocol};
@@ -143,13 +143,13 @@ impl Discv5Driver {
 
     /// Instantiates a new [`Discv5Driver`]. `table_filter` must be the one `disc` was built with,
     /// as the driver also drops the saved records it rejects. It uses only records whose address
-    /// discovery contacts is in `allowed_subnets`, or every record if it is empty. `disc` should
+    /// discovery contacts `allowed_subnets` allows. `disc` should
     /// be built with `report_discovered_peers` off, as [`Discv5Builder`] does: the driver doesn't
     /// use those reports, and they can push the events it does use out of discv5's event channel.
     pub fn new(
         disc: Discv5,
         table_filter: fn(&Enr) -> bool,
-        allowed_subnets: Vec<CanonicalNet>,
+        allowed_subnets: AllowedSubnets,
         interval: Duration,
         chain_id: u64,
         bootstore: BootStore,

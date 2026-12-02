@@ -87,3 +87,57 @@ impl fmt::Display for CanonicalNet {
         self.0.fmt(f)
     }
 }
+
+/// The subnets that a node connects in, as `--p2p.netrestrict` lists them. With no subnets, it
+/// connects with every address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowedSubnets(Vec<CanonicalNet>);
+
+impl AllowedSubnets {
+    /// Returns whether `ip` is in one of the subnets, or there are none.
+    pub fn allows(&self, ip: &CanonicalIp) -> bool {
+        self.is_unrestricted() || self.0.iter().any(|subnet| subnet.contains(ip))
+    }
+
+    /// Returns whether there are no subnets, so that every address is allowed, even none.
+    pub const fn is_unrestricted(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<CanonicalNet>> for AllowedSubnets {
+    fn from(subnets: Vec<CanonicalNet>) -> Self {
+        Self(subnets)
+    }
+}
+
+impl FromIterator<CanonicalNet> for AllowedSubnets {
+    fn from_iter<I: IntoIterator<Item = CanonicalNet>>(subnets: I) -> Self {
+        Self(subnets.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::no_subnets(&[], "192.168.0.1", true)]
+    #[case::v4_inside(&["10.0.0.0/8", "172.16.0.0/12"], "172.16.0.1", true)]
+    #[case::v4_outside(&["10.0.0.0/8", "172.16.0.0/12"], "192.168.0.1", false)]
+    #[case::mapped_ip_inside(&["10.0.0.0/8"], "::ffff:10.0.0.1", true)]
+    #[case::mapped_subnet(&["::ffff:10.0.0.0/104"], "10.0.0.1", true)]
+    #[case::v6_inside(&["2001:db8::/32"], "2001:db8::1", true)]
+    #[case::v6_outside(&["2001:db8::/32"], "10.0.0.1", false)]
+    #[case::v6_everything_without_v4(&["::/0"], "10.0.0.1", false)]
+    fn test_allowed_subnets_allows(
+        #[case] subnets: &[&str],
+        #[case] ip: &str,
+        #[case] expected: bool,
+    ) {
+        let allowed: AllowedSubnets =
+            subnets.iter().map(|subnet| subnet.parse().unwrap()).collect();
+        assert_eq!(allowed.allows(&ip.parse().unwrap()), expected);
+    }
+}

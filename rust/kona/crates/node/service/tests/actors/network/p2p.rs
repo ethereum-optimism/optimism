@@ -739,7 +739,7 @@ async fn test_node_connects_only_in_its_allowed_subnets(
     let mut builder = TestNetworkBuilder::new();
     let node_1 = builder.build(vec![]).await;
     let enr_1 = node_1.peer_enr().await?;
-    let mut builder = builder.with_next_allowed_subnets(vec![allowed_subnet.parse()?]);
+    let mut builder = builder.with_next_allowed_subnets(vec![allowed_subnet.parse()?].into());
     let node_2 = builder.build(vec![enr_1.clone()]).await;
 
     if connects {

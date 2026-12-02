@@ -4,7 +4,7 @@ use alloy_primitives::Address;
 use kona_disc::LocalNode;
 use kona_genesis::RollupConfig;
 use kona_gossip::{GaterConfig, PeerAddr};
-use kona_peers::{BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring, PeerScoreLevel};
+use kona_peers::{AllowedSubnets, BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
 use kona_sources::BlockSigner;
 use libp2p::identity::Keypair;
 use std::{fmt, str::FromStr};
@@ -48,8 +48,8 @@ pub struct NetworkConfig {
     /// The peers to dial at startup and keep connected.
     pub static_peers: Vec<PeerAddr>,
     /// The subnets the node connects with, in either direction, and uses discovered records in,
-    /// as op-node's `--p2p.netrestrict`. Empty allows every address.
-    pub allowed_subnets: Vec<CanonicalNet>,
+    /// as op-node's `--p2p.netrestrict`.
+    pub allowed_subnets: AllowedSubnets,
     /// The [`RollupConfig`].
     pub rollup_config: RollupConfig,
     /// Signs the sequencer's blocks for gossip. Required in sequencer mode. It is used by the

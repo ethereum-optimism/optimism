@@ -2,7 +2,7 @@
 
 use alloy_primitives::Address;
 use kona_genesis::RollupConfig;
-use kona_peers::{CanonicalNet, PeerMonitoring, PeerScoreLevel};
+use kona_peers::{AllowedSubnets, PeerMonitoring, PeerScoreLevel};
 use libp2p::{
     Multiaddr, PeerId, SwarmBuilder,
     core::{muxing::StreamMuxerBox, transport::Boxed},
@@ -75,8 +75,8 @@ pub struct GossipDriverBuilder {
     transport: GossipTransport,
     /// The peers to dial at startup and keep connected.
     static_peers: Vec<PeerAddr>,
-    /// The subnets the swarm may connect with. Empty allows every address.
-    allowed_subnets: Vec<CanonicalNet>,
+    /// The subnets the swarm may connect with.
+    allowed_subnets: AllowedSubnets,
 }
 
 impl GossipDriverBuilder {
@@ -103,7 +103,7 @@ impl GossipDriverBuilder {
             topic_scoring: false,
             transport: GossipTransport::default(),
             static_peers: Vec::new(),
-            allowed_subnets: Vec::new(),
+            allowed_subnets: AllowedSubnets::default(),
         }
     }
 
@@ -132,9 +132,9 @@ impl GossipDriverBuilder {
     }
 
     /// Restricts the swarm's connections, inbound and outbound, to IP addresses in
-    /// `allowed_subnets`, as op-node's `--p2p.netrestrict` restricts its discovery. An empty list
-    /// restricts nothing, as by default.
-    pub fn with_allowed_subnets(mut self, allowed_subnets: Vec<CanonicalNet>) -> Self {
+    /// `allowed_subnets`, as op-node's `--p2p.netrestrict` restricts its discovery. By default, it
+    /// connects with every address.
+    pub fn with_allowed_subnets(mut self, allowed_subnets: AllowedSubnets) -> Self {
         self.allowed_subnets = allowed_subnets;
         self
     }
@@ -421,7 +421,7 @@ pub(crate) mod tests {
     #[test]
     fn test_build_restricts_the_gate_to_the_allowed_subnets() {
         let driver = memory_driver_builder()
-            .with_allowed_subnets(vec!["10.0.0.0/8".parse().unwrap()])
+            .with_allowed_subnets(vec!["10.0.0.0/8".parse().unwrap()].into())
             .build()
             .expect("build gossip driver");
 

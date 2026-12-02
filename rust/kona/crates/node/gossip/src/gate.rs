@@ -10,7 +10,7 @@
 //!   peer, and then each of its addresses, against the gate [`Behaviour`].
 
 use crate::DialError;
-use kona_peers::{CanonicalIp, CanonicalNet};
+use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet};
 use libp2p::{
     Multiaddr, PeerId,
     core::{Endpoint, transport::PortUse},
@@ -105,14 +105,13 @@ pub struct Behaviour {
     /// counts, and is removed when the next ban is added.
     banned_peers: HashMap<PeerId, Instant>,
     /// The subnets connections are allowed with, in either direction, as op-node's
-    /// `--p2p.netrestrict`. Empty allows every address. Fixed when the gate is made.
-    allowed_subnets: Vec<CanonicalNet>,
+    /// `--p2p.netrestrict`. Fixed when the gate is made.
+    allowed_subnets: AllowedSubnets,
 }
 
 impl Behaviour {
-    /// Returns a gate that refuses every IP address outside `allowed_subnets`. An empty list
-    /// refuses none.
-    pub fn restricted_to(allowed_subnets: Vec<CanonicalNet>) -> Self {
+    /// Returns a gate that refuses every IP address that `allowed_subnets` doesn't allow.
+    pub fn restricted_to(allowed_subnets: AllowedSubnets) -> Self {
         Self { allowed_subnets, ..Self::default() }
     }
 
@@ -212,7 +211,7 @@ impl Behaviour {
         if self.is_in_blocked_subnet(&ip) {
             return Err(DialError::SubnetBlocked { ip });
         }
-        if !self.is_in_allowed_subnets(&ip) {
+        if !self.allowed_subnets.allows(&ip) {
             return Err(DialError::OutsideAllowedSubnets { ip });
         }
         Ok(())
@@ -221,12 +220,6 @@ impl Behaviour {
     /// Returns whether an IP address lies in a blocked subnet.
     pub fn is_in_blocked_subnet(&self, ip: &CanonicalIp) -> bool {
         self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
-    }
-
-    /// Returns whether an IP address lies in an allowed subnet, or no subnets are listed.
-    pub fn is_in_allowed_subnets(&self, ip: &CanonicalIp) -> bool {
-        self.allowed_subnets.is_empty() ||
-            self.allowed_subnets.iter().any(|subnet| subnet.contains(ip))
     }
 
     /// Counts an inbound connection the gate refuses, by its reason, and wraps the refusal for
@@ -397,10 +390,9 @@ mod tests {
         remote: (&str, bool),
     ) {
         let (ip, allowed) = remote;
-        let mut gate = Behaviour::restricted_to(vec![
-            "10.0.0.0/8".parse().unwrap(),
-            "2001:db8::/32".parse().unwrap(),
-        ]);
+        let mut gate = Behaviour::restricted_to(
+            vec!["10.0.0.0/8".parse().unwrap(), "2001:db8::/32".parse().unwrap()].into(),
+        );
         let remote = Multiaddr::empty()
             .with(Protocol::from(ip.parse::<IpAddr>().unwrap()))
             .with(Protocol::Tcp(40000));
@@ -420,7 +412,7 @@ mod tests {
     /// `--p2p.netrestrict` to an empty value allows no address.
     #[test]
     fn test_no_allowed_subnets_allow_every_address() {
-        let gate = Behaviour::restricted_to(Vec::new());
+        let gate = Behaviour::restricted_to(AllowedSubnets::default());
         for ip in ["10.0.0.1", "8.8.8.8", "::1", "2001:db8::1"] {
             assert!(gate.check_ip(ip.parse().unwrap()).is_ok(), "{ip}");
         }
@@ -432,7 +424,7 @@ mod tests {
     #[case::address(|gate: &mut Behaviour| gate.block_addr("10.0.0.1".parse().unwrap()))]
     #[case::subnet(|gate: &mut Behaviour| gate.block_subnet("10.0.0.0/24".parse().unwrap()))]
     fn test_blocks_apply_inside_the_allowed_subnets(#[case] block: fn(&mut Behaviour)) {
-        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()]);
+        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
         block(&mut gate);
 
         let refusal = gate.check_ip("10.0.0.1".parse().unwrap());
@@ -451,7 +443,7 @@ mod tests {
     /// which is allowed, as by blocks.
     #[test]
     fn test_allowed_subnets_allow_addresses_without_ip() {
-        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()]);
+        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
         let remote = Multiaddr::empty().with(Protocol::Memory(1));
         let refusal = Hook::PendingInbound.ask(&mut gate, &remote);
         assert!(refusal.is_none(), "{refusal:?}");
@@ -491,7 +483,7 @@ mod tests {
     #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr("10.0.0.1".parse().unwrap()))]
     #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet("10.0.0.0/8".parse().unwrap()))]
     #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
-        *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()])
+        *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
     })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,

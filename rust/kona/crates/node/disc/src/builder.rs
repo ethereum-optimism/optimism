@@ -2,7 +2,7 @@
 
 use discv5::{Config, Discv5, Enr, ListenConfig};
 use enr::k256;
-use kona_peers::{BootNodes, BootStore, BootStoreFile, CanonicalNet, OpStackEnr};
+use kona_peers::{AllowedSubnets, BootNodes, BootStore, BootStoreFile, OpStackEnr};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -181,8 +181,8 @@ pub struct Discv5Builder {
     store_interval: Option<Duration>,
     /// Whether to hand the saved records to the gossip layer, see [`Discv5Driver::forward`].
     forward: bool,
-    /// The subnets the driver uses records in. Empty allows every address.
-    allowed_subnets: Vec<CanonicalNet>,
+    /// The subnets the driver uses records in.
+    allowed_subnets: AllowedSubnets,
 }
 
 impl Discv5Builder {
@@ -198,7 +198,7 @@ impl Discv5Builder {
             bootnodes: BootNodes::default(),
             store_interval: None,
             forward: true,
-            allowed_subnets: Vec::new(),
+            allowed_subnets: AllowedSubnets::default(),
         }
     }
 
@@ -248,9 +248,9 @@ impl Discv5Builder {
     /// Restricts the records the driver uses to those whose address discovery contacts is in
     /// `allowed_subnets`, as op-node's `--p2p.netrestrict`: it neither keeps nor saves the
     /// bootnodes outside them, nor dials nor saves the nodes outside them it has a session with,
-    /// and removes the saved records outside them at startup. An empty list restricts nothing, as
-    /// by default.
-    pub fn with_allowed_subnets(mut self, allowed_subnets: Vec<CanonicalNet>) -> Self {
+    /// and removes the saved records outside them at startup. By default, it uses records at any
+    /// address.
+    pub fn with_allowed_subnets(mut self, allowed_subnets: AllowedSubnets) -> Self {
         self.allowed_subnets = allowed_subnets;
         self
     }

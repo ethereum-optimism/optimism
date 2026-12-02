@@ -16,7 +16,8 @@ use kona_genesis::RollupConfig;
 use kona_gossip::{ConnectionGater, GaterConfig, PeerAddr};
 use kona_node_service::{IpVotes, NetworkConfig};
 use kona_peers::{
-    BootNode, BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring, PeerScoreLevel,
+    AllowedSubnets, BootNode, BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring,
+    PeerScoreLevel,
 };
 use kona_providers_alloy::{AlloyChainProvider, AlloyChainProviderError, BlockLabel};
 use libp2p::{identity::Keypair, multiaddr::Protocol};
@@ -464,10 +465,10 @@ impl P2PArgs {
     /// Returns whether a static peer given by IP is outside the allowed subnets, so that gossip
     /// never connects with it. One given by DNS name is checked when it is dialed.
     fn has_static_peer_outside_allowed_subnets(&self) -> bool {
-        let gate = kona_gossip::gate::Behaviour::restricted_to(self.allowed_subnets.clone());
+        let allowed_subnets = AllowedSubnets::from(self.allowed_subnets.clone());
         self.static_peers.iter().any(|peer| {
             ConnectionGater::ip_from_addr(peer.addr())
-                .is_some_and(|ip| !gate.is_in_allowed_subnets(&ip))
+                .is_some_and(|ip| !allowed_subnets.allows(&ip))
         })
     }
 
@@ -659,7 +660,7 @@ impl P2PArgs {
             },
             bootnodes,
             static_peers: self.static_peers,
-            allowed_subnets: self.allowed_subnets,
+            allowed_subnets: self.allowed_subnets.into(),
             rollup_config: config.clone(),
             gossip_signer: self.signer.config(args)?,
         })
@@ -1239,9 +1240,12 @@ mod tests {
     /// The subnets reach the network config, which hands them to both gossip and discovery.
     #[tokio::test]
     async fn test_netrestrict_reaches_network_config() {
-        assert!(network_config(&[]).await.allowed_subnets.is_empty());
+        assert!(network_config(&[]).await.allowed_subnets.is_unrestricted());
         let config = network_config(&["--p2p.netrestrict", "10.0.0.0/8"]).await;
-        assert_eq!(config.allowed_subnets, vec!["10.0.0.0/8".parse().unwrap()]);
+        assert_eq!(
+            config.allowed_subnets,
+            AllowedSubnets::from(vec!["10.0.0.0/8".parse().unwrap()])
+        );
     }
 
     /// The node warns about a static peer outside the allowed subnets, which gossip never connects

@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use discv5::{Enr, IpMode};
-use kona_peers::{CanonicalIp, CanonicalNet};
+use kona_peers::AllowedSubnets;
 
 /// A [`discv5::Config::table_filter`] that accepts a record only if it has an IP address, and all
 /// its IP addresses are public: none is unspecified, "this network", loopback, private,
@@ -32,18 +32,18 @@ pub fn public_only(enr: &Enr) -> bool {
 pub(crate) struct RecordFilter {
     /// discv5's table filter, which must be the one discv5 was built with.
     table_filter: fn(&Enr) -> bool,
-    /// The subnets the driver uses records in. Empty allows every address.
-    allowed_subnets: Vec<CanonicalNet>,
+    /// The subnets the driver uses records in.
+    allowed_subnets: AllowedSubnets,
     /// discv5's IP mode, which decides the address of a record that discovery contacts.
     ip_mode: IpMode,
 }
 
 impl RecordFilter {
     /// Returns a filter for a driver whose discv5 was built with `table_filter` and runs in
-    /// `ip_mode`, that uses records only in `allowed_subnets`, or in any subnet if it is empty.
+    /// `ip_mode`, that uses records only where `allowed_subnets` allows.
     pub(crate) const fn new(
         table_filter: fn(&Enr) -> bool,
-        allowed_subnets: Vec<CanonicalNet>,
+        allowed_subnets: AllowedSubnets,
         ip_mode: IpMode,
     ) -> Self {
         Self { table_filter, allowed_subnets, ip_mode }
@@ -54,19 +54,15 @@ impl RecordFilter {
         (self.table_filter)(enr) && self.is_in_allowed_subnets(enr)
     }
 
-    /// Returns whether the address discovery would contact `enr` at is in the allowed subnets, or
-    /// none are listed. That is the one geth checks too: a dual-stack record whose other address
-    /// is outside them is still accepted. A record discovery can't contact is accepted only if
-    /// no subnets are listed.
+    /// Returns whether the allowed subnets allow the address discovery would contact `enr` at.
+    /// That is the one geth checks too: a dual-stack record whose other address is outside them
+    /// is still accepted. A record discovery can't contact is accepted only if no subnets are
+    /// listed.
     fn is_in_allowed_subnets(&self, enr: &Enr) -> bool {
-        if self.allowed_subnets.is_empty() {
-            return true;
-        }
-        let Some(socket) = self.ip_mode.get_contactable_addr(enr) else {
-            return false;
-        };
-        let ip = CanonicalIp::from(socket.ip());
-        self.allowed_subnets.iter().any(|subnet| subnet.contains(&ip))
+        self.ip_mode.get_contactable_addr(enr).map_or_else(
+            || self.allowed_subnets.is_unrestricted(),
+            |socket| self.allowed_subnets.allows(&socket.ip().into()),
+        )
     }
 }
 
@@ -262,7 +258,7 @@ mod tests {
     #[test]
     fn test_record_filter_applies_the_table_filter_inside_the_allowed_subnets() {
         let filter =
-            RecordFilter::new(public_only, vec!["10.0.0.0/8".parse().unwrap()], IpMode::Ip4);
+            RecordFilter::new(public_only, vec!["10.0.0.0/8".parse().unwrap()].into(), IpMode::Ip4);
         assert!(!filter.accepts(&contactable_at(Some("10.0.0.1"), None)));
     }
 }
