@@ -115,6 +115,12 @@ main's CI actually validated.
    grep -nE '<OLD_TAG>|<OLD_REV>|github.com/<OLD_OWNER>/reth' Cargo.toml  # no matches
    ```
 
+   When the pin moves to a repository not yet listed under `[sources]
+   allow-git` in `rust/deny.toml` (e.g. from the fork back to upstream
+   `https://github.com/paradigmxyz/reth`), add it there, and drop the old
+   repository once nothing resolves from it; `just deny` rejects unlisted git
+   sources and warns on unused ones.
+
    If patches survive, pin the fork tag from step 2 with
    `tag = "op-<base>-<n>"` (or a temporary `rev`, see
    [Pinning a fork change](#pinning-a-fork-change)). Verify every reth

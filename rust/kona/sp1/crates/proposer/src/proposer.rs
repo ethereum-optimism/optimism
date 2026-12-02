@@ -5047,9 +5047,9 @@ impl PrestateCache {
         }
     }
 
-    /// The loaded programs for `prestate`, if present. The defend path
-    /// proves with these.
-    pub async fn programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
+    /// Test-only: the loaded programs for `prestate`, if present.
+    #[cfg(test)]
+    pub(crate) async fn programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
         self.programs.read().await.get(&prestate).map(|entry| entry.programs.clone())
     }
 
