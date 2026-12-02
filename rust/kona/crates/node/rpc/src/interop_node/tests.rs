@@ -323,6 +323,36 @@ async fn the_block_read_last_is_answered_by_its_hash_without_reading_its_receipt
     assert_eq!(again, first);
 }
 
+/// A read whose caller gave up, as a request whose client timed out does, goes on to the end, so
+/// the client asking again is answered from that read rather than read the receipts again.
+#[tokio::test(start_paused = true)]
+async fn a_read_whose_caller_gave_up_answers_the_next_request() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+    let header = l2_header(3);
+    let hash = header.hash_slow();
+    node.transport.expect_params(
+        "eth_getBlockByHash",
+        json!([hash, false]),
+        rpc_block_with_hashes(header, vec![transaction(0)]),
+    );
+    node.transport.expect_with_delay(
+        "eth_getBlockReceipts",
+        vec![rpc_receipt(hash, transaction(0), vec![plain_log(0)])],
+        Duration::from_secs(10),
+    );
+
+    let gave_up = tokio::time::timeout(
+        Duration::from_secs(1),
+        node.rpc.logs_at(BlockRef::Hash(hash), vec![0]),
+    )
+    .await;
+    let logs = node.rpc.logs_at(BlockRef::Hash(hash), vec![0]).await.unwrap();
+
+    node.transport.assert_finished();
+    assert!(gave_up.is_err());
+    assert_eq!(logs.logs, vec![initiating_log(0)]);
+}
+
 /// A block named by number is read again each time, as the execution layer's block at a height
 /// can change.
 #[tokio::test]

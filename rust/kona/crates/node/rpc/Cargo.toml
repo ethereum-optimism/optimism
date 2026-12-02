@@ -45,7 +45,7 @@ derive_more = { workspace = true, default-features = false, features = [
     "std",
 ] }
 async-trait.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 ipnet = { workspace = true }
 enr.workspace = true
 

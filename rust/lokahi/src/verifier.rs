@@ -118,7 +118,9 @@ impl Verifier {
     ///
     /// A round has no deadline of its own: each request to a source or to L1 has one, so a
     /// hanging RPC fails the round, while a round with many requests, as for a block with many
-    /// executing messages, is never cut off before it can advance.
+    /// executing messages, is not cut off for their number. A single request can still take
+    /// longer than its deadline, as the first read of a block with very many logs can; the source
+    /// node finishes that read and answers the next round's request from it.
     pub(crate) async fn run(self) -> Result<(), Wait> {
         let mut last_wait = None;
         loop {
