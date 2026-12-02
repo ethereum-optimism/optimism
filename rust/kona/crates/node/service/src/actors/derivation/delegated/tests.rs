@@ -215,6 +215,9 @@ async fn first_poll_rejects_status_behind_engine_finality(
 
     assert_eq!(harness.forwarded(), forwarded_if(accepted, &status));
     assert_eq!(harness.current_l1.borrow().is_some(), accepted);
+    // Only a finalized block above the engine's needs the delegate's block at that height.
+    let expected_lookups = u32::from(finalized_l2.block_info.number > 15);
+    assert_eq!(harness.delegate.block_lookups(), expected_lookups);
 }
 
 /// Once the engine applies a forwarded finalized block, a status whose finalized block is behind
@@ -264,6 +267,127 @@ async fn poll_accepts_status_after_engine_skipped_forwarded_finality(
     harness.actor.step().await.unwrap();
 
     assert_eq!(harness.forwarded(), forwarded_for(&canonical_status));
+}
+
+/// A delegate whose finalized block is above the engine's is asked for its block at the engine's
+/// finalized height. With the engine's finalized block there, its status is forwarded. With
+/// another block there, its chain forked below the engine's finality, and its status is rejected
+/// whole before the execution layer can make its head canonical. When it cannot serve the block,
+/// its status is forwarded for the execution layer to judge.
+#[rstest]
+#[case::on_the_engine_chain(Some(l2_block(15, FINALIZED_ORIGIN)), true)]
+#[case::forked_below_engine_finality(Some(conflicting(l2_block(15, FINALIZED_ORIGIN))), false)]
+#[case::lookup_failed(None, true)]
+#[tokio::test(start_paused = true)]
+async fn poll_checks_the_delegate_chain_at_the_engine_finalized_height(
+    #[case] delegate_block_at_engine_finality: Option<L2BlockInfo>,
+    #[case] accepted: bool,
+) {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone())]);
+    if let Some(block) = delegate_block_at_engine_finality {
+        harness.delegate.has_block(block.block_info.id());
+    }
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_if(accepted, &status));
+    assert_eq!(harness.current_l1.borrow().is_some(), accepted);
+    assert_eq!(harness.delegate.block_lookups(), 1);
+}
+
+/// A block's ancestors never change, so a delegate is asked once for each finalized block it
+/// reports above the engine's finalized head, not on every poll.
+#[tokio::test(start_paused = true)]
+async fn delegate_is_asked_once_for_each_finalized_block() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let next_status = with_finalized_l2(l2_block(17, FINALIZED_ORIGIN));
+    let mut harness =
+        Harness::new([Ok(status.clone()), Ok(status.clone()), Ok(next_status.clone())]);
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    for _ in 0..2 {
+        harness.actor.step().await.unwrap();
+        assert_eq!(harness.forwarded(), forwarded_for(&status));
+        assert_eq!(harness.delegate.block_lookups(), 1);
+    }
+
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&next_status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// A proof covers the engine's finalized block it was made for. After a reset lowers that block
+/// from 15 to 14, as when the execution layer's finalized label lags the engine's, the same
+/// delegate finalized block is looked up again, at the new height.
+#[tokio::test(start_paused = true)]
+async fn lowered_engine_finality_is_checked_again() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone()), Ok(status.clone())]);
+    harness.delegate.has_block(l2_block(14, FINALIZED_ORIGIN).block_info.id());
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 1);
+
+    harness.publish_engine_sync_state(engine_finalized_at(l2_block(14, FINALIZED_ORIGIN)));
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// A delegate on a chain without the engine's finalized block is asked again on every poll, so
+/// its status is forwarded as soon as it is back on the engine's chain.
+#[tokio::test(start_paused = true)]
+async fn delegate_back_on_the_engine_chain_is_forwarded_again() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone()), Ok(status.clone())]);
+    harness.delegate.has_block(conflicting(l2_block(15, FINALIZED_ORIGIN)).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), Vec::new());
+
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// Behind a load balancer, backend A, on a chain forked below the engine's finalized block 15,
+/// answers the status polls, while backend B, on the engine's chain, answers the lookups at 15.
+/// A lookup that B answers proves nothing about A's chain, so A's status is never forwarded, and
+/// no poll skips the lookup on the strength of an earlier one. B's own status, which comes with
+/// its answer, is forwarded instead.
+#[tokio::test(start_paused = true)]
+async fn status_from_a_backend_off_the_engine_chain_is_never_forwarded() {
+    let forked_status = SyncStatus {
+        unsafe_l2: conflicting(l2_block(25, SAFE_ORIGIN)),
+        ..sync_status(
+            canonical_l1_block(CURRENT_L1),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(16, FINALIZED_ORIGIN)),
+        )
+    };
+    let healthy_status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(forked_status.clone()), Ok(forked_status)]);
+    harness.delegate.has_block_reporting(
+        l2_block(15, FINALIZED_ORIGIN).block_info.id(),
+        healthy_status.clone(),
+    );
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    for lookups in 1..=2 {
+        harness.actor.step().await.unwrap();
+
+        assert_eq!(harness.forwarded(), forwarded_for(&healthy_status));
+        assert_eq!(harness.delegate.block_lookups(), lookups);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

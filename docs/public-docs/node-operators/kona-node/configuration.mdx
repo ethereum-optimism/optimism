@@ -260,7 +260,7 @@ With `--l2-follow-source`, `kona-node` runs as a
 
 | Flag | Env | Description | Default |
 |------|-----|-------------|---------|
-| `--l2-follow-source <URL>` (alias `--l2.follow.source`) | `KONA_NODE_L2_FOLLOW_SOURCE` | RPC URL of an OP Stack consensus client exposing `optimism_syncStatus`. When set, `kona-node` derives nothing itself and follows that client's safe and finalized heads instead. Cannot be combined with `--safedb.path`. | - |
+| `--l2-follow-source <URL>` (alias `--l2.follow.source`) | `KONA_NODE_L2_FOLLOW_SOURCE` | RPC URL of an OP Stack consensus client exposing `optimism_syncStatus` and `optimism_outputAtBlock`. When set, `kona-node` derives nothing itself and follows that client's safe and finalized heads instead. Cannot be combined with `--safedb.path`. | - |
 
 Like op-node's follow-source mode, `kona-node` imports the source's local-safe and cross-safe
 heads separately. The local-safe head is the block the execution client must have, or sync to,
@@ -276,6 +276,19 @@ refuses the update, and `kona-node` resets its engine onto the execution client'
 Before interop both heads are the same block.
 Under interop, `kona-node` verifies no cross-chain dependencies itself, so its safe label is only
 as safe as the source's cross-safe head: the source must verify them.
+
+When the source's finalized block is above the node's, `kona-node` asks the source for its block
+at the node's finalized height with `optimism_outputAtBlock`. If that block is not the node's
+finalized block, the source's chain does not descend from it, and `kona-node` ignores the source's
+heads until it does. The source's own status in that answer, from the same node at the same time,
+is the one followed. If the source cannot serve that block, its heads are sent to the execution
+client unchecked, and `kona_node_follow_source_finality_lookup_failures_total` counts each such
+lookup. That happens behind a proxy that does not allow the method, and on chains before Isthmus,
+or with op-node's `--fetch-withdrawal-root-from-state`, where `optimism_outputAtBlock` needs a state
+proof at the node's finalized block: op-reth serves none by default, and a non-archive op-geth keeps
+about 128 recent states, which the finalized block usually trails. A reset that finds the
+execution client on a chain without its finalized block first restores a forkchoice on that
+block's chain.
 
 ## RPC Trust Flag
 

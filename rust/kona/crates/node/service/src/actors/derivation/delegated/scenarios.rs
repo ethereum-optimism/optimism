@@ -87,6 +87,20 @@ impl TestChain {
         l2_block_info(&test_l2_block(number, parent_hash, 1), &self.config)
     }
 
+    /// One fork that leaves the canonical chain right below `first` and runs to the chain's
+    /// height, indexed by block number like the chain: canonical blocks below `first`, fork
+    /// blocks from it.
+    fn fork_from(&self, first: u64) -> Vec<L2BlockInfo> {
+        let mut infos = self.infos[..first as usize].to_vec();
+        let mut parent_hash = self.block(first - 1).block_info.hash;
+        for number in first..=CHAIN_LENGTH {
+            let block = test_l2_block(number, parent_hash, 1);
+            parent_hash = block.header.hash_slow();
+            infos.push(l2_block_info(&block, &self.config));
+        }
+        infos
+    }
+
     fn el_serves(&self, el: &RpcMock, number: u64) {
         el.expect_block_by_number(number, Some(test_rpc_block(&self.blocks[number as usize])));
     }
@@ -253,6 +267,9 @@ impl DelegatedNode {
             canonical_l1.insert_block(number, l1_block(number));
         }
         let delegate = ScriptedDelegate::lenient();
+        for block in &chain.infos {
+            delegate.has_block(block.block_info.id());
+        }
         let (derivation_origin_tx, derivation_origin) = watch::channel(None);
         let delegate_actor = DelegateDerivationActor::new(
             QueuedDerivationEngineClient::new(engine_requests.clone()),
@@ -456,6 +473,26 @@ async fn safe_and_finalized_progress_by_hash_with_unsafe_production_paused() {
     for (safe, finalized) in [(20, 10), (25, 20), (30, 25)] {
         labels = node.poll_applies_safe_and_finalized(&chain, labels, safe, finalized).await;
     }
+}
+
+/// A delegate whose chain forked below the engine's finalized block is rejected before its heads
+/// reach the EL, which would make them canonical before rejecting them. Once the delegate is back
+/// on the engine's chain, its heads apply.
+#[tokio::test(start_paused = true)]
+async fn delegate_forked_below_engine_finality_never_reaches_the_el() {
+    let chain = TestChain::new();
+    let initial = synced_engine(chain.block(10), chain.block(15), chain.block(30));
+    let mut node = DelegatedNode::start(&chain, initial);
+
+    let fork = chain.fork_from(10);
+    node.delegate.has_block(fork[10].block_info.id());
+    node.delegate_reports(fork[25], fork[20]);
+    node.next_poll().await;
+    node.assert_labels(initial.sync_state).await;
+    node.assert_origin(None);
+
+    node.delegate.has_block(chain.block(10).block_info.id());
+    node.poll_applies_safe_and_finalized(&chain, initial.sync_state, 20, 15).await;
 }
 
 /// A delegated safe head on another branch reorgs the EL onto it: the EL syncs the branch while
