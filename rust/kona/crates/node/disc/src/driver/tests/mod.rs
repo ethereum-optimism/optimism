@@ -1,7 +1,9 @@
 //! Tests for the [`Discv5Driver`], one file per topic, with the helpers they share.
 
 use super::*;
-use crate::test_utils::{TEST_CHAIN_ID, enr_at, enr_at_localhost, enr_signed_with, enr_with};
+use crate::test_utils::{
+    TEST_CHAIN_ID, accept_all, enr_at, enr_at_localhost, enr_signed_with, enr_with, subnets,
+};
 use discv5::{ConfigBuilder, ListenConfig};
 use enr::CombinedKey;
 use kona_genesis::{OP_MAINNET_CHAIN_ID, OP_SEPOLIA_CHAIN_ID};
@@ -17,20 +19,10 @@ mod dial;
 mod lifecycle;
 mod local_enr;
 
-/// A table filter that accepts every record, for the tests of the other rules.
-fn accept_all(_: &Enr) -> bool {
-    true
-}
-
 /// The filter of an IPv4 driver whose discv5 was built with `table_filter`, that uses records
 /// only in `allowed_subnets`, or in any subnet if it is empty.
 fn record_filter(table_filter: fn(&Enr) -> bool, allowed_subnets: &[&str]) -> RecordFilter {
     RecordFilter::new(table_filter, subnets(allowed_subnets), discv5::IpMode::Ip4)
-}
-
-/// The subnets given, parsed.
-fn subnets(subnets: &[&str]) -> kona_peers::AllowedSubnets {
-    subnets.iter().map(|subnet| subnet.parse().expect("a valid subnet")).collect()
 }
 
 /// Builds a driver listening on localhost that does not contact any remote peer.

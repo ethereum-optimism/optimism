@@ -139,7 +139,7 @@ const fn is_public_v6(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{TEST_CHAIN_ID, enr_with};
+    use crate::test_utils::{TEST_CHAIN_ID, accept_all, enr_with, subnets};
     use rstest::rstest;
 
     #[rstest]
@@ -220,10 +220,6 @@ mod tests {
     ) {
         assert_eq!(public_only(&enr_at_ips(ip4, ip6)), expected);
     }
-    /// A table filter that accepts every record, for the tests of the allowed subnets.
-    fn accept_all(_: &Enr) -> bool {
-        true
-    }
 
     /// A record with the given addresses, each with a UDP port, so that discovery can contact it.
     fn contactable_at(ip4: Option<&str>, ip6: Option<&str>) -> Enr {
@@ -270,9 +266,7 @@ mod tests {
         #[case] ip6: Option<&str>,
         #[case] accepted: bool,
     ) {
-        let allowed_subnets =
-            allowed_subnets.iter().map(|subnet| subnet.parse().unwrap()).collect();
-        let filter = RecordFilter::new(accept_all, allowed_subnets, ip_mode);
+        let filter = RecordFilter::new(accept_all, subnets(allowed_subnets), ip_mode);
         // The table filter accepts every record, so only the subnets can reject one.
         let expected = if accepted { Ok(()) } else { Err(Rejection::OutsideAllowedSubnets) };
         assert_eq!(filter.check(&contactable_at(ip4, ip6)), expected);
@@ -288,8 +282,7 @@ mod tests {
         #[case] ip4: &str,
         #[case] expected: Result<(), Rejection>,
     ) {
-        let filter =
-            RecordFilter::new(public_only, vec!["10.0.0.0/8".parse().unwrap()].into(), IpMode::Ip4);
+        let filter = RecordFilter::new(public_only, subnets(&["10.0.0.0/8"]), IpMode::Ip4);
         assert_eq!(filter.check(&contactable_at(Some(ip4), None)), expected);
     }
 }

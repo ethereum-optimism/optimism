@@ -377,19 +377,17 @@ mod tests {
     /// either direction, and those inside are allowed. An IPv4-mapped IPv6 address counts as the
     /// IPv4 address in it.
     #[rstest]
+    #[case::v4_inside("10.0.0.1", None)]
+    #[case::mapped_v4_inside("::ffff:10.0.0.1", None)]
+    #[case::v6_inside("2001:db8::1", None)]
+    #[case::v4_outside("192.168.0.1", Some("outside_allowed_subnets"))]
+    #[case::v6_outside("2001:db9::1", Some("outside_allowed_subnets"))]
     fn test_allowed_subnets_apply_to_every_connection(
+        #[case] ip: &str,
+        #[case] refusal: Option<&str>,
         #[values(Hook::PendingInbound, Hook::EstablishedInbound, Hook::EstablishedOutbound)]
         hook: Hook,
-        #[values(
-            ("10.0.0.1", true),
-            ("::ffff:10.0.0.1", true),
-            ("2001:db8::1", true),
-            ("192.168.0.1", false),
-            ("2001:db9::1", false)
-        )]
-        remote: (&str, bool),
     ) {
-        let (ip, allowed) = remote;
         let mut gate = Behaviour::restricted_to(
             vec!["10.0.0.0/8".parse().unwrap(), "2001:db8::/32".parse().unwrap()].into(),
         );
@@ -397,25 +395,19 @@ mod tests {
             .with(Protocol::from(ip.parse::<IpAddr>().unwrap()))
             .with(Protocol::Tcp(40000));
 
-        let refusal = hook.ask(&mut gate, &remote);
-        if allowed {
-            assert!(refusal.is_none(), "{refusal:?}");
-        } else {
-            assert!(
-                matches!(refusal, Some(DialError::OutsideAllowedSubnets { .. })),
-                "{refusal:?}"
-            );
-        }
+        assert_eq!(hook.ask(&mut gate, &remote).as_ref().map(DialError::reason), refusal);
     }
 
     /// An empty list of allowed subnets restricts nothing, unlike op-node, where setting
     /// `--p2p.netrestrict` to an empty value allows no address.
-    #[test]
-    fn test_no_allowed_subnets_allow_every_address() {
+    #[rstest]
+    #[case::private_v4("10.0.0.1")]
+    #[case::public_v4("8.8.8.8")]
+    #[case::loopback_v6("::1")]
+    #[case::documentation_v6("2001:db8::1")]
+    fn test_no_allowed_subnets_allow_every_address(#[case] ip: &str) {
         let gate = Behaviour::restricted_to(AllowedSubnets::default());
-        for ip in ["10.0.0.1", "8.8.8.8", "::1", "2001:db8::1"] {
-            assert!(gate.check_ip(ip.parse().unwrap()).is_ok(), "{ip}");
-        }
+        assert!(gate.check_ip(ip.parse().unwrap()).is_ok());
     }
 
     /// A block applies inside the allowed subnets: an address in them that is blocked, by itself

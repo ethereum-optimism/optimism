@@ -1234,14 +1234,16 @@ mod tests {
 
     /// An empty entry is an error, as in the other list flags, though geth skips it. An unset or
     /// empty environment variable is no restriction, see `ignore_empty_list_envs`.
-    #[test]
-    fn test_p2p_args_netrestrict_rejects_empty_entries() {
-        for list in ["", ",", "10.0.0.0/8,", "10.0.0.0/8, ,10.0.0.0/8"] {
-            let err = MockCommand::try_parse_from(["test", "--p2p.netrestrict", list])
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("Subnet must not be empty"), "{list:?}: {err}");
-        }
+    #[rstest]
+    #[case::empty("")]
+    #[case::only_comma(",")]
+    #[case::trailing_comma("10.0.0.0/8,")]
+    #[case::blank_between("10.0.0.0/8, ,10.0.0.0/8")]
+    fn test_p2p_args_netrestrict_rejects_empty_entries(#[case] list: &str) {
+        let err = MockCommand::try_parse_from(["test", "--p2p.netrestrict", list])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Subnet must not be empty"), "{err}");
     }
 
     /// Each entry must be a subnet in CIDR notation, with a prefix length, as in op-node.

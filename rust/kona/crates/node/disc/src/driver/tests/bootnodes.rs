@@ -135,16 +135,18 @@ async fn test_bootnode_for_another_chain_is_in_the_table(
 /// would otherwise be a peer the operator ruled out, which gossip would dial, and discovery would
 /// relay. The bootnode and the node are on loopback.
 #[rstest]
+#[case::inside("127.0.0.0/8", true)]
+#[case::outside("10.0.0.0/8", false)]
 #[tokio::test]
 async fn test_bootnode_is_kept_only_in_the_allowed_subnets(
+    #[case] allowed_subnet: &str,
+    #[case] kept: bool,
     #[values(
         |enr: &Enr| BootNode::Enode(loopback_enode(enr)),
         |enr: &Enr| BootNode::Enr(enr.clone())
     )]
     bootnode_as: fn(&Enr) -> BootNode,
-    #[values(("127.0.0.0/8", true), ("10.0.0.0/8", false))] allowed: (&str, bool),
 ) {
-    let (allowed_subnet, kept) = allowed;
     let bootnode = offline_driver().init().await.expect("the bootnode starts");
     let bootnode_enr = bootnode.disc.local_enr();
 
