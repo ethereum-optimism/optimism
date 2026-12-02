@@ -22,7 +22,10 @@ use tokio::{
 };
 use tracing::Instrument;
 
-use crate::{AdvertiseTcpPortError, Discv5Builder, Discv5Handler, HandlerRequest, LocalNode};
+use crate::{
+    AdvertiseTcpPortError, Discv5Builder, Discv5Handler, HandlerRequest, LocalNode,
+    filter::RecordFilter,
+};
 
 /// The number of times to retry starting the [`Discv5`] service, with exponential backoff.
 const START_MAX_RETRIES: usize = 3;
@@ -110,9 +113,9 @@ pub struct Discv5Driver {
     pub bootnodes: BootNodes,
     /// The chain ID of the network.
     pub chain_id: u64,
-    /// discv5's table filter, which saved records must pass too before they are dialed. Not
-    /// public, as it must stay the one discv5 was built with.
-    pub(crate) table_filter: fn(&Enr) -> bool,
+    /// Which records the driver uses, see [`RecordFilter`]. Not public, as its table filter must
+    /// stay the one discv5 was built with.
+    pub(crate) filter: RecordFilter,
     /// The interval to discovery random nodes.
     pub interval: Duration,
     /// Whether to hand the saved records of the peers gossip reached lately to the enr receiver,
@@ -153,7 +156,7 @@ impl Discv5Driver {
         Ok(Self {
             disc,
             chain_id,
-            table_filter,
+            filter: RecordFilter::new(table_filter),
             bootnodes,
             interval,
             forward: true,
@@ -187,7 +190,7 @@ impl Discv5Driver {
     /// discovery. The driver then hands it to gossip, and saves its record in the bootstore, which
     /// dials the same address after a restart. Only a record valid for `chain_id` is dialed.
     ///
-    /// A record that `table_filter` rejects, such as a private one on a node that uses only public
+    /// A record that `filter` rejects, such as a private one on a node that uses only public
     /// addresses, is neither dialed nor saved. Our lookups and bootnodes go through the filter, so
     /// such a session is one the other node started. Refusing the dial doesn't keep the two apart:
     /// that node can dial us, and gossip accepts it. It leaves the dial to the node that saves the
@@ -219,7 +222,7 @@ impl Discv5Driver {
     fn record_to_dial(
         event: discv5::Event,
         chain_id: u64,
-        table_filter: fn(&Enr) -> bool,
+        filter: &RecordFilter,
     ) -> Option<RecordToDial> {
         let (kind, enr, socket) = match event {
             discv5::Event::Discovered(_) => {
@@ -246,8 +249,8 @@ impl Discv5Driver {
             debug!(target: "discovery", event = kind, %socket, "Ignoring a record without a TCP address at the IP its session came from");
             return None;
         }
-        if !table_filter(&enr) {
-            debug!(target: "discovery", event = kind, %socket, "Leaving the dial to a session whose record the table filter rejects");
+        if !filter.accepts(&enr) {
+            debug!(target: "discovery", event = kind, %socket, "Leaving the dial to a session whose record the filter rejects");
             return None;
         }
         Some(RecordToDial { event: kind, enr, socket })
@@ -259,7 +262,7 @@ impl Discv5Driver {
         store: &mut BootStore,
         bootnodes: BootNodes,
         chain_id: u64,
-        table_filter: fn(&Enr) -> bool,
+        filter: &RecordFilter,
         disc: &Discv5,
     ) -> Vec<Enr> {
         let initial_store_length = store.len();
@@ -269,10 +272,10 @@ impl Discv5Driver {
             let res = match bn {
                 BootNode::Enr(enr) => Ok(enr),
                 BootNode::Enode(enode) => {
-                    match accepts_enode(table_filter, &enode) {
+                    match accepts_enode(filter, &enode) {
                         Ok(true) => {}
                         Ok(false) => {
-                            warn!(target: "discovery::bootstrap", %enode, "Ignoring a boot node that the table filter rejects");
+                            warn!(target: "discovery::bootstrap", %enode, "Ignoring a boot node that the filter rejects");
                             continue;
                         }
                         Err(err) => {
@@ -291,8 +294,8 @@ impl Discv5Driver {
 
             // A bootnode given by enode URL may be in the table already, from the session that
             // fetched its record, which skips the table filter: remove the ones not kept.
-            if !table_filter(&enr) {
-                warn!(target: "discovery::bootstrap", ?enr, "Ignoring a boot node that the table filter rejects");
+            if !filter.accepts(&enr) {
+                warn!(target: "discovery::bootstrap", ?enr, "Ignoring a boot node that the filter rejects");
                 disc.remove_node(&enr.node_id());
                 continue;
             }
@@ -401,7 +404,7 @@ impl Discv5Driver {
     /// Same as [`Discv5Driver::start`], but also returns the [`JoinHandle`] of the task.
     fn spawn(mut self) -> (Discv5Handler, tokio::sync::mpsc::Receiver<Enr>, JoinHandle<()>) {
         let chain_id = self.chain_id;
-        let table_filter = self.table_filter;
+        let filter = self.filter;
         let (req_sender, mut req_recv) = channel::<HandlerRequest>(1024);
         let (enr_sender, enr_recv) = channel::<Enr>(ENR_CHANNEL_CAPACITY);
 
@@ -451,19 +454,14 @@ impl Discv5Driver {
             // Evidence from before the restart, dated after it by a clock that ran ahead, would
             // count as reached since, see `forward_saved`.
             store.cap_evidence(started_at);
-            let bootnodes = Self::bootstrap_peers(
-                &mut store,
-                self.bootnodes,
-                chain_id,
-                table_filter,
-                &self.disc,
-            )
-            .await;
+            let bootnodes =
+                Self::bootstrap_peers(&mut store, self.bootnodes, chain_id, &filter, &self.disc)
+                    .await;
 
-            // Step 4: Remove the saved records the table filter rejects: the bootstore may hold
-            // records saved by an earlier version, which didn't check them, or while the filter
-            // allowed more. The file changes at the next sync, once the driver has started.
-            let removed = store.retain(table_filter);
+            // Step 4: Remove the saved records the filter rejects: the bootstore may hold records
+            // saved by an earlier version, which didn't check them, or while the filter allowed
+            // more. The file changes at the next sync, once the driver has started.
+            let removed = store.retain(|enr| filter.accepts(enr));
             if removed > 0 {
                 debug!(target: "discovery", removed, "Removed saved records at addresses discovery doesn't use");
             }
@@ -576,7 +574,7 @@ impl Discv5Driver {
                             expire_at = SystemTime::now().checked_add(self.expiry_interval);
                         }
                         if let Some(RecordToDial { event: kind, enr, socket }) =
-                            Self::record_to_dial(event, chain_id, table_filter)
+                            Self::record_to_dial(event, chain_id, &filter)
                         {
                             debug!(target: "discovery", event = kind, ?enr, "Valid ENR, passing it to gossip to dial");
                             metrics::gauge!(crate::Metrics::DISCOVERY_EVENT, "type" => kind).increment(1);
@@ -679,7 +677,7 @@ fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
         .is_some_and(|socket| socket.ip().to_canonical() == session_ip.to_canonical())
 }
 
-/// Returns whether `table_filter` accepts the address of `enode`, a bootnode's enode URL, so that
+/// Returns whether `filter` accepts the address of `enode`, a bootnode's enode URL, so that
 /// discovery may contact it: it judges a record at that address, signed with a throwaway key.
 ///
 /// Discovery asks an enode bootnode for its record, which starts a session, and discv5 keeps a
@@ -687,7 +685,7 @@ fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
 /// reads the address with the parse `Discv5::request_enr` does, so it judges the one discovery
 /// would contact, and fails with that parse's error for an enode URL discovery can't contact, such
 /// as one with a DNS name or without a UDP port.
-fn accepts_enode(table_filter: fn(&Enr) -> bool, enode: &Multiaddr) -> Result<bool, &'static str> {
+fn accepts_enode(filter: &RecordFilter, enode: &Multiaddr) -> Result<bool, &'static str> {
     let contact = NodeContact::try_from_multiaddr(enode.clone())?;
     let mut record = Enr::builder();
     match contact.socket_addr().ip() {
@@ -696,7 +694,7 @@ fn accepts_enode(table_filter: fn(&Enr) -> bool, enode: &Multiaddr) -> Result<bo
     };
     Ok(record
         .build(&enr::CombinedKey::generate_secp256k1())
-        .is_ok_and(|record| table_filter(&record)))
+        .is_ok_and(|record| filter.accepts(&record)))
 }
 
 /// Saves `store` on a blocking thread, and returns what [`BootStore::sync`] returned, or `None` if

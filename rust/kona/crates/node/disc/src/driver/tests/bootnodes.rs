@@ -20,7 +20,7 @@ fn test_accepts_enode(
 ) {
     let peer_id = libp2p::identity::Keypair::generate_secp256k1().public().to_peer_id();
     let enode = addr.parse::<Multiaddr>().expect("a valid multiaddr").with(Protocol::P2p(peer_id));
-    assert_eq!(accepts_enode(table_filter, &enode).ok(), expected);
+    assert_eq!(accepts_enode(&RecordFilter::new(table_filter), &enode).ok(), expected);
 }
 
 /// The driver should hand gossip its chain's bootnodes at startup, so that gossip dials them
@@ -62,7 +62,7 @@ async fn test_public_only_node_drops_loopback_enode_bootnode() {
         &mut BootStore::in_memory(),
         BootNodes(vec![BootNode::Enode(enode)]),
         node.chain_id,
-        node.table_filter,
+        &node.filter,
         &node.disc,
     )
     .await;
@@ -108,7 +108,7 @@ async fn test_bootnode_for_another_chain_is_in_the_table(
         &mut store,
         BootNodes(vec![bootnode_as(&bootnode_enr)]),
         node.chain_id,
-        node.table_filter,
+        &node.filter,
         &node.disc,
     )
     .await;
@@ -153,7 +153,7 @@ async fn test_enode_bootnode_with_a_record_the_filter_rejects_is_dropped() {
         &mut store,
         BootNodes(vec![BootNode::Enode(loopback_enode(&record))]),
         node.chain_id,
-        node.table_filter,
+        &node.filter,
         &node.disc,
     )
     .await;
@@ -186,7 +186,7 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
         &mut discovery.bootstore,
         discovery.bootnodes,
         OP_SEPOLIA_CHAIN_ID,
-        discovery.table_filter,
+        &discovery.filter,
         &discovery.disc,
     )
     .await;
@@ -265,7 +265,7 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
         &mut discovery.bootstore,
         discovery.bootnodes,
         OP_MAINNET_CHAIN_ID,
-        discovery.table_filter,
+        &discovery.filter,
         &discovery.disc,
     )
     .await;

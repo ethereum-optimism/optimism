@@ -18,6 +18,27 @@ pub fn public_only(enr: &Enr) -> bool {
     ips.iter().any(Option::is_some) && ips.into_iter().flatten().all(is_public)
 }
 
+/// Which records the discovery driver uses: the bootnodes it keeps, the records of the sessions it
+/// dials, and the saved records it keeps. It accepts those discv5's table filter accepts, so that
+/// the driver doesn't use records that discv5 keeps out of its table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RecordFilter {
+    /// discv5's table filter, which must be the one discv5 was built with.
+    table_filter: fn(&Enr) -> bool,
+}
+
+impl RecordFilter {
+    /// Returns a filter for a driver whose discv5 was built with `table_filter`.
+    pub(crate) const fn new(table_filter: fn(&Enr) -> bool) -> Self {
+        Self { table_filter }
+    }
+
+    /// Returns whether the driver may use `enr`.
+    pub(crate) fn accepts(&self, enr: &Enr) -> bool {
+        (self.table_filter)(enr)
+    }
+}
+
 /// Returns whether `ip` can name a host on the public internet, see [`public_only`]. An
 /// IPv4-mapped IPv6 address is judged by the IPv4 address in it.
 const fn is_public(ip: IpAddr) -> bool {
