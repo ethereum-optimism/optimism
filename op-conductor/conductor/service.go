@@ -737,6 +737,7 @@ func (oc *OpConductor) loopAction() {
 	case healthErr, ok := <-oc.healthUpdateCh:
 		if !ok {
 			oc.healthUpdateCh = nil
+			oc.log.Warn("health update channel closed", "last_healthy", oc.healthy.Load())
 			return
 		}
 		oc.handleHealthUpdate(healthErr)

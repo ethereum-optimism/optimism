@@ -79,7 +79,7 @@ var (
 	}
 	RaftElectionTimeout = &cli.DurationFlag{
 		Name:    "raft.election-timeout",
-		Usage:   "Time a candidate waits for votes before starting a new election",
+		Usage:   "Time a candidate waits for votes before starting a new election. Must be at least --raft.heartbeat-timeout.",
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_ELECTION_TIMEOUT"),
 		Value:   time.Second,
 	}

@@ -96,6 +96,8 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 	}
 
 	// NotifyCh delivers every transition in order. LeaderCh may coalesce them.
+	// Raft waits for the receiver, so the observer must stay responsive and
+	// never wait for the conductor's control loop to consume an update.
 	notifications := make(chan bool)
 	rc.NotifyCh = notifications
 

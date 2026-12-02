@@ -51,6 +51,11 @@ func WithHealthMonitor(monitor health.HealthMonitor) Option {
 }
 
 // WithRPCMiddleware adds middleware to the conductor's HTTP JSON-RPC handler.
+// The RPC server enforces its body limit downstream of middleware. Middleware
+// that reads the body must enforce its own limit (for example, with
+// http.MaxBytesReader) and restore the body before forwarding the request.
+// For WebSocket RPC, HTTP middleware sees the upgrade request. Checks on
+// individual WebSocket messages require a separate mechanism.
 func WithRPCMiddleware(middleware func(http.Handler) http.Handler) Option {
 	return func(oc *OpConductor) {
 		if middleware != nil {

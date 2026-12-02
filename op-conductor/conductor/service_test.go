@@ -524,6 +524,23 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterUnhealthySequen
 	s.cons.AssertExpectations(s.T())
 }
 
+func TestClosedHealthChannelRetainsHealthAndWarns(t *testing.T) {
+	logger, captured := testlog.CaptureLogger(t, log.LevelWarn)
+	updates := make(chan error)
+	close(updates)
+	oc := &OpConductor{log: logger, healthUpdateCh: updates, shutdownCtx: t.Context()}
+
+	oc.loopAction()
+
+	require.Nil(t, oc.healthUpdateCh)
+	require.False(t, oc.healthy.Load())
+	require.Len(t, captured.FindLogs(
+		testlog.NewMessageFilter("health update channel closed"),
+		testlog.NewLevelFilter(log.LevelWarn),
+		testlog.NewAttributesFilter("last_healthy", "false"),
+	), 1)
+}
+
 func TestMetricsCollectorsUseConductorRegistry(t *testing.T) {
 	metricer := metrics.NewMetrics()
 	oc := &OpConductor{metrics: metricer}
