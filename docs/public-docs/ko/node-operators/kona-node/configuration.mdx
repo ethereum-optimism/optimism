@@ -277,11 +277,25 @@ RPC 서버는 한 번 시작됩니다. 예기치 않게 중지되면 노드는 �
 
 사용자 지정 rollup 구성은 `--l2-config-file` 플래그로
 지정하거나, `kona-node`가 제공하는 재정의(override) 플래그를 사용해
-특정 값만 재정의할 수 있습니다.
+하드포크 일정을 재정의할 수 있습니다.
 
-재정의 플래그(예: `--canyon-override`)는 `kona-node node --help`를 실행해
-도움말 메뉴에서 확인할 수 있습니다. 현재 지원되는 재정의는
-초 단위의 하드포크 타임스탬프뿐입니다.
+각 포크 재정의 플래그는 로드된 rollup 구성 위에 포크 하나의 활성화
+타임스탬프(초 단위)를 설정합니다. 예를 들어 `--karst-override` 플래그나
+`KONA_NODE_OVERRIDE_KARST` 환경 변수를 사용합니다. op-node의 플래그 이름도
+별칭으로 받으며(예: `--override.karst`), 플래그는 `node` 서브커맨드의
+앞이나 뒤에 둘 수 있습니다. 전체 목록은 `kona-node node --help`를 실행해
+확인할 수 있습니다. Pectra blob schedule의 환경 변수는 op-node의
+`PECTRABLOBSCHEDULE` 표기가 아니라 `KONA_NODE_OVERRIDE_PECTRA_BLOB_SCHEDULE`입니다.
+
+`--keep-karst-upgrade-gas-override`(별칭
+`--override.keep-karst-upgrade-gas`)는 rollup 구성의
+`keep_karst_upgrade_gas`를 재정의합니다. op-node와 마찬가지로 값은 `=`로
+붙여 써야 하며, 값 없이 플래그만 주면 `true`를 뜻합니다.
+
+재정의를 적용한 뒤 `kona-node`는 op-node와 같은 방식으로 하드포크 일정을
+검사하며, 어떤 포크가 이전 포크 없이 또는 이전 포크보다 먼저 예약되었거나,
+Jovian부터는 제네시스 이후에 이전 포크와 같은 시각에 예약되었으면 시작을
+거부합니다.
 
 [scr]: https://github.com/ethereum-optimism/superchain-registry/tree/main
 

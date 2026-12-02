@@ -7,43 +7,94 @@ use kona_genesis::RollupConfig;
 #[derive(Parser, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverrideArgs {
     /// Manually specify the timestamp for the Canyon fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_CANYON")]
+    #[arg(
+        long,
+        visible_alias = "override.canyon",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_CANYON"
+    )]
     pub canyon_override: Option<u64>,
     /// Manually specify the timestamp for the Delta fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_DELTA")]
+    #[arg(long, visible_alias = "override.delta", global = true, env = "KONA_NODE_OVERRIDE_DELTA")]
     pub delta_override: Option<u64>,
     /// Manually specify the timestamp for the Ecotone fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_ECOTONE")]
+    #[arg(
+        long,
+        visible_alias = "override.ecotone",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_ECOTONE"
+    )]
     pub ecotone_override: Option<u64>,
     /// Manually specify the timestamp for the Fjord fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_FJORD")]
+    #[arg(long, visible_alias = "override.fjord", global = true, env = "KONA_NODE_OVERRIDE_FJORD")]
     pub fjord_override: Option<u64>,
     /// Manually specify the timestamp for the Granite fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_GRANITE")]
+    #[arg(
+        long,
+        visible_alias = "override.granite",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_GRANITE"
+    )]
     pub granite_override: Option<u64>,
     /// Manually specify the timestamp for the Holocene fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_HOLOCENE")]
+    #[arg(
+        long,
+        visible_alias = "override.holocene",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_HOLOCENE"
+    )]
     pub holocene_override: Option<u64>,
     /// Manually specify the timestamp for the Isthmus fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_ISTHMUS")]
+    #[arg(
+        long,
+        visible_alias = "override.isthmus",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_ISTHMUS"
+    )]
     pub isthmus_override: Option<u64>,
     /// Manually specify the timestamp for the Jovian fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_JOVIAN")]
+    #[arg(
+        long,
+        visible_alias = "override.jovian",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_JOVIAN"
+    )]
     pub jovian_override: Option<u64>,
     /// Manually specify the timestamp for the Karst fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_KARST")]
+    #[arg(long, visible_alias = "override.karst", global = true, env = "KONA_NODE_OVERRIDE_KARST")]
     pub karst_override: Option<u64>,
     /// Manually specify the timestamp for the pectra blob schedule, overriding the bundled
     /// setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_PECTRA_BLOB_SCHEDULE")]
+    #[arg(
+        long,
+        visible_alias = "override.pectrablobschedule",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_PECTRA_BLOB_SCHEDULE"
+    )]
     pub pectra_blob_schedule_override: Option<u64>,
     /// Manually specify the timestamp for the Lagoon fork, overriding the bundled setting.
-    #[arg(long, env = "KONA_NODE_OVERRIDE_LAGOON")]
+    #[arg(
+        long,
+        visible_alias = "override.lagoon",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_LAGOON"
+    )]
     pub lagoon_override: Option<u64>,
     /// Manually set `keep_karst_upgrade_gas`, overriding the bundled setting. When true, the Karst
     /// activation block's one-time upgrade gas is kept on every later block (for chains that
-    /// activated Karst with the leak baked into their history).
-    #[arg(long, env = "KONA_NODE_OVERRIDE_KEEP_KARST_UPGRADE_GAS")]
+    /// activated Karst with the leak baked into their history). As with op-node's flag, a value
+    /// must be joined with `=`, the flag alone means true, and `1`/`0` work as well as
+    /// `true`/`false`.
+    #[arg(
+        long,
+        visible_alias = "override.keep-karst-upgrade-gas",
+        global = true,
+        env = "KONA_NODE_OVERRIDE_KEEP_KARST_UPGRADE_GAS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     pub keep_karst_upgrade_gas_override: Option<bool>,
 }
 
@@ -60,26 +111,22 @@ impl OverrideArgs {
     pub fn apply(&self, config: RollupConfig) -> RollupConfig {
         let hardforks = kona_genesis::HardForkConfig {
             regolith_time: config.hardforks.regolith_time,
-            canyon_time: self.canyon_override.map(Some).unwrap_or(config.hardforks.canyon_time),
-            delta_time: self.delta_override.map(Some).unwrap_or(config.hardforks.delta_time),
-            ecotone_time: self.ecotone_override.map(Some).unwrap_or(config.hardforks.ecotone_time),
-            fjord_time: self.fjord_override.map(Some).unwrap_or(config.hardforks.fjord_time),
-            granite_time: self.granite_override.map(Some).unwrap_or(config.hardforks.granite_time),
-            holocene_time: self
-                .holocene_override
-                .map(Some)
-                .unwrap_or(config.hardforks.holocene_time),
+            canyon_time: self.canyon_override.or(config.hardforks.canyon_time),
+            delta_time: self.delta_override.or(config.hardforks.delta_time),
+            ecotone_time: self.ecotone_override.or(config.hardforks.ecotone_time),
+            fjord_time: self.fjord_override.or(config.hardforks.fjord_time),
+            granite_time: self.granite_override.or(config.hardforks.granite_time),
+            holocene_time: self.holocene_override.or(config.hardforks.holocene_time),
             pectra_blob_schedule_time: self
                 .pectra_blob_schedule_override
-                .map(Some)
-                .unwrap_or(config.hardforks.pectra_blob_schedule_time),
-            isthmus_time: self.isthmus_override.map(Some).unwrap_or(config.hardforks.isthmus_time),
-            jovian_time: self.jovian_override.map(Some).unwrap_or(config.hardforks.jovian_time),
-            karst_time: self.karst_override.map(Some).unwrap_or(config.hardforks.karst_time),
+                .or(config.hardforks.pectra_blob_schedule_time),
+            isthmus_time: self.isthmus_override.or(config.hardforks.isthmus_time),
+            jovian_time: self.jovian_override.or(config.hardforks.jovian_time),
+            karst_time: self.karst_override.or(config.hardforks.karst_time),
             keep_karst_upgrade_gas: self
                 .keep_karst_upgrade_gas_override
                 .unwrap_or(config.hardforks.keep_karst_upgrade_gas),
-            lagoon_time: self.lagoon_override.map(Some).unwrap_or(config.hardforks.lagoon_time),
+            lagoon_time: self.lagoon_override.or(config.hardforks.lagoon_time),
         };
         RollupConfig { hardforks, ..config }
     }
@@ -124,8 +171,7 @@ mod tests {
             "1750000000",
             "--lagoon-override",
             "1755000000",
-            "--keep-karst-upgrade-gas-override",
-            "true",
+            "--keep-karst-upgrade-gas-override=true",
         ]);
         let config = RollupConfig::default();
         let updated_config = args.override_flags.apply(config);
