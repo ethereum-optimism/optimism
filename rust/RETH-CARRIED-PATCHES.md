@@ -23,6 +23,9 @@ change: add a row for each new pick, and drop a row once the pinned base contain
 | Storage v2 at a nonzero genesis | paradigmxyz/reth#28691 | none yet (2026-11-25) | ethereum-optimism/reth#55 (`op-v2.7.0`), ethereum-optimism/reth#56 (`op-v2.8.1`) |
 | Drop anchor-relative nodes from prefix-set overlays | paradigmxyz/reth#28249 | v2.10.0 | ethereum-optimism/reth#56 (`op-v2.8.1`) |
 | Skip the empty senders static file when sender recovery is fully pruned | paradigmxyz/reth#28598 | none yet (2026-11-25) | ethereum-optimism/reth#56 (`op-v2.8.1`) |
+| [No peer penalty for empty header and body responses](#no-peer-penalty-for-empty-header-and-body-responses) | paradigmxyz/reth#28442 | none yet (2026-12-02) | ethereum-optimism/reth#58 (`op-v2.8.1`) |
+| | paradigmxyz/reth#28858 | none yet (2026-12-02) | ethereum-optimism/reth#58 |
+| [Overlay cursor seek ranges](#overlay-cursor-seek-ranges) | paradigmxyz/reth#28766 | none yet (2026-12-02) | ethereum-optimism/reth#58 (`op-v2.8.1`) |
 | [Masked state trie storage-root test](#masked-state-trie-storage-root-test) | fork-only (`d70cc04`) | never | `op-v2.6.0`, `op-v2.7.0`, ethereum-optimism/reth#56 (`op-v2.8.1`) |
 | [Reverts-required overlay shape test](#reverts-required-overlay-shape-test) | fork-only | never | ethereum-optimism/reth#56 (`op-v2.8.1`) |
 
@@ -56,6 +59,19 @@ paradigmxyz/reth#28253 and paradigmxyz/reth#28314 are hand-ported from evm2. On 
 cherry-pick the upstream commits. Op-reth keeps its own copies of the symbols
 paradigmxyz/reth#27716 and paradigmxyz/reth#28431 patch (`UPSTREAM-MIRROR` tags in
 `rust/op-reth`), so check those mirrors against each pick.
+
+## No peer penalty for empty header and body responses
+
+Pick paradigmxyz/reth#28442 before paradigmxyz/reth#28858, which rewrites the lines it adds
+to the fetcher's `next_best_peer`. On a base up to v2.8.1, cherry-pick both from the current
+branch: its #28858 commit resolves a test import conflict and adds tokio's `test-util`
+feature to `reth-network`'s dev-dependencies, which upstream enabled after v2.8.1.
+
+## Overlay cursor seek ranges
+
+On a base up to v2.8.1, cherry-pick paradigmxyz/reth#28766 from the current branch. Its tests
+use `#[test]` there, because upstream's `#[reth_concurrency::test]` needs a crate those bases
+lack; the non-test code is upstream's.
 
 ## Masked state trie storage-root test
 
