@@ -17,8 +17,9 @@ use jsonrpsee::{
 };
 use kona_engine::{BlockLogs, EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
+use kona_protocol::BlockInfo;
 use kona_safedb::SafeDb;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 /// How often a read is tried before the node answers that its view kept changing.
@@ -31,6 +32,18 @@ pub struct InteropNodeRpc {
     l1_watcher_sender: L1WatcherQuerySender,
     rollup_config: Arc<RollupConfig>,
     history: LocalSafeHistory,
+    /// The block read last. A verifier reads a block's further pages of executing messages, or
+    /// of the logs its messages name, right after the block's first read; they are answered from
+    /// it rather than from the block's receipts again.
+    last_read: Mutex<Option<Arc<ReadBlock>>>,
+}
+
+/// A block with the logs of its receipts and the executing messages they declare.
+#[derive(Debug)]
+struct ReadBlock {
+    block: BlockInfo,
+    logs: Vec<Log>,
+    executing_messages: Vec<ExecutingMessageAt>,
 }
 
 impl InteropNodeRpc {
@@ -43,7 +56,13 @@ impl InteropNodeRpc {
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
         let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
-        Self { engine_state, l1_watcher_sender, rollup_config, history }
+        Self {
+            engine_state,
+            l1_watcher_sender,
+            rollup_config,
+            history,
+            last_read: Mutex::new(None),
+        }
     }
 
     async fn current_l1(&self) -> RpcResult<BlockNumHash> {
@@ -64,19 +83,11 @@ impl InteropNodeRpc {
             return Ok(None);
         };
         let hash = block.block_info.hash;
-        let Some(read) = self
-            .history
-            .engine_client()
-            .block_logs(BlockId::hash(hash))
-            .await
-            .map_err(|error| read_error(BlockRef::Hash(hash), error))?
-        else {
+        let Some(read) = self.read_block(BlockRef::Hash(hash)).await? else {
             warn!(block = ?block.block_info.id(), "Execution layer no longer has a local-safe block");
             return Ok(None);
         };
-        let mut executing_messages = executing_messages(&read.logs);
-        let executing_message_count = executing_messages.len() as u64;
-        executing_messages.truncate(MAX_EXECUTING_MESSAGES);
+        let first_page = read.executing_messages.len().min(MAX_EXECUTING_MESSAGES);
         Ok(Some(LocalSafeBlock {
             number,
             hash,
@@ -84,25 +95,45 @@ impl InteropNodeRpc {
             state_root: output.state_root,
             message_passer_storage_root: output.bridge_storage_root,
             required_l1,
-            executing_message_count,
-            executing_messages,
+            executing_message_count: read.executing_messages.len() as u64,
+            executing_messages: read.executing_messages[..first_page].to_vec(),
         }))
     }
 
-    /// Block `block` with the logs of its receipts, which the execution layer must have.
-    async fn existing_block_logs(&self, block: BlockRef) -> RpcResult<BlockLogs> {
+    /// Block `block` with its logs and executing messages, or `None` if the execution layer does
+    /// not have it. A block named by the hash of the block read last is answered from that read,
+    /// as a block's logs never change.
+    async fn read_block(&self, block: BlockRef) -> RpcResult<Option<Arc<ReadBlock>>> {
         let id = match block {
-            BlockRef::Hash(hash) => BlockId::hash(hash),
+            BlockRef::Hash(hash) => {
+                let last = self.last_read.lock().expect("last read lock").clone();
+                if let Some(last) = last.filter(|last| last.block.hash == hash) {
+                    return Ok(Some(last));
+                }
+                BlockId::hash(hash)
+            }
             BlockRef::Number(number) => BlockId::number(number),
         };
-        self.history
+        let Some(BlockLogs { block, logs }) = self
+            .history
             .engine_client()
             .block_logs(id)
             .await
             .map_err(|error| read_error(block, error))?
-            .ok_or_else(|| {
-                ErrorObject::owned(-32000, format!("block {block:?} not found"), None::<()>)
-            })
+        else {
+            return Ok(None);
+        };
+        let executing_messages = executing_messages(&logs);
+        let read = Arc::new(ReadBlock { block, logs, executing_messages });
+        *self.last_read.lock().expect("last read lock") = Some(read.clone());
+        Ok(Some(read))
+    }
+
+    /// [`Self::read_block`] of a block the execution layer must have.
+    async fn existing_block(&self, block: BlockRef) -> RpcResult<Arc<ReadBlock>> {
+        self.read_block(block).await?.ok_or_else(|| {
+            ErrorObject::owned(-32000, format!("block {block:?} not found"), None::<()>)
+        })
     }
 }
 
@@ -192,18 +223,18 @@ impl InteropNodeApiServer for InteropNodeRpc {
                 None::<()>,
             ));
         }
-        let read = self.existing_block_logs(BlockRef::Hash(block_hash)).await?;
-        let messages = executing_messages(&read.logs);
-        let executing_message_count = messages.len() as u64;
-        let executing_messages = messages
-            .into_iter()
+        let read = self.existing_block(BlockRef::Hash(block_hash)).await?;
+        let executing_messages = read
+            .executing_messages
+            .iter()
             .skip(usize::try_from(from).unwrap_or(usize::MAX))
             .take(max as usize)
+            .cloned()
             .collect();
         Ok(ExecutingMessagesAtResponse {
             number: read.block.number,
             hash: read.block.hash,
-            executing_message_count,
+            executing_message_count: read.executing_messages.len() as u64,
             executing_messages,
         })
     }
@@ -216,7 +247,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
                 None::<()>,
             ));
         }
-        let read = self.existing_block_logs(block).await?;
+        let read = self.existing_block(block).await?;
         indexes.sort_unstable();
         indexes.dedup();
         let logs = indexes

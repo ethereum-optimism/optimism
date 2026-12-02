@@ -55,17 +55,26 @@ pub(crate) fn expect_output_read(
     output: Option<BlockOutput>,
     record: Option<kona_safedb::SafeHeadRecord>,
 ) {
+    expect_slow_output_read(transport, output, record, std::time::Duration::ZERO);
+}
+
+/// [`expect_output_read`] whose last request is answered after `delay`.
+pub(crate) fn expect_slow_output_read(
+    transport: &kona_engine::test_utils::RpcMock,
+    output: Option<BlockOutput>,
+    record: Option<kona_safedb::SafeHeadRecord>,
+    delay: std::time::Duration,
+) {
     if let (Some(output), Some(record)) = (output, record) {
         let target = rpc_block(output);
-        if record.safe_head.number == output.block.block_info.number {
+        let last_check = if record.safe_head.number == output.block.block_info.number {
             expect_canonical_check(transport, &target);
             transport.expect_params(
                 "eth_getBlockByHash",
                 serde_json::json!([record.safe_head.hash, true]),
                 &target,
             );
-            expect_proof(transport, &target, output.output.bridge_storage_root);
-            expect_canonical_check(transport, &target);
+            target.clone()
         } else {
             let recorded_head = fixture_rpc_block(record.safe_head.number);
             expect_canonical_check(transport, &recorded_head);
@@ -74,8 +83,13 @@ pub(crate) fn expect_output_read(
                 serde_json::json!([format!("0x{:x}", output.block.block_info.number), true]),
                 &target,
             );
-            expect_proof(transport, &target, output.output.bridge_storage_root);
-            expect_canonical_check(transport, &recorded_head);
+            recorded_head
+        };
+        expect_proof(transport, &target, output.output.bridge_storage_root);
+        if delay.is_zero() {
+            expect_canonical_check(transport, &last_check);
+        } else {
+            transport.expect_with_delay("eth_getBlockByNumber", &last_check, delay);
         }
     }
 }

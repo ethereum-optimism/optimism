@@ -4,8 +4,8 @@ use super::*;
 use crate::{
     InteropNodeApiServer,
     test_utils::{
-        BlockOutput, GENESIS_TIME, expect_output_read, l1_block, l1_watcher_at, l2_block,
-        l2_header, recorded_transport, timestamp_of,
+        BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block,
+        l1_watcher_at, l2_block, l2_header, recorded_transport, timestamp_of,
     },
 };
 use alloy_primitives::{Address, B256, Bytes, Log, LogData, U256};
@@ -275,6 +275,58 @@ async fn a_block_with_more_executing_messages_than_a_page_is_answered_with_the_f
     assert_eq!(block.executing_messages, first_page);
 }
 
+/// The block read last is answered again from that read when named by its hash: the rest of its
+/// executing messages, the logs its messages name, and the block at its timestamp once more,
+/// whose output is still read against the node's view.
+#[tokio::test]
+async fn the_block_read_last_is_answered_by_its_hash_without_reading_its_receipts_again() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), Some(output(LOCAL_SAFE)));
+    let messages = many_executing_messages(MAX_EXECUTING_MESSAGES as u64 + 1);
+    let header = l2_header(LOCAL_SAFE);
+    let hash = header.hash_slow();
+    expect_logs(&node.transport, header, vec![messages.iter().map(executing_log).collect()]);
+    let record = kona_safedb::SafeHeadRecord {
+        l1: l1_block(120).id(),
+        safe_head: l2_block(LOCAL_SAFE).block_info.id(),
+    };
+    expect_output_read(&node.transport, Some(output(LOCAL_SAFE)), Some(record));
+    let last = MAX_EXECUTING_MESSAGES as u64;
+
+    let first = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
+    let rest = node.rpc.executing_messages_at(hash, last, last).await.unwrap();
+    let logs = node.rpc.logs_at(BlockRef::Hash(hash), vec![last]).await.unwrap();
+    let again = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(
+        rest.executing_messages,
+        vec![ExecutingMessageAt {
+            log_index: last as u32,
+            message: messages[last as usize].clone()
+        }]
+    );
+    assert_eq!(logs.logs.iter().map(|log| log.log_index).collect::<Vec<_>>(), vec![last]);
+    assert_eq!(again, first);
+}
+
+/// A block named by number is read again each time, as the execution layer's block at a height
+/// can change.
+#[tokio::test]
+async fn a_block_named_by_number_is_read_again() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+    let hash = l2_block(3).block_info.hash;
+    for _ in 0..2 {
+        let by_number = ("eth_getBlockByNumber", json!(["0x3", false]));
+        expect_logs_of(&node.transport, l2_header(3), by_number, hash, logs_of_block_3());
+    }
+
+    for _ in 0..2 {
+        node.rpc.logs_at(BlockRef::Number(3), vec![1]).await.unwrap();
+    }
+
+    node.transport.assert_finished();
+}
+
 /// A page of a block's executing messages holds at most as many as asked for from the position
 /// asked for on, each with its log index in the block, and the block's executing-message count.
 #[rstest::rstest]
@@ -439,20 +491,28 @@ async fn a_view_that_keeps_changing_is_answered_with_an_error_to_retry() {
     };
     let header = l2_header(3);
     let hash = header.hash_slow();
-    for _ in 0..3 {
-        expect_output_read(&node.transport, Some(output(3)), Some(record));
-        node.transport.expect_params(
-            "eth_getBlockByHash",
-            json!([hash, false]),
-            rpc_block_with_hashes(header.clone(), vec![]),
-        );
-        node.transport.expect_with_delay(
-            "eth_getBlockReceipts",
-            Vec::<op_alloy_rpc_types::OpTransactionReceipt>::new(),
+    // Every read takes a second: the first one to read the block's receipts, the later ones to
+    // read its output, as the block read last is not read again.
+    expect_output_read(&node.transport, Some(output(3)), Some(record));
+    node.transport.expect_params(
+        "eth_getBlockByHash",
+        json!([hash, false]),
+        rpc_block_with_hashes(header, vec![]),
+    );
+    node.transport.expect_with_delay(
+        "eth_getBlockReceipts",
+        Vec::<op_alloy_rpc_types::OpTransactionReceipt>::new(),
+        Duration::from_secs(1),
+    );
+    for _ in 0..2 {
+        expect_slow_output_read(
+            &node.transport,
+            Some(output(3)),
+            Some(record),
             Duration::from_secs(1),
         );
     }
-    // A new epoch half way through each receipts read.
+    // A new epoch half way through each read.
     let state = node.state.clone();
     tokio::spawn(async move {
         let start = tokio::time::Instant::now() + Duration::from_millis(500);
