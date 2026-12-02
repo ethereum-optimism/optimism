@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/addresses"
+	"github.com/ethereum-optimism/optimism/op-challenger/game/fault/contracts/gameargs"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/pipeline"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
@@ -413,6 +414,9 @@ func (v *continuationVerifier) verifyGameConfiguration(
 	}
 
 	if mode.permissionless {
+		if opcm.GameType(mode.respectedGameType) == opcm.GameTypeZKDisputeGame {
+			v.verifyZKChallengerBond()
+		}
 		return nil
 	}
 
@@ -444,6 +448,32 @@ func (v *continuationVerifier) verifyGameConfiguration(
 		expectedVM,
 	)
 	return implementations
+}
+
+// verifyZKChallengerBond compares the configured ZK challenger bond with the frozen input. The
+// StandardValidator pins every other ZK game argument but accepts any non-zero bond.
+func (v *continuationVerifier) verifyZKChallengerBond() {
+	const check = "ZK challenger bond"
+	const source = "frozen DeployOPChainInput.ZkChallengerBond"
+	gameArgs, err := readContinuation[[]byte](
+		v.ctx,
+		v.backend,
+		v.expected.DisputeGameFactoryProxy,
+		continuationGameArgsMethod,
+		uint32(opcm.GameTypeZKDisputeGame),
+	)
+	if err != nil {
+		v.addReadError(check, source, v.dci.ZkChallengerBond, err)
+		return
+	}
+	decoded, err := gameargs.ParseZK(gameArgs)
+	if err != nil {
+		v.addReadError(check, source, v.dci.ZkChallengerBond, err)
+		return
+	}
+	if decoded.ChallengerBond.Cmp(v.dci.ZkChallengerBond) != 0 {
+		v.addMismatch(check, source, v.dci.ZkChallengerBond, decoded.ChallengerBond)
+	}
 }
 
 func (v *continuationVerifier) verifyConfiguredGameArgs(

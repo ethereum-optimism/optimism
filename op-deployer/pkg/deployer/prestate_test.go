@@ -469,7 +469,7 @@ func TestPrestateGameTypeRequirements(t *testing.T) {
 				{id: chainB, prepared: true, overrides: gameOverride(opcm.GameTypeSuperCannonKona)},
 			},
 			configure:    setCommandPrestate(selected),
-			wantErrParts: []string{"cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME"},
+			wantErrParts: []string{"only one permissionless initial game type"},
 		},
 		{
 			name: "multiple SUPER_CANNON_KONA chains commit selected",

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/addresses"
+	"github.com/ethereum-optimism/optimism/op-challenger/game/fault/contracts/gameargs"
 	"github.com/ethereum-optimism/optimism/op-core/devfeatures"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/standard"
@@ -202,6 +203,9 @@ func newContinuationVerificationFixtureWithMode(
 	if gameType == opcm.GameTypeCannonKona {
 		dci.CannonAbsolutePrestate = opcm.PermissionedCannonFallbackPrestatePlaceholder
 	}
+	if gameType == opcm.GameTypeZKDisputeGame {
+		dci.ZkChallengerBond = big.NewInt(1e18)
+	}
 
 	fixture := &continuationVerificationFixture{
 		backend:   newContinuationVerificationBackend(),
@@ -347,9 +351,9 @@ func (f *continuationVerificationFixture) seed(t *testing.T, gameType opcm.GameT
 			superPermissionedContinuationGameArgs(f.expected.AnchorStateRegistryProxy, f.dci.Proposer),
 		)
 	case opcm.GameTypeZKDisputeGame:
-		// The verifier compares the implementations and leaves the ZK game arguments to the
-		// StandardValidator.
-		f.seedGameImplementation(t, uint32(gameType), f.impls.ZkDisputeGameImpl, nil)
+		// The verifier reads only the challenger bond from the ZK game arguments and leaves the
+		// rest to the StandardValidator.
+		f.seedGameImplementation(t, uint32(gameType), f.impls.ZkDisputeGameImpl, f.zkGameArgs(f.dci.ZkChallengerBond))
 		f.seedGameImplementation(
 			t,
 			uint32(opcm.GameTypeSuperPermissioned),
@@ -511,6 +515,18 @@ func superPermissionedContinuationGameArgs(anchorStateRegistry common.Address, p
 	return append(args, proposer.Bytes()...)
 }
 
+func (f *continuationVerificationFixture) zkGameArgs(challengerBond *big.Int) []byte {
+	return gameargs.ZKGameArgs{
+		AbsolutePrestate:     f.expected.Prestate,
+		Verifier:             common.Address{0xcd},
+		MaxChallengeDuration: standard.ZKGameMaxChallengeDuration,
+		MaxProveDuration:     standard.ZKGameMaxProveDuration,
+		ChallengerBond:       challengerBond,
+		AnchorStateRegistry:  f.expected.AnchorStateRegistryProxy,
+		Weth:                 f.expected.DelayedWethPermissionlessGameProxy,
+	}.Pack()
+}
+
 func (f *continuationVerificationFixture) setGameArgs(
 	t *testing.T,
 	gameType opcm.GameType,
@@ -589,6 +605,13 @@ func TestVerifyContinuationDeployment(t *testing.T) {
 			common.Address{0xdd},
 		)
 		require.ErrorContains(t, fixture.verify(t), "initial game implementation")
+	})
+
+	t.Run("ZK_DISPUTE_GAME rejects another challenger bond", func(t *testing.T) {
+		fixture := newContinuationVerificationFixture(t, opcm.GameTypeZKDisputeGame)
+		otherBond := new(big.Int).Add(fixture.dci.ZkChallengerBond, big.NewInt(1))
+		fixture.setGameArgs(t, opcm.GameTypeZKDisputeGame, fixture.zkGameArgs(otherBond))
+		require.ErrorContains(t, fixture.verify(t), "ZK challenger bond")
 	})
 }
 

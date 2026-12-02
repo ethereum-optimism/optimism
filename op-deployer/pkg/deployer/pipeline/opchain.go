@@ -13,6 +13,8 @@ import (
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/standard"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/holiman/uint256"
 )
 
 // OPChainDeploymentResult must be obtained from ExecuteOPChainDeployment.
@@ -157,6 +159,31 @@ func ResolveChainProofParams(intent *state.Intent, chain *state.ChainIntent) (st
 	)
 }
 
+// ResolveZKChallengerBond returns the challenger bond of an initial ZK_DISPUTE_GAME deployment,
+// which the zkGameChallengerBond deploy override must set. Other game types do not read the
+// override and get zero. The override is not a ChainProofParams field: additional dispute games
+// embed that struct and take their bond from zkDisputeGame.challengerBond.
+func ResolveZKChallengerBond(intent *state.Intent, chain *state.ChainIntent, gameType uint32) (*big.Int, error) {
+	if opcm.GameType(gameType) != opcm.GameTypeZKDisputeGame {
+		return new(big.Int), nil
+	}
+	override, err := jsonutil.MergeJSON(
+		struct {
+			Bond hexutil.U256 `json:"zkGameChallengerBond"`
+		}{},
+		intent.GlobalDeployOverrides,
+		chain.DeployOverrides,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("invalid zkGameChallengerBond deploy override: %w", err)
+	}
+	bond := (*uint256.Int)(&override.Bond).ToBig()
+	if bond.Sign() == 0 {
+		return nil, fmt.Errorf("ZK_DISPUTE_GAME requires a non-zero zkGameChallengerBond deploy override")
+	}
+	return bond, nil
+}
+
 // ResolvePreparedGameType returns the initial game type recorded by prepare after
 // verifying that it matches the currently resolved game type.
 func ResolvePreparedGameType(chain *state.ChainIntent, chainState *state.ChainState, current uint32) (uint32, error) {
@@ -230,22 +257,21 @@ func DeploymentUsesSuperRoots(intent *state.Intent, st *state.State) (bool, erro
 	return false, nil
 }
 
-// ValidateInitialGameTypeSet rejects a mix of CANNON_KONA and a permissionless super game
-// (SUPER_CANNON_KONA, ZK_DISPUTE_GAME) as initial games: a deployment has one anchor format.
+// ValidateInitialGameTypeSet rejects an intent with more than one permissionless initial game
+// type. The flag and the global override of the prestate stage commit one selected prestate to
+// every chain that needs one, and a Kona prestate is not a ZK verification key. CANNON_KONA also
+// has another anchor format than the super games.
 func ValidateInitialGameTypeSet(gameTypes []uint32) error {
-	hasCannonKona := false
-	hasPermissionlessSuperGame := false
+	var permissionless opcm.GameType
+	found := false
 	for _, gameType := range gameTypes {
-		switch opcm.GameType(gameType) {
-		case opcm.GameTypeCannonKona:
-			hasCannonKona = true
-		case opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
-			hasPermissionlessSuperGame = true
+		switch t := opcm.GameType(gameType); t {
+		case opcm.GameTypeCannonKona, opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
+			if found && t != permissionless {
+				return fmt.Errorf("an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)")
+			}
+			permissionless, found = t, true
 		}
-	}
-
-	if hasCannonKona && hasPermissionlessSuperGame {
-		return fmt.Errorf("an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games")
 	}
 	return nil
 }
@@ -338,6 +364,10 @@ func BuildContinuationDCI(chainID common.Hash, st *state.State) (opcm.DeployOPCh
 	if err != nil {
 		return opcm.DeployOPChainInput{}, fmt.Errorf("error merging prepared proof params: %w", err)
 	}
+	zkChallengerBond, err := ResolveZKChallengerBond(prepared.Intent, thisIntent, proofParams.DisputeGameType)
+	if err != nil {
+		return opcm.DeployOPChainInput{}, err
+	}
 	preparedGameType, err := ResolvePreparedGameType(thisIntent, chainState, proofParams.DisputeGameType)
 	if err != nil {
 		return opcm.DeployOPChainInput{}, err
@@ -411,6 +441,7 @@ func BuildContinuationDCI(chainID common.Hash, st *state.State) (opcm.DeployOPCh
 		thisIntent.GasLimit,
 		startingAnchorRoot,
 		thisIntent,
+		zkChallengerBond,
 	), nil
 }
 
@@ -443,6 +474,7 @@ func makeDCI(intent *state.Intent, thisIntent *state.ChainIntent, chainID common
 		thisIntent.GasLimit,
 		opcm.DefaultStartingAnchorProposal(),
 		thisIntent,
+		new(big.Int), // ZK_DISPUTE_GAME is permissionless, and apply stops above for those.
 	), nil
 }
 
@@ -456,6 +488,7 @@ func BuildDeployOPChainInput(
 	gasLimit uint64,
 	startingAnchorRoot opcm.Proposal,
 	chain *state.ChainIntent,
+	zkChallengerBond *big.Int,
 ) opcm.DeployOPChainInput {
 	if gasLimit == 0 {
 		gasLimit = standard.GasLimit
@@ -495,7 +528,7 @@ func BuildDeployOPChainInput(
 		AllowCustomDisputeParameters:    proofParams.DangerouslyAllowCustomDisputeParameters,
 		ZkMaxChallengeDuration:          standard.ZKGameMaxChallengeDuration,
 		ZkMaxProveDuration:              standard.ZKGameMaxProveDuration,
-		ZkChallengerBond:                proofParams.ZKChallengerBond(),
+		ZkChallengerBond:                zkChallengerBond,
 		OperatorFeeScalar:               chain.OperatorFeeScalar,
 		OperatorFeeConstant:             chain.OperatorFeeConstant,
 		SuperchainConfig:                superchainConfig,

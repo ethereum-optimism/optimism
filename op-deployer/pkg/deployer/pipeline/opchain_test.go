@@ -419,8 +419,7 @@ func TestBuildContinuationDCI_PermissionlessInputs(t *testing.T) {
 
 func TestBuildContinuationDCI_ZKGameParams(t *testing.T) {
 	chainID := common.HexToHash("0x0300")
-	_, chain, st := continuationDCITestInputs(chainID, opcm.GameTypeZKDisputeGame)
-	chain.DeployOverrides["zkGameChallengerBond"] = "0xde0b6b3a7640000"
+	_, _, st := continuationDCITestInputs(chainID, opcm.GameTypeZKDisputeGame)
 
 	got, err := BuildContinuationDCI(chainID, st)
 	require.NoError(t, err)
@@ -723,6 +722,9 @@ func continuationDCITestInputs(
 			"respectedGameType": gameType,
 		},
 	}
+	if gameType == opcm.GameTypeZKDisputeGame {
+		chain.DeployOverrides["zkGameChallengerBond"] = "0xde0b6b3a7640000"
+	}
 	intent := &state.Intent{
 		SuperchainConfigProxy: &superchainConfig,
 		OPCMAddress:           &intentOPCMAddr,
@@ -998,7 +1000,7 @@ func TestValidateInitialGameTypeSet(t *testing.T) {
 				uint32(opcm.GameTypeCannonKona),
 				uint32(opcm.GameTypeSuperCannonKona),
 			},
-			wantErr: "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games",
+			wantErr: "an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)",
 		},
 		{
 			name: "CANNON_KONA alongside ZK_DISPUTE_GAME",
@@ -1006,13 +1008,22 @@ func TestValidateInitialGameTypeSet(t *testing.T) {
 				uint32(opcm.GameTypeCannonKona),
 				uint32(opcm.GameTypeZKDisputeGame),
 			},
-			wantErr: "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games",
+			wantErr: "an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)",
 		},
 		{
-			// Both use SuperV1 anchors.
+			// Both use SuperV1 anchors, but a Kona prestate is not a ZK verification key.
 			name: "SUPER_CANNON_KONA alongside ZK_DISPUTE_GAME",
 			gameTypes: []uint32{
 				uint32(opcm.GameTypeSuperCannonKona),
+				uint32(opcm.GameTypeZKDisputeGame),
+			},
+			wantErr: "an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)",
+		},
+		{
+			name: "SUPER_PERMISSIONED alongside ZK_DISPUTE_GAME",
+			gameTypes: []uint32{
+				uint32(opcm.GameTypeSuperPermissioned),
+				uint32(opcm.GameTypeZKDisputeGame),
 				uint32(opcm.GameTypeZKDisputeGame),
 			},
 		},
@@ -1108,6 +1119,7 @@ func TestBuildDeployOPChainInputCannonAbsolutePrestate(t *testing.T) {
 				0,
 				opcm.Proposal{},
 				&state.ChainIntent{},
+				new(big.Int),
 			)
 
 			require.Equal(t, uint32(tt.gameType), got.DisputeGameType)

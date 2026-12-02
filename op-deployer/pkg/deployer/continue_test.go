@@ -353,6 +353,9 @@ func TestValidateContinuationGameTypes(t *testing.T) {
 	require.NoError(t, validateContinuationGameTypes([]continuationChain{
 		chain(opcm.GameTypeSuperPermissioned),
 		chain(opcm.GameTypeSuperCannonKona),
+	}, true, opcmAddr))
+	require.NoError(t, validateContinuationGameTypes([]continuationChain{
+		chain(opcm.GameTypeSuperPermissioned),
 		chain(opcm.GameTypeZKDisputeGame),
 	}, true, opcmAddr))
 
@@ -360,7 +363,7 @@ func TestValidateContinuationGameTypes(t *testing.T) {
 	require.ErrorContains(t, validateContinuationGameTypes([]continuationChain{
 		chain(opcm.GameTypeCannonKona),
 		chain(opcm.GameTypeSuperCannonKona),
-	}, true, opcmAddr), "cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME")
+	}, true, opcmAddr), "only one permissionless initial game type")
 
 	// A frozen selector the pinned OPCM cannot deploy fails before the fork simulation.
 	err := validateContinuationGameTypes([]continuationChain{

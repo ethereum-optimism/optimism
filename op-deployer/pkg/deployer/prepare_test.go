@@ -237,8 +237,11 @@ func TestMakePredictionInput_ZKGameParams(t *testing.T) {
 
 	t.Run("other game types ignore the ZK params", func(t *testing.T) {
 		dci, err := makePredictionInput(intent, st, &state.ChainIntent{
-			ID:              common.HexToHash("0x0a"),
-			DeployOverrides: map[string]any{"respectedGameType": opcm.GameTypeSuperCannonKona},
+			ID: common.HexToHash("0x0a"),
+			DeployOverrides: map[string]any{
+				"respectedGameType":    opcm.GameTypeSuperCannonKona,
+				"zkGameChallengerBond": "unused",
+			},
 		})
 		require.NoError(t, err)
 		require.Zero(t, dci.ZkChallengerBond.Sign())
@@ -822,7 +825,7 @@ func TestPrepareChainsRejectsMixedInitialGameTypesBeforePrediction(t *testing.T)
 	}
 
 	err := prepareChains(testlog.Logger(t, slog.LevelInfo), intent, st, run, nil, nil, 0)
-	require.EqualError(t, err, "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games")
+	require.EqualError(t, err, "an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)")
 	require.Nil(t, st.InteropDepSet)
 	require.Zero(t, predictions)
 }

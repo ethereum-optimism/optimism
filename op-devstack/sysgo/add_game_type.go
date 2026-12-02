@@ -198,27 +198,28 @@ func disputeGameConfigsForRuntime(t devtest.T, keys devkeys.Keys, l2ChainID eth.
 
 // ZKDisputeGameConfigForRuntime returns a ZKDisputeGameConfig for use in devstack/test environments.
 // AbsolutePrestate is a fixed dummy hash — ZK proofs are never verified in devstack.
-// The durations are the standard ones, which the StandardValidator requires of an initial deployment.
 func ZKDisputeGameConfigForRuntime() *opcm.ZKDisputeGameConfig {
 	return &opcm.ZKDisputeGameConfig{
 		AbsolutePrestate:     common.Hash{0x01}, // dummy for devstack, not validated at claim time
-		MaxChallengeDuration: 345600,            // 4 days
+		MaxChallengeDuration: 604800,            // 7 days
 		MaxProveDuration:     259200,            // 3 days
 		ChallengerBond:       new(big.Int).Set(defaultZKChallengerBond),
 	}
 }
 
-// zkIsInitialGame reports whether ZK_DISPUTE_GAME is the respected game and the only game type
-// the fixture configures. The chain is then deployed with it, with no OPCM upgrade afterward.
+// zkIsInitialGame reports whether ZK_DISPUTE_GAME is the only game type the fixture adds and the
+// only one it respects. The chain is then deployed with it, with no OPCM upgrade afterward.
 func zkIsInitialGame(cfg PresetConfig) bool {
-	isOther := func(gameType gameTypes.GameType) bool { return gameType != gameTypes.ZKDisputeGameType }
-	return slices.Contains(cfg.RespectedGameTypes, gameTypes.ZKDisputeGameType) &&
-		!slices.ContainsFunc(cfg.AddedGameTypes, isOther) &&
-		!slices.ContainsFunc(cfg.RespectedGameTypes, isOther)
+	onlyZK := func(types []gameTypes.GameType) bool {
+		isOther := func(gameType gameTypes.GameType) bool { return gameType != gameTypes.ZKDisputeGameType }
+		return len(types) > 0 && !slices.ContainsFunc(types, isOther)
+	}
+	return onlyZK(cfg.AddedGameTypes) && onlyZK(cfg.RespectedGameTypes)
 }
 
 // withZKInitialGame makes ZK_DISPUTE_GAME the respected game of the initial deployment. op-deployer
-// deploys it with the standard durations, which ZKDisputeGameConfigForRuntime matches.
+// fixes the durations at the standard values, so only the prestate and the bond come from
+// ZKDisputeGameConfigForRuntime.
 func withZKInitialGame(_ devtest.T, _ devkeys.Keys, builder intentbuilder.Builder) {
 	zk := ZKDisputeGameConfigForRuntime()
 	builder.WithGlobalOverride("respectedGameType", uint32(gameTypes.ZKDisputeGameType))
