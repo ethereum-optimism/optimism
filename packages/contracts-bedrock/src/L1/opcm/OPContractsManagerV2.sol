@@ -765,10 +765,6 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
         view
     {
         if (address(_cfg.bridgeHook) != address(0)) {
-            // The feature is still behind its dev flag.
-            if (!isDevFeatureEnabled(DevFeatures.BRIDGE_HOOK)) {
-                revert OPContractsManagerV2_BridgeHookNotSupported();
-            }
             if (_cfg.useCustomGasToken) {
                 revert OPContractsManagerV2_BridgeHookNotSupported();
             }
