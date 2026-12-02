@@ -5,7 +5,7 @@ use discv5::Config as Discv5Config;
 use kona_disc::{Discv5Builder, LocalNode};
 use kona_genesis::RollupConfig;
 use kona_gossip::{GaterConfig, GossipDriverBuilder, GossipTransport, PeerAddr};
-use kona_peers::{BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
+use kona_peers::{BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring, PeerScoreLevel};
 use libp2p::{Multiaddr, identity::Keypair};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -41,6 +41,7 @@ impl From<NetworkConfig> for NetworkBuilder {
         .with_bootstore(config.bootstore)
         .with_bootnodes(config.bootnodes)
         .with_static_peers(config.static_peers)
+        .with_allowed_subnets(config.allowed_subnets)
         .with_discovery_interval(config.discovery_interval)
         .with_gossip_config(config.gossip_config)
         .with_peer_scoring(config.scoring)
@@ -112,6 +113,16 @@ impl NetworkBuilder {
     /// Sets the peers to dial at startup and keep connected.
     pub fn with_static_peers(self, static_peers: Vec<PeerAddr>) -> Self {
         Self { gossip: self.gossip.with_static_peers(static_peers), ..self }
+    }
+
+    /// Restricts the node to `allowed_subnets`: gossip connects only with addresses in them, in
+    /// either direction, and discovery uses only records in them. An empty list restricts nothing.
+    pub fn with_allowed_subnets(self, allowed_subnets: Vec<CanonicalNet>) -> Self {
+        Self {
+            discovery: self.discovery.with_allowed_subnets(allowed_subnets.clone()),
+            gossip: self.gossip.with_allowed_subnets(allowed_subnets),
+            ..self
+        }
     }
 
     /// Sets the initial bootnodes to add to the bootstore.

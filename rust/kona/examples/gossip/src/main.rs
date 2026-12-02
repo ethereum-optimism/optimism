@@ -136,6 +136,7 @@ impl GossipCommand {
             gater_config: Default::default(),
             bootnodes: Default::default(),
             static_peers: Default::default(),
+            allowed_subnets: Default::default(),
             rollup_config: rollup_config.clone(),
             gossip_signer: None,
         }

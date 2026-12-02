@@ -13,9 +13,11 @@ use clap::Parser;
 use enr::k256;
 use kona_disc::LocalNode;
 use kona_genesis::RollupConfig;
-use kona_gossip::{GaterConfig, PeerAddr};
+use kona_gossip::{ConnectionGater, GaterConfig, PeerAddr};
 use kona_node_service::{IpVotes, NetworkConfig};
-use kona_peers::{BootNode, BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
+use kona_peers::{
+    BootNode, BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring, PeerScoreLevel,
+};
 use kona_providers_alloy::{AlloyChainProvider, AlloyChainProviderError, BlockLabel};
 use libp2p::{identity::Keypair, multiaddr::Protocol};
 use std::{
@@ -92,6 +94,16 @@ fn parse_static_peer(addr: &str) -> Result<PeerAddr, String> {
     };
     shape.map_err(str::to_string)?;
     Ok(peer)
+}
+
+/// Parses one `--p2p.netrestrict` entry: a subnet in CIDR notation, such as `10.0.0.0/8`.
+fn parse_allowed_subnet(raw: &str) -> Result<CanonicalNet, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("Subnet must not be empty".to_string());
+    }
+    raw.parse()
+        .map_err(|e| format!("Invalid subnet, expected CIDR notation such as 10.0.0.0/8: {e}"))
 }
 
 /// P2P CLI Flags
@@ -303,6 +315,23 @@ pub struct P2PArgs {
     )]
     pub static_peers: Vec<PeerAddr>,
 
+    /// Subnets in CIDR notation, such as `10.0.0.0/8`, that restrict whom the node connects with.
+    ///
+    /// Gossip connects only with addresses in them, whether it dials or is dialed, including
+    /// static peers and peers added with `opp2p_connectPeer`. Discovery skips the bootnodes
+    /// outside them, and neither dials nor saves the nodes outside them it finds. The flag can be
+    /// repeated, or given a comma-separated list. Unset, the node connects with any address.
+    ///
+    /// op-node applies its flag of the same name only to discovery, so it accepts connections from
+    /// anywhere, and dials its static peers wherever they are.
+    #[arg(
+        long = "p2p.netrestrict",
+        value_delimiter = ',',
+        env = "KONA_NODE_P2P_NETRESTRICT",
+        value_parser = parse_allowed_subnet
+    )]
+    pub allowed_subnets: Vec<CanonicalNet>,
+
     /// Optionally enable topic scoring.
     ///
     /// Topic scoring is a mechanism to score peers based on their behavior in the gossip network.
@@ -408,6 +437,12 @@ impl P2PArgs {
                  advertised IP fixed",
             );
         }
+        if self.has_static_peer_outside_allowed_subnets() {
+            warnings.push(
+                "Some static peers are outside the --p2p.netrestrict subnets, so the node never \
+                 connects with them",
+            );
+        }
         // On all interfaces, the ENR has no IP until enough peers agree on one. A chain without
         // built-in bootnodes, such as a devnet, may have too few nodes for that.
         if !self.no_discovery &&
@@ -424,6 +459,16 @@ impl P2PArgs {
             );
         }
         warnings
+    }
+
+    /// Returns whether a static peer given by IP is outside the allowed subnets, so that gossip
+    /// never connects with it. One given by DNS name is checked when it is dialed.
+    fn has_static_peer_outside_allowed_subnets(&self) -> bool {
+        let gate = kona_gossip::gate::Behaviour::restricted_to(self.allowed_subnets.clone());
+        self.static_peers.iter().any(|peer| {
+            ConnectionGater::ip_from_addr(peer.addr())
+                .is_some_and(|ip| !gate.is_in_allowed_subnets(&ip))
+        })
     }
 
     /// Returns the private key as specified in the raw cli flag or via file path.
@@ -614,6 +659,7 @@ impl P2PArgs {
             },
             bootnodes,
             static_peers: self.static_peers,
+            allowed_subnets: self.allowed_subnets,
             rollup_config: config.clone(),
             gossip_signer: self.signer.config(args)?,
         })
@@ -1141,6 +1187,83 @@ mod tests {
                 .to_string();
             assert!(err.contains("Static peer must not be empty"), "{list:?}: {err}");
         }
+    }
+
+    #[test]
+    fn test_p2p_args_netrestrict_default_empty() {
+        let args = MockCommand::parse_from(["test"]);
+        assert!(args.p2p.allowed_subnets.is_empty());
+    }
+
+    /// Subnets come as a comma-separated list, as the environment variable needs, with spaces
+    /// trimmed, or as a repeated flag. An IPv4-mapped IPv6 subnet means the IPv4 subnet in it.
+    #[test]
+    fn test_p2p_args_netrestrict() {
+        let subnets = |args: &[&str]| {
+            let args = MockCommand::parse_from(std::iter::once("test").chain(args.iter().copied()));
+            args.p2p.allowed_subnets.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let expected = ["10.0.0.0/8", "2001:db8::/32"];
+        assert_eq!(subnets(&["--p2p.netrestrict", " 10.0.0.0/8, 2001:db8::/32"]), expected);
+        assert_eq!(
+            subnets(&["--p2p.netrestrict", "10.0.0.0/8", "--p2p.netrestrict", "2001:db8::/32"]),
+            expected
+        );
+        assert_eq!(subnets(&["--p2p.netrestrict", "::ffff:10.0.0.0/104"]), ["10.0.0.0/8"]);
+    }
+
+    /// An empty entry is an error, as in the other list flags, though geth skips it. An unset or
+    /// empty environment variable is no restriction, see `ignore_empty_list_envs`.
+    #[test]
+    fn test_p2p_args_netrestrict_rejects_empty_entries() {
+        for list in ["", ",", "10.0.0.0/8,", "10.0.0.0/8, ,10.0.0.0/8"] {
+            let err = MockCommand::try_parse_from(["test", "--p2p.netrestrict", list])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Subnet must not be empty"), "{list:?}: {err}");
+        }
+    }
+
+    /// Each entry must be a subnet in CIDR notation, with a prefix length, as in op-node.
+    #[rstest]
+    #[case::without_prefix("10.0.0.1")]
+    #[case::prefix_too_long("10.0.0.0/33")]
+    #[case::host_name("example.com/8")]
+    fn test_p2p_args_netrestrict_rejects_invalid_subnets(#[case] subnet: &str) {
+        let err = MockCommand::try_parse_from(["test", "--p2p.netrestrict", subnet])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Invalid subnet"), "{subnet:?}: {err}");
+    }
+
+    /// The subnets reach the network config, which hands them to both gossip and discovery.
+    #[tokio::test]
+    async fn test_netrestrict_reaches_network_config() {
+        assert!(network_config(&[]).await.allowed_subnets.is_empty());
+        let config = network_config(&["--p2p.netrestrict", "10.0.0.0/8"]).await;
+        assert_eq!(config.allowed_subnets, vec!["10.0.0.0/8".parse().unwrap()]);
+    }
+
+    /// The node warns about a static peer outside the allowed subnets, which gossip never connects
+    /// with. One given by DNS name can't be checked before it is resolved.
+    #[rstest]
+    #[case::outside("/ip4/192.168.0.1", &["10.0.0.0/8"], true)]
+    #[case::inside("/ip4/10.0.0.1", &["10.0.0.0/8"], false)]
+    #[case::mapped_inside("/ip6/::ffff:10.0.0.1", &["10.0.0.0/8"], false)]
+    #[case::dns("/dns4/node.example.com", &["10.0.0.0/8"], false)]
+    #[case::no_subnets("/ip4/192.168.0.1", &[], false)]
+    fn test_peering_warnings_static_peer_outside_allowed_subnets(
+        #[case] host: &str,
+        #[case] allowed_subnets: &[&str],
+        #[case] warns: bool,
+    ) {
+        let static_peer = format!("{host}/tcp/9222/p2p/{}", PeerId::random());
+        let mut args = vec!["--p2p.static-peers", static_peer.as_str()];
+        for subnet in allowed_subnets {
+            args.extend(["--p2p.netrestrict", subnet]);
+        }
+        let warnings = peering_warnings_on(OP_MAINNET_CHAIN_ID, &args);
+        assert_eq!(warnings.iter().any(|w| w.contains("--p2p.netrestrict")), warns, "{warnings:?}");
     }
 
     #[test]
