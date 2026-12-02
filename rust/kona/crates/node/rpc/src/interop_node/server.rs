@@ -3,6 +3,7 @@
 use super::{
     BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, ExecutingMessagesAtResponse,
     InitiatingLog, LocalSafeBlock, LogsAtResponse, MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES,
+    errors::{engine_error, history_error},
 };
 use crate::{
     InteropNodeApiServer, L1State, L1WatcherQuerySender,
@@ -78,7 +79,7 @@ impl InteropNodeRpc {
         sync: &EngineSyncState,
     ) -> RpcResult<Option<LocalSafeBlock>> {
         let Some(LocalSafeOutput { block, output, required_l1 }) =
-            self.history.read(number, sync).await?
+            self.history.read(number, sync).await.map_err(history_error)?
         else {
             return Ok(None);
         };
@@ -143,7 +144,7 @@ fn executing_messages(logs: &[Log]) -> Vec<ExecutingMessageAt> {
 /// The error answered for a failed read of `block`.
 fn read_error(block: BlockRef, error: EngineClientError) -> ErrorObject<'static> {
     error!(?block, %error, "Failed to read a block and its receipts");
-    ErrorObject::owned(ErrorCode::InternalError.code(), error.to_string(), None::<()>)
+    engine_error(&error)
 }
 
 #[async_trait]

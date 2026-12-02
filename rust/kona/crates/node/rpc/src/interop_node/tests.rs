@@ -18,7 +18,7 @@ use kona_engine::{
 use kona_genesis::{Predeploys, RollupConfig};
 use kona_interop::{ExecutingMessage, MessageIdentifier};
 use kona_protocol::{L2BlockInfo, OutputRoot};
-use kona_safedb::{SafeDatabase, SafeDb};
+use kona_safedb::{SafeDatabase, SafeDb, SafeHeadRecord};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tempfile::TempDir;
@@ -155,13 +155,27 @@ fn node(
     recorded: &[(L2BlockInfo, u64)],
     read: Option<BlockOutput>,
 ) -> Node {
-    let config = rollup_config();
     let dir = TempDir::new().unwrap();
     let database = SafeDatabase::new(dir.path()).unwrap();
     for &(block, l1) in recorded {
         database.safe_head_updated(block, l1_block(l1).id()).unwrap();
     }
-    let record = read.map(|read| database.l1_at_safe_head(read.block.block_info.number).unwrap());
+    let read =
+        read.map(|read| (read, database.l1_at_safe_head(read.block.block_info.number).unwrap()));
+    node_with(local_safe, Some(Arc::new(database)), read, dir)
+}
+
+/// A node under [`EPOCH`] whose local-safe head is `local_safe`, with the safe head database
+/// `safe_db` in `dir`, and whose execution layer expects the read of an output on the chain
+/// through a record's safe head.
+fn node_with(
+    local_safe: L2BlockInfo,
+    safe_db: Option<Arc<dyn SafeDb>>,
+    read: Option<(BlockOutput, SafeHeadRecord)>,
+    dir: TempDir,
+) -> Node {
+    let config = rollup_config();
+    let (read, record) = read.unzip();
     let (query_client, transport) = recorded_transport(config.clone(), read, record);
     let (state, receiver) = watch::channel(engine_state(local_safe, Some(EPOCH)));
     let rpc = InteropNodeRpc::new(
@@ -169,7 +183,7 @@ fn node(
         receiver,
         l1_watcher_at(Some(l1_block(CURRENT_L1))),
         config,
-        Some(Arc::new(database)),
+        safe_db,
     );
     Node { rpc, transport, state, _dir: dir }
 }
@@ -422,7 +436,7 @@ async fn a_timestamp_above_the_local_safe_head_has_no_block() {
 }
 
 /// Receipts the execution layer answers that are not the local-safe block's fail the read
-/// rather than declare that block's messages.
+/// rather than declare that block's messages, with the error no retry fixes.
 #[tokio::test]
 async fn receipts_not_of_the_block_are_not_answered() {
     let node = node(l2_block(LOCAL_SAFE), &recorded(), Some(output(3)));
@@ -433,7 +447,31 @@ async fn receipts_not_of_the_block_are_not_answered() {
     let err = node.rpc.block_at_timestamp(timestamp_of(3)).await.unwrap_err();
 
     node.transport.assert_finished();
-    assert_eq!(err.code(), ErrorCode::InternalError.code());
+    assert_eq!(err.code(), INCONSISTENT_EXECUTION_LAYER_CODE);
+}
+
+/// A node without a safe head database cannot tell the L1 block of a block after genesis, and
+/// says so with an error of its own.
+#[tokio::test]
+async fn a_node_without_a_safe_head_database_says_so() {
+    let node = node_with(l2_block(LOCAL_SAFE), None, None, TempDir::new().unwrap());
+
+    let err = node.rpc.block_at_timestamp(timestamp_of(3)).await.unwrap_err();
+
+    node.transport.assert_finished();
+    assert_eq!(err.code(), SAFE_DB_NOT_ENABLED_CODE);
+}
+
+/// A block below the safe head database's first record has no record any more, which the node
+/// says with an error of its own.
+#[tokio::test]
+async fn a_block_below_the_recorded_history_says_so() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded()[1..], None);
+
+    let err = node.rpc.block_at_timestamp(timestamp_of(1)).await.unwrap_err();
+
+    node.transport.assert_finished();
+    assert_eq!(err.code(), HISTORY_UNAVAILABLE_CODE);
 }
 
 /// An undo during the read moves the epoch and the local-safe head together, so the read is
@@ -601,7 +639,7 @@ async fn receipts_not_of_the_looked_up_block_fail_the_lookup() {
     let err = node.rpc.logs_at(BlockRef::Hash(hash), vec![1]).await.unwrap_err();
 
     node.transport.assert_finished();
-    assert_eq!(err.code(), ErrorCode::InternalError.code());
+    assert_eq!(err.code(), INCONSISTENT_EXECUTION_LAYER_CODE);
 }
 
 /// A block the execution layer does not have is answered as not found, for its logs and for its

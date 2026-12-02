@@ -3,7 +3,9 @@
 use crate::{
     DecimalChainId, L1State, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
     SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response,
-    l1_watcher::L1WatcherQuerySender, local_safe::LocalSafeHistory,
+    l1_watcher::L1WatcherQuerySender,
+    local_safe::{HistoryError, LocalSafeHistory},
+    safe_db_error::safe_db_error,
 };
 use alloy_eips::BlockNumHash;
 use alloy_primitives::U64;
@@ -79,7 +81,7 @@ impl SuperRootRpc {
             if block_number > sync.local_safe_head().block_info.number {
                 return Ok(None);
             }
-            let read = self.history.read(block_number, &sync).await?;
+            let read = self.history.read(block_number, &sync).await.map_err(history_error)?;
             let current_sync = self.engine_state.borrow().sync_state;
             // An unchanged local-safe head also rules out, in practice, the EL switching away
             // from the recorded head and back during the read: as long as this node alone drives
@@ -102,6 +104,20 @@ impl SuperRootRpc {
             "Unable to read consistent safe head history"
         );
         Err(ErrorObject::owned(-32000, "safe head history changed during query; retry", None::<()>))
+    }
+}
+
+/// The error answered for a failed read of the local-safe history: a database error in the shape
+/// op-node answers it.
+fn history_error(error: HistoryError) -> ErrorObject<'static> {
+    match error {
+        HistoryError::SafeDb { block_number, error } => {
+            safe_db_error(error, format_args!("l1AtSafeHead@{block_number}"))
+        }
+        error @ HistoryError::Engine { .. } => {
+            tracing::error!(%error, "Failed to read the output of a local-safe block");
+            ErrorObject::from(ErrorCode::InternalError)
+        }
     }
 }
 

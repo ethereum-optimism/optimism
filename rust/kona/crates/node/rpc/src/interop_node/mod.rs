@@ -2,6 +2,11 @@
 //! the authority: the node's epoch, its local-safe blocks with their executing messages, and the
 //! initiating logs those messages name.
 
+mod errors;
+pub use errors::{
+    HISTORY_UNAVAILABLE_CODE, INCONSISTENT_EXECUTION_LAYER_CODE, SAFE_DB_NOT_ENABLED_CODE,
+};
+
 mod server;
 pub use server::InteropNodeRpc;
 

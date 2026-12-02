@@ -17,14 +17,15 @@ use jsonrpsee::{
     core::{ClientError, client::ClientT},
     http_client::{HttpClient, HttpClientBuilder},
     rpc_params,
-    types::error::OVERSIZED_RESPONSE_CODE,
+    types::error::{METHOD_NOT_FOUND_CODE, OVERSIZED_RESPONSE_CODE},
 };
 use kona_genesis::RollupConfig;
 use kona_interop::{EnrichedExecutingMessage, InitiatingLogs, InteropProvider, LogCommitment};
 use kona_protocol::{OutputRoot, SyncStatus};
 use kona_rpc::{
-    BlockRef, DecimalChainId, ExecutingMessageAt, InitiatingLog, InteropNodeApiClient,
-    MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES, SuperRootApiClient,
+    BlockRef, DecimalChainId, ExecutingMessageAt, HISTORY_UNAVAILABLE_CODE,
+    INCONSISTENT_EXECUTION_LAYER_CODE, InitiatingLog, InteropNodeApiClient, MAX_EXECUTING_MESSAGES,
+    MAX_LOG_INDEXES, SAFE_DB_NOT_ENABLED_CODE, SuperRootApiClient,
 };
 use std::{
     cmp::Ordering,
@@ -55,7 +56,24 @@ const MAX_BLOCK_EXECUTING_MESSAGES: u64 = MAX_L2_GAS_LIMIT / EXECUTING_MESSAGE_L
 pub(crate) enum SourceError {
     /// The source's RPC failed.
     #[error("source RPC: {0}")]
-    Rpc(#[from] ClientError),
+    Rpc(ClientError),
+    /// The source does not serve a method the verifier calls.
+    #[error("the source does not serve the verifier's API, which its node must enable: {0}")]
+    MethodNotFound(String),
+    /// The source runs without a safe head database, so it cannot tell which L1 block made a
+    /// block safe.
+    #[error("the source runs without the safe head database the verifier needs: {0}")]
+    SafeDbNotEnabled(String),
+    /// The source's safe head database has no record of when a block the verifier needs became
+    /// safe.
+    #[error(
+        "the source's safe head database has no record of a block the verifier needs, which only a resync of the source with its database enabled restores: {0}"
+    )]
+    HistoryUnavailable(String),
+    /// The source's execution layer answered data that is not a valid answer for the block
+    /// asked for.
+    #[error("the source's execution layer answered inconsistent data: {0}")]
+    InconsistentExecutionLayer(String),
     /// The source answered another block than the one asked for.
     #[error("asked for block {requested:?}, got {actual:?}")]
     WrongBlock {
@@ -117,10 +135,32 @@ pub(crate) enum SourceError {
 }
 
 impl SourceError {
-    /// Whether no retry can help: the source answers data that contradicts itself, or an answer
-    /// it cannot send.
+    /// Whether no retry can help: the source answers data that contradicts itself, an answer it
+    /// cannot send, or an error that says it cannot serve the verifier.
     pub(crate) const fn is_fatal(&self) -> bool {
-        matches!(self, Self::Inconsistent { .. } | Self::TooLarge { .. })
+        matches!(
+            self,
+            Self::Inconsistent { .. } |
+                Self::TooLarge { .. } |
+                Self::MethodNotFound(_) |
+                Self::SafeDbNotEnabled(_) |
+                Self::HistoryUnavailable(_) |
+                Self::InconsistentExecutionLayer(_)
+        )
+    }
+}
+
+impl From<ClientError> for SourceError {
+    fn from(err: ClientError) -> Self {
+        let ClientError::Call(call) = &err else { return Self::Rpc(err) };
+        let message = call.message().to_owned();
+        match call.code() {
+            METHOD_NOT_FOUND_CODE => Self::MethodNotFound(message),
+            SAFE_DB_NOT_ENABLED_CODE => Self::SafeDbNotEnabled(message),
+            HISTORY_UNAVAILABLE_CODE => Self::HistoryUnavailable(message),
+            INCONSISTENT_EXECUTION_LAYER_CODE => Self::InconsistentExecutionLayer(message),
+            _ => Self::Rpc(err),
+        }
     }
 }
 
@@ -275,7 +315,7 @@ fn oversized_or_rpc(timestamp: u64, err: ClientError) -> SourceError {
         ClientError::Call(call) if call.code() == OVERSIZED_RESPONSE_CODE => {
             SourceError::TooLarge { timestamp, reason: call.to_string() }
         }
-        err => SourceError::Rpc(err),
+        err => err.into(),
     }
 }
 
@@ -1060,6 +1100,40 @@ mod tests {
             }
         );
         assert_eq!(read.parent_hash, B256::repeat_byte(0x01));
+    }
+
+    /// An error that says the source cannot serve the verifier stops the verifier with its own
+    /// reason: a method the source does not serve, a missing safe head database, a record its
+    /// database no longer has, or inconsistent data of its execution layer. Any other error is
+    /// retried.
+    #[rstest::rstest]
+    #[case::method_not_found(None, true)]
+    #[case::no_safe_db(Some(SAFE_DB_NOT_ENABLED_CODE), true)]
+    #[case::history_unavailable(Some(HISTORY_UNAVAILABLE_CODE), true)]
+    #[case::inconsistent_execution_layer(Some(INCONSISTENT_EXECUTION_LAYER_CODE), true)]
+    #[case::internal(Some(-32603), false)]
+    #[case::plain(Some(-32000), false)]
+    #[tokio::test]
+    async fn an_error_no_retry_fixes_stops_the_verifier(
+        #[case] code: Option<i32>,
+        #[case] fatal: bool,
+    ) {
+        let mut module = RpcModule::new(());
+        if let Some(code) = code {
+            module
+                .register_method("interop_blockAtTimestamp", move |_, _, _| {
+                    Err::<BlockAtTimestampResponse, _>(ErrorObjectOwned::owned(
+                        code, "failed", None::<()>,
+                    ))
+                })
+                .unwrap();
+        }
+        let (source, _server) = serve(module, ServerConfig::default()).await;
+
+        let err = source.block_at_timestamp(GENESIS_TIME).await.unwrap_err();
+
+        assert_eq!(err.is_fatal(), fatal, "got {err:?}");
+        assert_eq!(matches!(err, SourceError::Rpc(_)), !fatal, "got {err:?}");
     }
 
     fn local_safe_block(
