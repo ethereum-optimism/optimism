@@ -40,6 +40,7 @@ members = [
     "op-reth/crates/chainspec/",
     "op-reth/crates/cli/",
     "op-reth/crates/consensus/",
+    "op-reth/crates/engine/",
     "op-reth/crates/evm/",
     "op-reth/crates/flashblocks/",
     "op-reth/crates/hardforks/",

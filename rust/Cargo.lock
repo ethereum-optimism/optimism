@@ -13984,6 +13984,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reth-optimism-engine"
+version = "2.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "reth-engine-primitives",
+ "reth-engine-tree",
+ "reth-optimism-primitives",
+ "reth-payload-primitives",
+ "tokio",
+]
+
+[[package]]
 name = "reth-optimism-evm"
 version = "2.0.0"
 dependencies = [
