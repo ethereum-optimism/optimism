@@ -125,10 +125,10 @@ function expectedETHLockboxFor(ISystemConfig _sysCfg) view returns (address) {
 /// @title OPContractsManagerStandardValidator_TestInit
 /// @notice Base contract for `OPContractsManagerStandardValidator` tests, handles common setup.
 abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
-    /// @notice The l2ChainId from the deploy config.
+    /// @notice The l2ChainId, either from config or from registry if fork test.
     uint256 l2ChainId;
 
-    /// @notice The Cannon absolute prestate.
+    /// @notice The absolute prestate, either from config or dummy value if fork test.
     Claim cannonPrestate;
 
     /// @notice The CannonKona absolute prestate.
@@ -160,9 +160,10 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
 
     /// @notice Sets up the test suite.
     function setUp() public virtual override {
-        // The L1 fork fixture migrates the chain to super games, so it has no non-super chain to
-        // validate. OPContractsManagerStandardValidator_SuperMode_TestInit covers the fork.
-        skipIfForkTest("non-super validation needs a chain that is not migrated to super games");
+        // The L1 fork fixture migrates the chain to super games, so there is no non-super chain.
+        if (isL1ForkTest()) {
+            vm.skip(true, "Skipping: the L1 fork fixture migrates the chain to super games");
+        }
         super.setUp();
 
         // Load the dgf
@@ -176,10 +177,59 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
 
         standardValidator = opcmV2.opcmStandardValidator();
 
-        l2ChainId = deploy.cfg().l2ChainID();
-        cannonPrestate = Claim.wrap(keccak256("cannonPrestate"));
-        proposer = deploy.cfg().l2OutputOracleProposer();
-        challenger = deploy.cfg().l2OutputOracleChallenger();
+        // Values are slightly different for fork tests vs local tests. Most we can get from
+        // reasonable sources, challenger we need to get from live system because there's no other
+        // consistent way to get it right now. Means we're cheating a tiny bit for the challenger
+        // address in fork tests but it's fine.
+        if (isL1ForkTest()) {
+            l2ChainId = uint256(uint160(address(artifacts.mustGetAddress("L2ChainId"))));
+            cannonPrestate = Claim.wrap(bytes32(keccak256("cannonPrestate")));
+            proposer = address(123);
+            challenger = address(456);
+
+            vm.mockCall(
+                address(proxyAdmin),
+                abi.encodeCall(IProxyAdmin.getProxyImplementation, (address(l1OptimismMintableERC20Factory))),
+                abi.encode(standardValidator.optimismMintableERC20FactoryImpl())
+            );
+
+            // Mock getProxyImplementation for DelayedWETH and ETHLockbox proxies when running
+            // with an unoptimized Foundry profile. See Setup.mockUnoptimizedProxyImplementations.
+            mockUnoptimizedProxyImplementations(
+                dgf,
+                proxyAdmin,
+                address(ethLockbox),
+                standardValidator.delayedWETHImpl(),
+                standardValidator.ethLockboxImpl()
+            );
+
+            DisputeGames.mockGameImplChallenger(
+                disputeGameFactory, GameTypes.PERMISSIONED_CANNON, standardValidator.challenger()
+            );
+            DisputeGames.mockGameImplProposer(disputeGameFactory, GameTypes.PERMISSIONED_CANNON, proposer);
+            vm.mockCall(
+                address(proxyAdmin),
+                abi.encodeCall(IProxyAdmin.owner, ()),
+                abi.encode(standardValidator.l1PAOMultisig())
+            );
+            vm.mockCall(
+                address(delayedWeth),
+                abi.encodeCall(IProxyAdminOwnedBase.proxyAdminOwner, ()),
+                abi.encode(standardValidator.l1PAOMultisig())
+            );
+            // Use vm.store so that the .setImplementation call below works.
+            vm.store(
+                address(disputeGameFactory),
+                // this assumes that it is not packed with any other value
+                bytes32(ForgeArtifacts.getSlot("DisputeGameFactory", "_owner").slot),
+                bytes32(uint256(uint160(standardValidator.l1PAOMultisig())))
+            );
+        } else {
+            l2ChainId = deploy.cfg().l2ChainID();
+            cannonPrestate = Claim.wrap(keccak256("cannonPrestate"));
+            proposer = deploy.cfg().l2OutputOracleProposer();
+            challenger = deploy.cfg().l2OutputOracleChallenger();
+        }
 
         // Deploy the BadDisputeGameFactoryReturner once.
         badDisputeGameFactoryReturner = new BadDisputeGameFactoryReturner(
@@ -189,67 +239,72 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
             IDisputeGameFactory(address(0xbad))
         );
 
-        // Get the ProxyAdmin owner.
-        address owner = proxyAdmin.owner();
+        if (isL1ForkTest()) {
+            // Load the FaultDisputeGame once, we'll need it later.
+            fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
+        } else {
+            // Get the ProxyAdmin owner.
+            address owner = proxyAdmin.owner();
 
-        // Prepare the upgrade input.
-        // note: Init bond is set to a non-zero value and not fetched from the factory
-        // as enabled games with 0 init bond are rejected by the OPCM.
-        IOPContractsManagerUtils.DisputeGameConfig[] memory disputeGameConfigs =
-            new IOPContractsManagerUtils.DisputeGameConfig[](6);
-        disputeGameConfigs[0] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: false, initBond: 0, gameType: GameTypes.CANNON, gameArgs: hex""
-        });
-        disputeGameConfigs[1] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: true,
-            initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
-            gameType: GameTypes.PERMISSIONED_CANNON,
-            gameArgs: abi.encode(
-                IOPContractsManagerUtils.PermissionedDisputeGameConfig({
-                    absolutePrestate: cannonPrestate, proposer: proposer, challenger: challenger
-                })
-            )
-        });
-        disputeGameConfigs[2] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: true,
-            initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
-            gameType: GameTypes.CANNON_KONA,
-            gameArgs: abi.encode(
-                IOPContractsManagerUtils.FaultDisputeGameConfig({ absolutePrestate: cannonKonaPrestate })
-            )
-        });
-        disputeGameConfigs[3] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: false, initBond: 0, gameType: GameTypes.SUPER_PERMISSIONED, gameArgs: hex""
-        });
-        disputeGameConfigs[4] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: false, initBond: 0, gameType: GameTypes.SUPER_CANNON_KONA, gameArgs: hex""
-        });
-        disputeGameConfigs[5] = IOPContractsManagerUtils.DisputeGameConfig({
-            enabled: false, initBond: 0, gameType: GameTypes.ZK_DISPUTE_GAME, gameArgs: hex""
-        });
-        IOPContractsManagerUtils.ExtraInstruction[] memory extraInstructions =
-            new IOPContractsManagerUtils.ExtraInstruction[](1);
-        extraInstructions[0] = IOPContractsManagerUtils.ExtraInstruction({
-            key: "overrides.cfg.startingRespectedGameType", data: abi.encode(GameTypes.CANNON_KONA)
-        });
-
-        // Call upgrade to all games to be enabled.
-        prankDelegateCall(owner);
-        (bool success,) = address(opcmV2)
-            .delegatecall(
-                abi.encodeCall(
-                    IOPContractsManagerV2.upgrade,
-                    (IOPContractsManagerV2.UpgradeInput({
-                            systemConfig: systemConfig,
-                            disputeGameConfigs: disputeGameConfigs,
-                            extraInstructions: extraInstructions
-                        }))
+            // Prepare the upgrade input.
+            // note: Init bond is set to a non-zero value and not fetched from the factory
+            // as enabled games with 0 init bond are rejected by the OPCM.
+            IOPContractsManagerUtils.DisputeGameConfig[] memory disputeGameConfigs =
+                new IOPContractsManagerUtils.DisputeGameConfig[](6);
+            disputeGameConfigs[0] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: false, initBond: 0, gameType: GameTypes.CANNON, gameArgs: hex""
+            });
+            disputeGameConfigs[1] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: true,
+                initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
+                gameType: GameTypes.PERMISSIONED_CANNON,
+                gameArgs: abi.encode(
+                    IOPContractsManagerUtils.PermissionedDisputeGameConfig({
+                        absolutePrestate: cannonPrestate, proposer: proposer, challenger: challenger
+                    })
                 )
-            );
-        assertTrue(success, "upgrade failed");
+            });
+            disputeGameConfigs[2] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: true,
+                initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
+                gameType: GameTypes.CANNON_KONA,
+                gameArgs: abi.encode(
+                    IOPContractsManagerUtils.FaultDisputeGameConfig({ absolutePrestate: cannonKonaPrestate })
+                )
+            });
+            disputeGameConfigs[3] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: false, initBond: 0, gameType: GameTypes.SUPER_PERMISSIONED, gameArgs: hex""
+            });
+            disputeGameConfigs[4] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: false, initBond: 0, gameType: GameTypes.SUPER_CANNON_KONA, gameArgs: hex""
+            });
+            disputeGameConfigs[5] = IOPContractsManagerUtils.DisputeGameConfig({
+                enabled: false, initBond: 0, gameType: GameTypes.ZK_DISPUTE_GAME, gameArgs: hex""
+            });
+            IOPContractsManagerUtils.ExtraInstruction[] memory extraInstructions =
+                new IOPContractsManagerUtils.ExtraInstruction[](1);
+            extraInstructions[0] = IOPContractsManagerUtils.ExtraInstruction({
+                key: "overrides.cfg.startingRespectedGameType", data: abi.encode(GameTypes.CANNON_KONA)
+            });
 
-        // Grab the FaultDisputeGame implementation.
-        fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
+            // Call upgrade to all games to be enabled.
+            prankDelegateCall(owner);
+            (bool success,) = address(opcmV2)
+                .delegatecall(
+                    abi.encodeCall(
+                        IOPContractsManagerV2.upgrade,
+                        (IOPContractsManagerV2.UpgradeInput({
+                                systemConfig: systemConfig,
+                                disputeGameConfigs: disputeGameConfigs,
+                                extraInstructions: extraInstructions
+                            }))
+                    )
+                );
+            assertTrue(success, "upgrade failed");
+
+            // Grab the FaultDisputeGame implementation.
+            fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
+        }
     }
 
     /// @notice Runs the OPContractsManagerStandardValidator.validate function.
@@ -1662,16 +1717,7 @@ contract OPContractsManagerStandardValidator_L1StandardBridge_Test is OPContract
 
 /// @title OPContractsManagerStandardValidator_Versions_Test
 /// @notice Tests the `version` functions on `OPContractsManagerStandardValidator`.
-contract OPContractsManagerStandardValidator_Versions_Test is CommonTest {
-    /// @notice The OPContractsManagerStandardValidator instance.
-    IOPContractsManagerStandardValidator standardValidator;
-
-    /// @notice Loads the validator without the non-super fixture, so this test also runs on forks.
-    function setUp() public override {
-        super.setUp();
-        standardValidator = opcmV2.opcmStandardValidator();
-    }
-
+contract OPContractsManagerStandardValidator_Versions_Test is OPContractsManagerStandardValidator_TestInit {
     /// @notice Tests that the version getter functions on `OPContractsManagerStandardValidator` return non-empty
     ///         strings.
     function test_versions_succeeds() public view {
