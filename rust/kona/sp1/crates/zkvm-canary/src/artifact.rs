@@ -95,9 +95,7 @@ pub async fn load_range_artifact(config: &ArtifactConfig) -> Result<ValidatedRan
     load_range_artifact_with(config, None, derive_range_vkey).await
 }
 
-/// Refetches the configured artifact without repeating SP1 setup for unchanged bytes. The
-/// log-commitment ELF is refetched only with changed range bytes: CI uploads it before the range
-/// ELF, so a new range ELF finds its own log-commitment ELF beside it unless two publishes overlap.
+/// Refetches the artifact; unchanged range bytes skip SP1 setup and the log-commitment refetch.
 pub async fn refresh_range_artifact(
     config: &ArtifactConfig,
     current: &ValidatedRangeArtifact,

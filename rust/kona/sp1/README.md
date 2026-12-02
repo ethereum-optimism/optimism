@@ -893,13 +893,13 @@ decompressed ELF's SHA-256 digest, and derives its SP1 verification-key hash. It
 `log-commitment` ELF published beside it, the same URL with `.log.bin.gz` in place of
 `.range.bin.gz`. Each scheduler cycle refetches the range URL. Unchanged bytes reuse the existing
 SP1 identity and log-commitment ELF; changed bytes derive a new identity, refetch the
-log-commitment ELF, and produce a new attempt fingerprint. CI uploads the log-commitment ELF
-before the range ELF, so a new range ELF finds its own log-commitment ELF beside it. Two
-overlapping publishes can leave a mismatched pair until the next publish, which can fail the log
-stage or change its PGU but never produce a correctness outcome. The URL may
-therefore name either an immutable release or a moving artifact such as `develop.range.bin.gz`.
-The canary downloads only these two ELFs, not the aggregation ELF. The service image contains only
-the host binary, not a locally generated guest ELF.
+log-commitment ELF, and produce a new attempt fingerprint. The URL may therefore name either an
+immutable release or a moving artifact such as `develop.range.bin.gz`. CI uploads the
+log-commitment ELF before the range ELF, so a new range ELF finds its own log-commitment ELF beside
+it. Two overlapping publishes can leave a mismatched pair until the next publish, which can fail
+the log stage or change its PGU but never produce a correctness outcome. The canary downloads only
+these two ELFs, not the aggregation ELF. The service image contains only the host binary, not a
+locally generated guest ELF.
 
 Startup is fail-fast and ordered: parse and validate all configuration, load the artifact and
 derive its identity, bind the host-utils metrics server, register canary metrics, then emit the

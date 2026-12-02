@@ -229,8 +229,7 @@ impl CanaryMetrics {
             self.executed_l2_gas.set(executed_l2_gas as f64);
         }
         self.consolidation.observe_stage_report(&execution.consolidation, target);
-        // The log-commitment report and batch count follow the consolidation report, so that one
-        // attempt supplies the consolidation's whole cost.
+        // Log-commitment gauges change only with the consolidation report of the same attempt.
         if execution.consolidation.report.is_some() {
             self.log_commitment_batches.set(execution.log_commitment_batches() as f64);
             match &execution.log_commitment {
