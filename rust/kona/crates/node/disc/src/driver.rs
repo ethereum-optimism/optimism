@@ -11,6 +11,7 @@ use kona_peers::{
 use libp2p::{Multiaddr, multiaddr::Protocol};
 use rand::seq::SliceRandom;
 use std::{
+    fmt,
     net::{IpAddr, SocketAddr},
     pin::Pin,
     time::SystemTime,
@@ -24,7 +25,7 @@ use tracing::Instrument;
 
 use crate::{
     AdvertiseTcpPortError, Discv5Builder, Discv5Handler, HandlerRequest, LocalNode,
-    filter::RecordFilter,
+    filter::{RecordFilter, Rejection},
 };
 
 /// The number of times to retry starting the [`Discv5`] service, with exponential backoff.
@@ -252,8 +253,8 @@ impl Discv5Driver {
             debug!(target: "discovery", event = kind, %socket, "Ignoring a record without a TCP address at the IP its session came from");
             return None;
         }
-        if !filter.accepts(&enr) {
-            debug!(target: "discovery", event = kind, %socket, "Leaving the dial to a session whose record the filter rejects");
+        if let Err(rejection) = filter.check(&enr) {
+            debug!(target: "discovery", event = kind, %socket, ?rejection, "Leaving the dial to a session whose record the filter rejects");
             return None;
         }
         Some(RecordToDial { event: kind, enr, socket })
@@ -275,10 +276,10 @@ impl Discv5Driver {
             let res = match bn {
                 BootNode::Enr(enr) => Ok(enr),
                 BootNode::Enode(enode) => {
-                    match accepts_enode(filter, &enode) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            warn!(target: "discovery::bootstrap", %enode, "Ignoring a boot node that the filter rejects");
+                    match check_enode(filter, &enode) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(rejection)) => {
+                            log_rejected_bootnode(&enode, rejection);
                             continue;
                         }
                         Err(err) => {
@@ -297,8 +298,8 @@ impl Discv5Driver {
 
             // A bootnode given by enode URL may be in the table already, from the session that
             // fetched its record, which skips the table filter: remove the ones not kept.
-            if !filter.accepts(&enr) {
-                warn!(target: "discovery::bootstrap", ?enr, "Ignoring a boot node that the filter rejects");
+            if let Err(rejection) = filter.check(&enr) {
+                log_rejected_bootnode(&enr, rejection);
                 disc.remove_node(&enr.node_id());
                 continue;
             }
@@ -680,16 +681,19 @@ fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
         .is_some_and(|socket| socket.ip().to_canonical() == session_ip.to_canonical())
 }
 
-/// Returns whether `filter` accepts the address of `enode`, a bootnode's enode URL, so that
-/// discovery may contact it: it judges a record at that address and UDP port, signed with a
-/// throwaway key.
+/// Returns why `filter` rejects the address of `enode`, a bootnode's enode URL, if it does, so that
+/// discovery contacts it only if not: it checks a record at that address and UDP port, signed with
+/// a throwaway key.
 ///
 /// Discovery asks an enode bootnode for its record, which starts a session, and discv5 keeps a
 /// node it has a session with whatever its address, so the address is checked before contact. It
 /// reads the address with the parse `Discv5::request_enr` does, so it judges the one discovery
 /// would contact, and fails with that parse's error for an enode URL discovery can't contact, such
 /// as one with a DNS name or without a UDP port.
-fn accepts_enode(filter: &RecordFilter, enode: &Multiaddr) -> Result<bool, &'static str> {
+fn check_enode(
+    filter: &RecordFilter,
+    enode: &Multiaddr,
+) -> Result<Result<(), Rejection>, &'static str> {
     let contact = NodeContact::try_from_multiaddr(enode.clone())?;
     let socket = contact.socket_addr();
     let mut record = Enr::builder();
@@ -697,9 +701,24 @@ fn accepts_enode(filter: &RecordFilter, enode: &Multiaddr) -> Result<bool, &'sta
         IpAddr::V4(ip) => record.ip4(ip).udp4(socket.port()),
         IpAddr::V6(ip) => record.ip6(ip).udp6(socket.port()),
     };
-    Ok(record
+    let record = record
         .build(&enr::CombinedKey::generate_secp256k1())
-        .is_ok_and(|record| filter.accepts(&record)))
+        .map_err(|_| "Failed to build a record at the enode's address")?;
+    Ok(filter.check(&record))
+}
+
+/// Logs why a bootnode is ignored. A table filter rejection is a warning, as the bootnode may be
+/// one the operator meant to use, but discovery ignores the built-in bootnodes outside the
+/// allowed subnets by design, so those are only debug.
+fn log_rejected_bootnode(bootnode: &dyn fmt::Debug, rejection: Rejection) {
+    match rejection {
+        Rejection::TableFilter => {
+            warn!(target: "discovery::bootstrap", ?bootnode, "Ignoring a boot node that the table filter rejects");
+        }
+        Rejection::OutsideAllowedSubnets => {
+            debug!(target: "discovery::bootstrap", ?bootnode, "Ignoring a boot node outside the allowed subnets");
+        }
+    }
 }
 
 /// Saves `store` on a blocking thread, and returns what [`BootStore::sync`] returned, or `None` if

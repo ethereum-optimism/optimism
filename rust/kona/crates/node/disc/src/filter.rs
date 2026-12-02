@@ -51,7 +51,19 @@ impl RecordFilter {
 
     /// Returns whether the driver may use `enr`.
     pub(crate) fn accepts(&self, enr: &Enr) -> bool {
-        (self.table_filter)(enr) && self.is_in_allowed_subnets(enr)
+        self.check(enr).is_ok()
+    }
+
+    /// Returns why the driver may not use `enr`, if it may not. The table filter is asked first,
+    /// so a record both reject counts as the table filter's.
+    pub(crate) fn check(&self, enr: &Enr) -> Result<(), Rejection> {
+        if !(self.table_filter)(enr) {
+            return Err(Rejection::TableFilter);
+        }
+        if !self.is_in_allowed_subnets(enr) {
+            return Err(Rejection::OutsideAllowedSubnets);
+        }
+        Ok(())
     }
 
     /// Returns whether the allowed subnets allow the address discovery would contact `enr` at.
@@ -64,6 +76,15 @@ impl RecordFilter {
             |socket| self.allowed_subnets.allows(&socket.ip().into()),
         )
     }
+}
+
+/// Why a [`RecordFilter`] rejects a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rejection {
+    /// discv5's table filter rejects it.
+    TableFilter,
+    /// The address discovery would contact it at is outside the allowed subnets, or it has none.
+    OutsideAllowedSubnets,
 }
 
 /// Returns whether `ip` can name a host on the public internet, see [`public_only`]. An
@@ -251,14 +272,23 @@ mod tests {
         let allowed_subnets =
             allowed_subnets.iter().map(|subnet| subnet.parse().unwrap()).collect();
         let filter = RecordFilter::new(accept_all, allowed_subnets, ip_mode);
-        assert_eq!(filter.accepts(&contactable_at(ip4, ip6)), accepted);
+        // The table filter accepts every record, so only the subnets can reject one.
+        let expected = if accepted { Ok(()) } else { Err(Rejection::OutsideAllowedSubnets) };
+        assert_eq!(filter.check(&contactable_at(ip4, ip6)), expected);
     }
 
-    /// The table filter still applies inside the allowed subnets.
-    #[test]
-    fn test_record_filter_applies_the_table_filter_inside_the_allowed_subnets() {
+    /// The table filter still applies inside the allowed subnets, and is asked first, so that a
+    /// record both reject counts as its rejection.
+    #[rstest]
+    #[case::inside_private("10.0.0.1", Err(Rejection::TableFilter))]
+    #[case::outside_private("192.168.0.1", Err(Rejection::TableFilter))]
+    #[case::outside_public("1.1.1.1", Err(Rejection::OutsideAllowedSubnets))]
+    fn test_record_filter_asks_the_table_filter_first(
+        #[case] ip4: &str,
+        #[case] expected: Result<(), Rejection>,
+    ) {
         let filter =
             RecordFilter::new(public_only, vec!["10.0.0.0/8".parse().unwrap()].into(), IpMode::Ip4);
-        assert!(!filter.accepts(&contactable_at(Some("10.0.0.1"), None)));
+        assert_eq!(filter.check(&contactable_at(Some(ip4), None)), expected);
     }
 }

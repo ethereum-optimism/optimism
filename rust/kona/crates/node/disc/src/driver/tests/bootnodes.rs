@@ -8,24 +8,29 @@ use rstest::rstest;
 /// allowed subnets, if any are listed. One discovery can't contact is an error, whatever the filter
 /// says.
 #[rstest]
-#[case::loopback(crate::public_only, &[], "/ip4/127.0.0.1/udp/9223", Some(false))]
-#[case::lan_v6(crate::public_only, &[], "/ip6/fd00::1/udp/9223", Some(false))]
-#[case::public(crate::public_only, &[], "/ip4/1.1.1.1/udp/9223", Some(true))]
-#[case::allowing_private(accept_all, &[], "/ip4/127.0.0.1/udp/9223", Some(true))]
-#[case::inside_allowed_subnets(accept_all, &["127.0.0.0/8"], "/ip4/127.0.0.1/udp/9223", Some(true))]
-#[case::outside_allowed_subnets(accept_all, &["10.0.0.0/8"], "/ip4/127.0.0.1/udp/9223", Some(false))]
+#[case::loopback(crate::public_only, &[], "/ip4/127.0.0.1/udp/9223", Some(Err(Rejection::TableFilter)))]
+#[case::lan_v6(crate::public_only, &[], "/ip6/fd00::1/udp/9223", Some(Err(Rejection::TableFilter)))]
+#[case::public(crate::public_only, &[], "/ip4/1.1.1.1/udp/9223", Some(Ok(())))]
+#[case::allowing_private(accept_all, &[], "/ip4/127.0.0.1/udp/9223", Some(Ok(())))]
+#[case::inside_allowed_subnets(accept_all, &["127.0.0.0/8"], "/ip4/127.0.0.1/udp/9223", Some(Ok(())))]
+#[case::outside_allowed_subnets(
+    accept_all,
+    &["10.0.0.0/8"],
+    "/ip4/127.0.0.1/udp/9223",
+    Some(Err(Rejection::OutsideAllowedSubnets))
+)]
 #[case::dns(accept_all, &[], "/dns4/example.com/udp/9223", None)]
 #[case::without_udp_port(accept_all, &[], "/ip4/127.0.0.1/tcp/9222", None)]
-fn test_accepts_enode(
+fn test_check_enode(
     #[case] table_filter: fn(&Enr) -> bool,
     #[case] allowed_subnets: &[&str],
     #[case] addr: &str,
-    #[case] expected: Option<bool>,
+    #[case] expected: Option<Result<(), Rejection>>,
 ) {
     let peer_id = libp2p::identity::Keypair::generate_secp256k1().public().to_peer_id();
     let enode = addr.parse::<Multiaddr>().expect("a valid multiaddr").with(Protocol::P2p(peer_id));
     let filter = record_filter(table_filter, allowed_subnets);
-    assert_eq!(accepts_enode(&filter, &enode).ok(), expected);
+    assert_eq!(check_enode(&filter, &enode).ok(), expected);
 }
 
 /// The driver should hand gossip its chain's bootnodes at startup, so that gossip dials them
