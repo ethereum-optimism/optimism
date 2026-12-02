@@ -534,9 +534,12 @@ impl Verifier {
     /// with the shared message rules, and returns the chains whose block is invalid, with the
     /// reason. A block carried over from an earlier timestamp was checked there.
     ///
-    /// Only a message the rules reject makes a block invalid. Any failure to read a block or its
-    /// logs, including a source answering another block than the one asked for, retries the
-    /// round instead, even when other messages are invalid.
+    /// Only a message the rules reject makes a block invalid. A failed read of a block or its
+    /// logs that the rules report, including a source answering another block than the one asked
+    /// for, retries the round rather than deny anything, even when another chain's message is
+    /// invalid. A chain with an invalid message is denied whatever the reads for its other
+    /// messages did, unless a source answered faulty data: that stops the verifier before
+    /// anything is denied, as none of the source's answers can be trusted.
     async fn check_messages(
         &self,
         timestamp: u64,
@@ -569,7 +572,11 @@ impl Verifier {
             &self.dependency_set,
             self.dependency_set.get_message_expiry_window(),
         );
-        invalid_chains(timestamp, graph.resolve().await)
+        let resolved = graph.resolve().await;
+        if let Some(err) = provider.take_faulty() {
+            return Err(Wait::Source(err));
+        }
+        invalid_chains(timestamp, resolved)
     }
 }
 
@@ -653,7 +660,10 @@ pub(crate) mod tests {
         MAX_EXECUTING_MESSAGES, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
         SuperRootAtTimestampResponse,
     };
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+    };
     use url::Url;
 
     pub(crate) const CHAIN_A: u64 = 901;
@@ -771,7 +781,8 @@ pub(crate) mod tests {
     /// A source node answering one local-safe block, at genesis, or none. Each request for the
     /// block takes the first of its answers, until only the last one is left. A block's logs, and
     /// the executing messages they declare, are the ones `logs` holds for its hash, or none. It
-    /// has the blocks it answered, by hash.
+    /// has the blocks it answered, by hash. A faulty source answers every lookup of logs with
+    /// the error of an inconsistent execution layer.
     #[derive(Clone)]
     struct SourceNode {
         chain_id: u64,
@@ -780,6 +791,7 @@ pub(crate) mod tests {
         applied: Arc<Mutex<Option<B256>>>,
         logs: Arc<HashMap<B256, Vec<Log>>>,
         headers: Arc<Mutex<HashMap<B256, Header>>>,
+        faulty: Arc<AtomicBool>,
         calls: Calls,
     }
 
@@ -862,6 +874,13 @@ pub(crate) mod tests {
             let BlockRef::Hash(hash) = block else {
                 return Err(ErrorObject::owned(-32000, "only blocks by hash", None::<()>));
             };
+            if self.faulty.load(AtomicOrdering::SeqCst) {
+                return Err(ErrorObject::owned(
+                    kona_rpc::INCONSISTENT_EXECUTION_LAYER_CODE,
+                    "receipts of another block",
+                    None::<()>,
+                ));
+            }
             let Some(header) = self.headers.lock().unwrap().get(&hash).cloned() else {
                 return Err(ErrorObject::owned(-32000, "not found", None::<()>));
             };
@@ -976,6 +995,8 @@ pub(crate) mod tests {
         pub l1: L1Chain,
         /// What each chain's source answers at genesis, by chain.
         answers: BTreeMap<u64, Arc<Mutex<Vec<AtGenesis>>>>,
+        /// Whether each chain's source is faulty, by chain.
+        faulty: BTreeMap<u64, Arc<AtomicBool>>,
         /// The epoch every source derives under.
         applied: Arc<Mutex<Option<B256>>>,
         calls: Calls,
@@ -987,6 +1008,11 @@ pub(crate) mod tests {
         /// Makes chain `chain_id`'s source answer `answer` from now on.
         pub(crate) fn answer(&self, chain_id: u64, answer: AtGenesis) {
             *self.answers[&chain_id].lock().unwrap() = vec![answer];
+        }
+
+        /// Makes chain `chain_id`'s source faulty from now on.
+        fn make_faulty(&self, chain_id: u64) {
+            self.faulty[&chain_id].store(true, AtomicOrdering::SeqCst);
         }
 
         /// Makes every source take the verifier's current epoch on, as the nodes do after they
@@ -1028,16 +1054,20 @@ pub(crate) mod tests {
         let mut servers = Vec::new();
         let mut sources = Vec::new();
         let mut chain_answers = BTreeMap::new();
+        let mut faulty = BTreeMap::new();
         let applied = Arc::new(Mutex::new(None));
         for (chain_id, answers) in [CHAIN_A, CHAIN_B].into_iter().zip(answers) {
             let answers = Arc::new(Mutex::new(answers));
             chain_answers.insert(chain_id, answers.clone());
+            let chain_faulty = Arc::new(AtomicBool::new(false));
+            faulty.insert(chain_id, chain_faulty.clone());
             let node = SourceNode {
                 chain_id,
                 answers,
                 applied: applied.clone(),
                 logs: logs.clone(),
                 headers: Arc::default(),
+                faulty: chain_faulty,
                 calls: calls.clone(),
             };
             let mut module = SuperRootApiServer::into_rpc(node.clone());
@@ -1068,6 +1098,7 @@ pub(crate) mod tests {
             sources,
             l1: l1_chain,
             answers: chain_answers,
+            faulty,
             applied,
             calls,
             _servers: servers,
@@ -1490,6 +1521,42 @@ pub(crate) mod tests {
             matches!(decided, Err(Wait::Source(SourceError::WrongBlock { .. }))),
             "got {decided:?}"
         );
+    }
+
+    /// A source that answers faulty data while the messages are checked stops the verifier before
+    /// anything is denied, even when the message graph reports another, invalid message of the
+    /// same chain instead: here chain B's message from a chain outside the dependency set, which
+    /// is checked after its message from chain A.
+    #[tokio::test]
+    async fn a_faulty_source_among_invalid_messages_stops_the_verifier() {
+        let from = |chain: u64| {
+            ExecutingMessageBuilder::default()
+                .with_origin_chain_id(chain)
+                .with_origin_timestamp(GENESIS_TIME)
+        };
+        let mut superchain = SuperchainBuilder::new();
+        superchain
+            .chain(CHAIN_B)
+            .add_executing_message(from(CHAIN_A))
+            .add_executing_message(from(999));
+        let block = l2_genesis_tagged(CHAIN_B, b"faulty lookup");
+        let logs = HashMap::from_iter([(
+            block.hash_slow(),
+            block_logs(superchain).remove(&CHAIN_B).unwrap(),
+        )]);
+        let fixture =
+            fixture_with_logs([chain_a_at_genesis(), vec![at_genesis(&block)]], GENESIS_TIME, logs)
+                .await;
+        fixture.make_faulty(CHAIN_A);
+
+        let wait = fixture.verifier.round().await.unwrap_err();
+
+        assert!(
+            matches!(wait, Wait::Source(SourceError::InconsistentExecutionLayer(_))),
+            "got {wait:?}"
+        );
+        assert!(wait.is_fatal());
+        assert_eq!(fixture.state.read().unwrap().denied_blocks(CHAIN_B, 0).unwrap(), vec![]);
     }
 
     /// A verifier over two chains whose state holds a result at each timestamp from genesis, of

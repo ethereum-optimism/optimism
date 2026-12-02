@@ -74,6 +74,10 @@ pub(crate) enum SourceError {
     /// asked for.
     #[error("the source's execution layer answered inconsistent data: {0}")]
     InconsistentExecutionLayer(String),
+    /// A lookup failed because a source answered faulty data during the check, which
+    /// [`SourceProvider::take_faulty`] holds the error of.
+    #[error("a source answered faulty data during the check")]
+    Faulty,
     /// The source answered another block than the one asked for.
     #[error("asked for block {requested:?}, got {actual:?}")]
     WrongBlock {
@@ -145,7 +149,8 @@ impl SourceError {
                 Self::MethodNotFound(_) |
                 Self::SafeDbNotEnabled(_) |
                 Self::HistoryUnavailable(_) |
-                Self::InconsistentExecutionLayer(_)
+                Self::InconsistentExecutionLayer(_) |
+                Self::Faulty
         )
     }
 }
@@ -597,6 +602,8 @@ pub(crate) struct SourceProvider<'a> {
     indexes: HashMap<(u64, u64), BTreeSet<u32>>,
     /// The blocks looked up so far, by chain and block number.
     looked_up: Mutex<HashMap<(u64, u64), BlockLogs>>,
+    /// The first error no retry fixes of a lookup.
+    faulty: Mutex<Option<SourceError>>,
 }
 
 impl<'a> SourceProvider<'a> {
@@ -619,7 +626,22 @@ impl<'a> SourceProvider<'a> {
                 block_indexes.insert(index);
             }
         }
-        Self { sources, frontier, verified, indexes, looked_up: Mutex::default() }
+        Self {
+            sources,
+            frontier,
+            verified,
+            indexes,
+            looked_up: Mutex::default(),
+            faulty: Mutex::default(),
+        }
+    }
+
+    /// The first error no retry fixes that a lookup met. The message graph sees such a lookup
+    /// fail with [`SourceError::Faulty`], as it sees every later one, and may report another
+    /// message of the same chain instead; a caller checks this before it trusts what the graph
+    /// decided.
+    pub(crate) fn take_faulty(&self) -> Option<SourceError> {
+        self.faulty.lock().expect("faulty lock").take()
     }
 
     /// The hash of block `number` of `chain_id` in the verified result at its timestamp, or
@@ -648,6 +670,9 @@ impl<'a> SourceProvider<'a> {
         if let Some(logs) = self.looked_up.lock().expect("lookup lock").get(&(chain_id, number)) {
             return Ok(logs.clone());
         }
+        if self.faulty.lock().expect("faulty lock").is_some() {
+            return Err(SourceError::Faulty);
+        }
         let source = self.sources.get(&chain_id).ok_or(SourceError::UnknownChain(chain_id))?;
         let frontier = *self.frontier.get(&chain_id).ok_or(SourceError::UnknownChain(chain_id))?;
         let hash = match number.cmp(&frontier.number) {
@@ -658,7 +683,14 @@ impl<'a> SourceProvider<'a> {
             Ordering::Less => self.verified_hash(source, chain_id, number)?,
         };
         let indexes = self.indexes.get(&(chain_id, number)).cloned().unwrap_or_default();
-        let logs = source.logs_at(number, hash, &indexes).await?;
+        let logs = match source.logs_at(number, hash, &indexes).await {
+            Ok(logs) => logs,
+            Err(err) if err.is_fatal() => {
+                self.faulty.lock().expect("faulty lock").get_or_insert(err);
+                return Err(SourceError::Faulty);
+            }
+            Err(err) => return Err(err),
+        };
         self.looked_up.lock().expect("lookup lock").insert((chain_id, number), logs.clone());
         Ok(logs)
     }
@@ -846,7 +878,9 @@ mod tests {
         EnrichedExecutingMessage::new(message, CHAIN, GENESIS_TIME + 8, 0)
     }
 
-    /// Looks up block `number` through a provider at frontier block 4, for `messages`.
+    /// Looks up block `number` through a provider at frontier block 4, for `messages`. A lookup
+    /// that showed the source faulty fails with the error the provider kept, as the verifier
+    /// takes it.
     async fn look_up(
         source: ChainSource,
         number: u64,
@@ -857,9 +891,17 @@ mod tests {
         let frontier = HashMap::from_iter([(CHAIN, block(4, 0x44))]);
         let verified = state(dir.path());
         let provider = SourceProvider::new(&sources, &frontier, &verified, messages);
-        let header = provider.header_by_number(CHAIN, number).await?;
-        let logs = provider.initiating_logs(CHAIN, &header).await?;
-        Ok((header, logs))
+        let looked_up = async {
+            let header = provider.header_by_number(CHAIN, number).await?;
+            let logs = provider.initiating_logs(CHAIN, &header).await?;
+            Ok((header, logs))
+        }
+        .await;
+        match (looked_up, provider.take_faulty()) {
+            (Err(SourceError::Faulty), Some(err)) => Err(err),
+            (Err(SourceError::Faulty), None) => panic!("a faulty lookup without its error"),
+            (looked_up, _) => looked_up,
+        }
     }
 
     fn commitment(logs: InitiatingLogs) -> Box<dyn LogCommitment> {
