@@ -20,8 +20,6 @@ use tracing::{debug, info, warn};
 
 /// How long the loop waits before looking again when a round cannot advance.
 const IDLE_INTERVAL: Duration = Duration::from_millis(500);
-/// The bound on one round, so a hanging RPC holds the loop for no longer.
-const ROUND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a round did not advance the cursor.
 #[derive(Debug, Error)]
@@ -66,9 +64,6 @@ pub(crate) enum Wait {
     /// The message graph could not be checked at all, which no source can fix.
     #[error("message graph at {timestamp} failed: {reason}")]
     GraphFailed { timestamp: u64, reason: String },
-    /// The round ran out of time.
-    #[error("round timed out")]
-    TimedOut,
     /// An L1 reorg removed the L1 inclusion of committed results, so the results from `from` on
     /// were deleted and are verified again.
     #[error("L1 inclusion {l1:?} is not canonical any more; rewound the results from {from} on")]
@@ -120,13 +115,14 @@ impl Verifier {
     }
 
     /// Runs the loop until the task is dropped, the store fails, or L1 violates finality.
+    ///
+    /// A round has no deadline of its own: each request to a source or to L1 has one, so a
+    /// hanging RPC fails the round, while a round with many requests, as for a block with many
+    /// executing messages, is never cut off before it can advance.
     pub(crate) async fn run(self) -> Result<(), Wait> {
         let mut last_wait = None;
         loop {
-            let round = tokio::time::timeout(ROUND_TIMEOUT, self.round())
-                .await
-                .unwrap_or(Err(Wait::TimedOut));
-            match round {
+            match self.round().await {
                 Ok(()) => last_wait = None,
                 Err(wait) if wait.is_fatal() => {
                     tracing::error!(reason = %wait, "Halting");
