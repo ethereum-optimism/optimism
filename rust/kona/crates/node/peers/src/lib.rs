@@ -44,3 +44,6 @@ pub use utils::{
 
 mod monitoring;
 pub use monitoring::PeerMonitoring;
+
+mod canonical;
+pub use canonical::{CanonicalIp, CanonicalNet};

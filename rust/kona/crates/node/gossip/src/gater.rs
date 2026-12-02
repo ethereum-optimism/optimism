@@ -1,6 +1,7 @@
 //! An implementation of the [`ConnectionGate`] trait.
 
-use crate::{CanonicalIp, ConnectionGate, DialError, gate};
+use crate::{ConnectionGate, DialError, gate};
+use kona_peers::CanonicalIp;
 use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 use std::{
     collections::{HashMap, HashSet},

@@ -1,6 +1,7 @@
 //! Error types for the gossip networking module.
 
-use crate::{BehaviourError, CanonicalIp};
+use crate::BehaviourError;
+use kona_peers::CanonicalIp;
 use libp2p::{Multiaddr, PeerId};
 use thiserror::Error;
 

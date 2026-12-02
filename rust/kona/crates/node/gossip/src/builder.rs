@@ -2,7 +2,7 @@
 
 use alloy_primitives::Address;
 use kona_genesis::RollupConfig;
-use kona_peers::{PeerMonitoring, PeerScoreLevel};
+use kona_peers::{CanonicalNet, PeerMonitoring, PeerScoreLevel};
 use libp2p::{
     Multiaddr, PeerId, SwarmBuilder,
     core::{muxing::StreamMuxerBox, transport::Boxed},
@@ -16,7 +16,7 @@ use std::{convert::Infallible, error::Error, time::Duration};
 use tokio::sync::watch;
 
 use crate::{
-    Behaviour, BlockHandler, CanonicalNet, ConnectionGate, GaterConfig, GossipDriverBuilderError,
+    Behaviour, BlockHandler, ConnectionGate, GaterConfig, GossipDriverBuilderError,
     GossipDriverConfig, GossipDriverStarter, PeerAddr, gate,
 };
 
