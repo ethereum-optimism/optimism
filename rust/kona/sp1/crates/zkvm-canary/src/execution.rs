@@ -479,8 +479,6 @@ pub(crate) async fn execute_snapshot(
         &synthesized.consolidation_inputs,
         collected.witness,
         &log_commitments,
-        // No batch proof: SP1 execution treats the guest's `verify_sp1_proof` calls as no-ops, and
-        // only proving checks them.
         None,
     ) {
         Ok(stdin) => {
@@ -488,6 +486,8 @@ pub(crate) async fn execute_snapshot(
                 let _active = execution_activity.enter();
                 client
                     .execute(Elf::Dynamic(artifact.bytes()), stdin)
+                    // The stdin carries the batches' public values without their proofs.
+                    .deferred_proof_verification(false)
                     .cycle_limit(cycle_limit.get())
                     .await
             };
