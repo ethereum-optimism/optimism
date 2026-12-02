@@ -130,9 +130,10 @@ var (
 	// ErrCompiled is returned by RunScript when the compile cache is stale, so that forge would
 	// compile the project.
 	ErrCompiled = errors.New("forge would compile the project")
-	// ErrScriptReverted is returned by RunScript when the script itself reverts. Any other failure,
-	// such as an RPC error, also one in a cheatcode, may pass when the script runs again.
-	ErrScriptReverted = errors.New("forge script reverted")
+	// ErrRPC is returned by RunScript when a request of forge to the RPC fails, also one of a
+	// cheatcode. The run may pass when the script runs again; any other failure, such as a revert of
+	// the script, fails the same way.
+	ErrRPC = errors.New("forge RPC request failed")
 )
 
 // RunScript runs a prebuilt script without a compile and returns its result, with the transactions
@@ -220,16 +221,15 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	return result.scriptRun(broadcast)
 }
 
-// scriptError returns the error of a failed run: ErrCompiled or ErrScriptReverted when forge reports
-// that failure, else an error that may pass when the script runs again. built is the profile that the
-// compile cache matches, if known.
+// scriptError returns the error of a failed run: ErrCompiled or ErrRPC when forge reports that
+// failure. built is the profile that the compile cache matches, if known.
 func (c *Client) scriptError(runErr error, stdout []byte, stderr string, built string) error {
 	failure, ok := parseScriptFailure(stdout)
 	if !ok {
 		return fmt.Errorf("failed to execute forge script: %w\n%s", runErr, strings.TrimSpace(stderr))
 	}
-	switch failure.Code {
-	case codeCompilerStale:
+	switch {
+	case failure.Code == codeCompilerStale:
 		needs := failure.Message
 		if len(failure.StaleFiles) > 0 {
 			needs = failure.StaleFiles[0] + " needs compiling"
@@ -238,8 +238,8 @@ func (c *Client) scriptError(runErr error, stdout []byte, stderr string, built s
 			built = " (it matches " + built + ")"
 		}
 		return fmt.Errorf("%w in %s, so its compile cache is not up to date%s (%s): build it with `just build-no-tests` in packages/contracts-bedrock, or use the embedded artifacts", ErrCompiled, c.Wd, built, needs)
-	case codeScriptRevert:
-		runErr = fmt.Errorf("%w: %w", ErrScriptReverted, runErr)
+	case strings.HasPrefix(failure.Code, codeRPCPrefix):
+		runErr = fmt.Errorf("%w: %w", ErrRPC, runErr)
 	}
 	return fmt.Errorf("failed to execute forge script: %w: %s (%s)", runErr, failure.Message, failure.Code)
 }

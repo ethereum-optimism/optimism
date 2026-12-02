@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
@@ -69,10 +68,12 @@ func (r resultLine) scriptRun(broadcast bool) (ScriptRun, error) {
 // Codes of a scriptFailure.
 const (
 	codeCompilerStale = "compiler.stale"
-	codeScriptRevert  = "script.revert"
+	// codeRPCPrefix starts the code of each failed RPC request, such as rpc.transport and rpc.error.
+	codeRPCPrefix = "rpc."
 )
 
-// scriptFailure is why a forge script --json run failed: the errors of the last line that it prints.
+// scriptFailure is why a forge script --json run failed: the first error of the last line that it
+// prints.
 type scriptFailure struct {
 	// Code classifies the failure, such as script.revert or rpc.transport.
 	Code    string
@@ -97,10 +98,6 @@ func parseScriptFailure(stdout []byte) (scriptFailure, bool) {
 	if err := json.Unmarshal(line, &envelope); err != nil || len(envelope.Errors) == 0 || envelope.Errors[0].Code == "" {
 		return scriptFailure{}, false
 	}
-	messages := make([]string, 0, len(envelope.Errors))
-	for _, e := range envelope.Errors {
-		messages = append(messages, e.Message)
-	}
 	first := envelope.Errors[0]
-	return scriptFailure{Code: first.Code, Message: strings.Join(messages, "; "), StaleFiles: first.Details.Files}, true
+	return scriptFailure{Code: first.Code, Message: first.Message, StaleFiles: first.Details.Files}, true
 }

@@ -294,14 +294,15 @@ func TestBroadcastLiveScriptForkRetries(t *testing.T) {
 			}
 		}
 	}
-	rpcErr := errors.New("failed to get block number: 500; latest block number: 5")
+	rpcErr := fmt.Errorf("%w: failed to get block number: 500; latest block number: 5", forge.ErrRPC)
+	revertErr := errors.New("script failed: boom")
 	for _, tc := range []struct {
 		name    string
 		errs    []error
 		runs    int
 		wantErr error
 	}{
-		{name: "revert", errs: []error{forge.ErrScriptReverted}, runs: 1, wantErr: forge.ErrScriptReverted},
+		{name: "revert", errs: []error{revertErr}, runs: 1, wantErr: revertErr},
 		{name: "compile", errs: []error{forge.ErrCompiled}, runs: 1, wantErr: forge.ErrCompiled},
 		{name: "rpc error", errs: []error{rpcErr}, runs: 2},
 		{name: "rpc errors", errs: []error{rpcErr, rpcErr, rpcErr}, runs: forkAttempts, wantErr: rpcErr},

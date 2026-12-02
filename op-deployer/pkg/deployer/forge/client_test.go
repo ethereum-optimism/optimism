@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -277,11 +278,11 @@ func TestClient_RunScriptOutput(t *testing.T) {
 		name    string
 		bin     Binary
 		opts    []string
-		wantErr error
+		wantErr string
 		want    string
 	}{
 		{name: "logs", bin: stubLines(t, 0, logged), want: "sending\n"},
-		{name: "logs of a revert", bin: stubLines(t, 1, reverted, failureLine("script.revert", "script failed: boom")), wantErr: ErrScriptReverted, want: "before the revert\n"},
+		{name: "logs of a revert", bin: stubLines(t, 1, reverted, failureLine("script.revert", "script failed: boom")), wantErr: "(script.revert)", want: "before the revert\n"},
 		{name: "dry run", bin: stubLines(t, 0, logged, sendReport), want: "sending\n"},
 		{name: "broadcast", bin: stubLines(t, 0, logged, sendReport), opts: []string{"--broadcast"}, want: "sending\n" + sendReport + "\n"},
 	} {
@@ -293,7 +294,11 @@ func TestClient_RunScriptOutput(t *testing.T) {
 			cl.Stderr = io.Discard
 
 			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil, tc.opts...)
-			require.ErrorIs(t, err, tc.wantErr)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tc.want, out.String())
 		})
 	}
@@ -332,10 +337,10 @@ func TestClient_RunScriptFailures(t *testing.T) {
 		want   string
 		wantIs error
 	}{
-		{name: "revert", bin: stubFailure(t, "script.revert", "script failed: boom"), want: "script failed: boom (script.revert)", wantIs: ErrScriptReverted},
+		{name: "revert", bin: stubFailure(t, "script.revert", "script failed: boom"), want: "script failed: boom (script.revert)"},
 		{name: "stale", bin: stubFailure(t, "compiler.stale", "sources need compiling"), want: "(sources need compiling)", wantIs: ErrCompiled},
-		{name: "rpc error", bin: stubFailure(t, "rpc.error", "block not found"), want: "block not found (rpc.error)"},
-		{name: "rpc transport", bin: stubFailure(t, "rpc.transport", "connection refused"), want: "connection refused (rpc.transport)"},
+		{name: "rpc error", bin: stubFailure(t, "rpc.error", "block not found"), want: "block not found (rpc.error)", wantIs: ErrRPC},
+		{name: "rpc transport", bin: stubFailure(t, "rpc.transport", "connection refused"), want: "connection refused (rpc.transport)", wantIs: ErrRPC},
 		{name: "script error", bin: stubFailure(t, "script.error", "vm.ffi: disabled"), want: "vm.ffi: disabled (script.error)"},
 		{name: "not reported", bin: stubBinary(t, `echo "Error: crashed" >&2; exit 1`), want: "Error: crashed"},
 		{name: "not reported after the script", bin: stubBinary(t, `echo '{"success":false,"logs":[],"returned":"0x"}'; echo "Error: crashed" >&2; exit 1`), want: "Error: crashed"},
@@ -348,7 +353,7 @@ func TestClient_RunScriptFailures(t *testing.T) {
 
 			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 			require.ErrorContains(t, err, tc.want)
-			for _, sentinel := range []error{ErrScriptReverted, ErrCompiled} {
+			for _, sentinel := range []error{ErrRPC, ErrCompiled} {
 				if sentinel == tc.wantIs {
 					require.ErrorIs(t, err, sentinel)
 				} else {
@@ -408,7 +413,7 @@ func TestParseScriptFailure(t *testing.T) {
 		{
 			name:   "two errors",
 			stdout: `{"errors":[{"code":"rpc.error","message":"first"},{"code":"script.error","message":"second"}]}`,
-			want:   scriptFailure{Code: "rpc.error", Message: "first; second"},
+			want:   scriptFailure{Code: "rpc.error", Message: "first"},
 			wantOK: true,
 		},
 	} {
@@ -504,12 +509,12 @@ func laggingRPC(t *testing.T, node string, account string) string {
 	return server.URL
 }
 
-// TestClient_RunScriptReportsOnlyScriptRevertsAsReverts checks with the pinned forge that RunScript
-// reports a revert of the script as ErrScriptReverted, and an RPC failure as an error that the
-// caller may retry: at the start of the run, in an opcode, and in a cheatcode, which forge reports
-// as a failed script too. The forge error codes it relies on are pinned here, so a forge bump that
-// changes them fails this test.
-func TestClient_RunScriptReportsOnlyScriptRevertsAsReverts(t *testing.T) {
+// TestClient_RunScriptReportsOnlyRPCFailuresAsErrRPC checks with the pinned forge that RunScript
+// reports a failed RPC request as ErrRPC, which the caller may retry: at the start of the run, in
+// an opcode, and in a cheatcode, which forge reports as a failed script too. A revert of the script
+// is not one. The forge error codes it relies on are pinned here, so a forge bump that changes them
+// fails this test.
+func TestClient_RunScriptReportsOnlyRPCFailuresAsErrRPC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cl := NewClient(PathBinary())
@@ -544,34 +549,30 @@ func TestClient_RunScriptReportsOnlyScriptRevertsAsReverts(t *testing.T) {
 	lagging := laggingRPC(t, node, lagAccount)
 
 	for _, tc := range []struct {
-		name    string
-		sig     string
-		args    string
-		opts    []string
-		want    string
-		reverts bool
+		name string
+		sig  string
+		args string
+		opts []string
+		want string
+		rpc  bool
 	}{
-		{name: "reason", sig: "revertReason(bytes)", want: "boom (script.revert)", reverts: true},
-		{name: "custom error", sig: "revertCustom(bytes)", want: "Boom(7) (script.revert)", reverts: true},
-		{name: "panic", sig: "revertPanic(bytes)", want: "panic: assertion failed (0x01) (script.revert)", reverts: true},
-		{name: "no data", sig: "revertEmpty(bytes)", want: "EvmError: Revert (script.revert)", reverts: true},
+		{name: "reason", sig: "revertReason(bytes)", want: "boom (script.revert)"},
+		{name: "custom error", sig: "revertCustom(bytes)", want: "Boom(7) (script.revert)"},
+		{name: "panic", sig: "revertPanic(bytes)", want: "panic: assertion failed (0x01) (script.revert)"},
+		{name: "no data", sig: "revertEmpty(bytes)", want: "EvmError: Revert (script.revert)"},
 		// The script's text must not pass for a line of forge's output.
-		{name: "forged failure", sig: "revertForged(bytes)", want: "(script.revert)", reverts: true},
-		{name: "connection dropped", sig: "fork(bytes)", args: "http://" + dropping.Addr().String(), want: "(rpc.transport)"},
-		{name: "bad gateway", sig: "fork(bytes)", args: badGateway.URL, want: "HTTP error 502 with body: bad gateway (rpc.transport)"},
-		{name: "rpc error", sig: "fork(bytes)", args: rpcError.URL, want: "method not allowed (rpc.error)"},
-		{name: "rpc error in an opcode", sig: "balance(bytes)", opts: []string{"--rpc-url", lagging}, want: "state unavailable (rpc.error)"},
-		{name: "fork block not served", sig: "balance(bytes)", opts: []string{"--rpc-url", node, "--fork-block-number", "500"}, want: "(rpc.error)"},
+		{name: "forged failure", sig: "revertForged(bytes)", want: "(script.revert)"},
+		{name: "connection dropped", sig: "fork(bytes)", args: "http://" + dropping.Addr().String(), want: "(rpc.transport)", rpc: true},
+		{name: "bad gateway", sig: "fork(bytes)", args: badGateway.URL, want: "HTTP error 502 with body: bad gateway (rpc.transport)", rpc: true},
+		{name: "rpc error", sig: "fork(bytes)", args: rpcError.URL, want: "method not allowed (rpc.error)", rpc: true},
+		{name: "rpc error in an opcode", sig: "balance(bytes)", opts: []string{"--rpc-url", lagging}, want: "state unavailable (rpc.error)", rpc: true},
+		{name: "fork block not served", sig: "balance(bytes)", opts: []string{"--rpc-url", node, "--fork-block-number", "500"}, want: "(rpc.error)", rpc: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := cl.RunScript(ctx, "script/Failures.s.sol:Failures", tc.sig, []byte(tc.args), tc.opts...)
 			require.ErrorContains(t, err, tc.want)
 			require.NotErrorIs(t, err, ErrCompiled)
-			if tc.reverts {
-				require.ErrorIs(t, err, ErrScriptReverted)
-			} else {
-				require.NotErrorIs(t, err, ErrScriptReverted)
-			}
+			require.Equal(t, tc.rpc, errors.Is(err, ErrRPC))
 		})
 	}
 }
