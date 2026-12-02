@@ -25,7 +25,6 @@ change: add a row for each new pick, and drop a row once the pinned base contain
 | Skip the empty senders static file when sender recovery is fully pruned | paradigmxyz/reth#28598 | none yet (2026-11-25) | ethereum-optimism/reth#56 (`op-v2.8.1`) |
 | [No peer penalty for empty header and body responses](#no-peer-penalty-for-empty-header-and-body-responses) | paradigmxyz/reth#28442 | none yet (2026-12-02) | ethereum-optimism/reth#58 (`op-v2.8.1`) |
 | | paradigmxyz/reth#28858 | none yet (2026-12-02) | ethereum-optimism/reth#58 |
-| [Overlay cursor seek ranges](#overlay-cursor-seek-ranges) | paradigmxyz/reth#28766 | none yet (2026-12-02) | ethereum-optimism/reth#58 (`op-v2.8.1`) |
 | [Masked state trie storage-root test](#masked-state-trie-storage-root-test) | fork-only (`d70cc04`) | never | `op-v2.6.0`, `op-v2.7.0`, ethereum-optimism/reth#56 (`op-v2.8.1`) |
 | [Reverts-required overlay shape test](#reverts-required-overlay-shape-test) | fork-only | never | ethereum-optimism/reth#56 (`op-v2.8.1`) |
 
@@ -66,12 +65,6 @@ Pick paradigmxyz/reth#28442 before paradigmxyz/reth#28858, which rewrites the li
 to the fetcher's `next_best_peer`. On a base up to v2.8.1, cherry-pick both from the current
 branch: its #28858 commit resolves a test import conflict and adds tokio's `test-util`
 feature to `reth-network`'s dev-dependencies, which upstream enabled after v2.8.1.
-
-## Overlay cursor seek ranges
-
-On a base up to v2.8.1, cherry-pick paradigmxyz/reth#28766 from the current branch. Its tests
-use `#[test]` there, because upstream's `#[reth_concurrency::test]` needs a crate those bases
-lack; the non-test code is upstream's.
 
 ## Masked state trie storage-root test
 
