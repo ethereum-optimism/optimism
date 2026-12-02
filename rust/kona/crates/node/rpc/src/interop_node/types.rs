@@ -125,7 +125,7 @@ pub struct LogsAtResponse {
 #[serde(rename_all = "camelCase")]
 pub struct InitiatingLog {
     /// The index of the log among all logs of the block.
-    pub log_index: u64,
+    pub log_index: u32,
     /// The address that emitted the log.
     pub origin: Address,
     /// The hash of the log's topics and data.

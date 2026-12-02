@@ -290,20 +290,17 @@ async fn the_block_read_last_is_answered_by_its_hash_without_reading_its_receipt
         safe_head: l2_block(LOCAL_SAFE).block_info.id(),
     };
     expect_output_read(&node.transport, Some(output(LOCAL_SAFE)), Some(record));
-    let last = MAX_EXECUTING_MESSAGES as u64;
+    let last = MAX_EXECUTING_MESSAGES as u32;
 
     let first = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
-    let rest = node.rpc.executing_messages_at(hash, last, last).await.unwrap();
+    let rest = node.rpc.executing_messages_at(hash, last.into(), last.into()).await.unwrap();
     let logs = node.rpc.logs_at(BlockRef::Hash(hash), vec![last]).await.unwrap();
     let again = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
 
     node.transport.assert_finished();
     assert_eq!(
         rest.executing_messages,
-        vec![ExecutingMessageAt {
-            log_index: last as u32,
-            message: messages[last as usize].clone()
-        }]
+        vec![ExecutingMessageAt { log_index: last, message: messages[last as usize].clone() }]
     );
     assert_eq!(logs.logs.iter().map(|log| log.log_index).collect::<Vec<_>>(), vec![last]);
     assert_eq!(again, first);
@@ -543,7 +540,7 @@ fn logs_of_block_3() -> Vec<Vec<Log>> {
     vec![vec![plain_log(0), plain_log(1)], vec![], vec![plain_log(2), plain_log(3), plain_log(4)]]
 }
 
-fn initiating_log(log_index: u64) -> InitiatingLog {
+fn initiating_log(log_index: u32) -> InitiatingLog {
     let log = plain_log(log_index as u8);
     InitiatingLog { log_index, origin: log.address, payload_hash: kona_interop::payload_hash(&log) }
 }
@@ -562,7 +559,7 @@ async fn the_logs_asked_for_are_answered_with_the_block_and_its_log_count(
     let hash = l2_block(3).block_info.hash;
     expect_logs_of(&node.transport, l2_header(3), by, hash, logs_of_block_3());
 
-    let response = node.rpc.logs_at(block, vec![4, 1, 5, 1, u64::MAX]).await.unwrap();
+    let response = node.rpc.logs_at(block, vec![4, 1, 5, 1, u32::MAX]).await.unwrap();
 
     node.transport.assert_finished();
     assert_eq!(
@@ -584,7 +581,7 @@ async fn too_many_indexes_are_refused_without_a_read() {
 
     let err = node
         .rpc
-        .logs_at(BlockRef::Number(3), (0..=MAX_LOG_INDEXES as u64).collect())
+        .logs_at(BlockRef::Number(3), (0..=MAX_LOG_INDEXES as u32).collect())
         .await
         .unwrap_err();
 

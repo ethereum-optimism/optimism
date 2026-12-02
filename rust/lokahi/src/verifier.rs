@@ -854,7 +854,7 @@ pub(crate) mod tests {
             })
         }
 
-        async fn logs_at(&self, block: BlockRef, indexes: Vec<u64>) -> RpcResult<LogsAtResponse> {
+        async fn logs_at(&self, block: BlockRef, indexes: Vec<u32>) -> RpcResult<LogsAtResponse> {
             self.count("interop_logsAt");
             let BlockRef::Hash(hash) = block else {
                 return Err(ErrorObject::owned(-32000, "only blocks by hash", None::<()>));

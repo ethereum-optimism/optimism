@@ -117,7 +117,7 @@ pub trait InteropNodeApi {
     /// log count names no log and is left out of the answer. At most
     /// [`crate::MAX_LOG_INDEXES`] indexes are served per request.
     #[method(name = "logsAt")]
-    async fn logs_at(&self, block: BlockRef, indexes: Vec<u64>) -> RpcResult<LogsAtResponse>;
+    async fn logs_at(&self, block: BlockRef, indexes: Vec<u32>) -> RpcResult<LogsAtResponse>;
 }
 
 /// The opp2p namespace handles peer interactions.

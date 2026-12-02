@@ -239,7 +239,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
         })
     }
 
-    async fn logs_at(&self, block: BlockRef, mut indexes: Vec<u64>) -> RpcResult<LogsAtResponse> {
+    async fn logs_at(&self, block: BlockRef, mut indexes: Vec<u32>) -> RpcResult<LogsAtResponse> {
         if indexes.len() > MAX_LOG_INDEXES {
             return Err(ErrorObject::owned(
                 ErrorCode::InvalidParams.code(),

@@ -188,23 +188,23 @@ impl BlockLogs {
     /// be asked for and below the log count, answered once, and every one asked for below the log
     /// count must be answered. An index asked for at or beyond the log count names no log, which
     /// makes a message naming it invalid, not the answer.
-    fn insert(&mut self, asked: &[u64], answered: Vec<InitiatingLog>) -> Result<(), SourceError> {
+    fn insert(&mut self, asked: &[u32], answered: Vec<InitiatingLog>) -> Result<(), SourceError> {
         let (block, log_count) = (self.block.hash, self.log_count);
         let inconsistent = |reason: String| SourceError::Inconsistent { block, reason };
         for log in answered {
-            if log.log_index >= log_count || asked.binary_search(&log.log_index).is_err() {
+            let index = u64::from(log.log_index);
+            if index >= log_count || asked.binary_search(&log.log_index).is_err() {
                 return Err(inconsistent(format!(
-                    "answered log {} of {log_count}, which was not asked for",
-                    log.log_index
+                    "answered log {index} of {log_count}, which was not asked for"
                 )));
             }
-            if self.logs.insert(log.log_index, (log.origin, log.payload_hash)).is_some() {
-                return Err(inconsistent(format!("answered log {} twice", log.log_index)));
+            if self.logs.insert(index, (log.origin, log.payload_hash)).is_some() {
+                return Err(inconsistent(format!("answered log {index} twice")));
             }
         }
-        if let Some(missing) =
-            asked.iter().find(|&&index| index < log_count && !self.logs.contains_key(&index))
-        {
+        if let Some(missing) = asked.iter().map(|&index| u64::from(index)).find(|index| {
+            *index < log_count && !self.logs.contains_key(index)
+        }) {
             return Err(inconsistent(format!(
                 "did not answer log {missing} of {log_count}, which was asked for"
             )));
@@ -402,12 +402,12 @@ impl ChainSource {
         &self,
         number: u64,
         hash: Option<B256>,
-        indexes: &BTreeSet<u64>,
+        indexes: &BTreeSet<u32>,
     ) -> Result<BlockLogs, SourceError> {
         let requested = hash.map_or(BlockRef::Number(number), BlockRef::Hash);
-        let indexes: Vec<u64> = indexes.iter().copied().collect();
-        // A block whose messages name no log below `u64` is still read, for its timestamp.
-        let chunks: Vec<&[u64]> =
+        let indexes: Vec<u32> = indexes.iter().copied().collect();
+        // A block whose messages name no log below `u32` is still read, for its timestamp.
+        let chunks: Vec<&[u32]> =
             if indexes.is_empty() { vec![&[]] } else { indexes.chunks(MAX_LOG_INDEXES).collect() };
         let mut logs: Option<BlockLogs> = None;
         for chunk in chunks {
@@ -499,7 +499,7 @@ pub(crate) struct SourceProvider<'a> {
     /// The verifier's state, with the blocks verified below the frontier.
     verified: &'a RwLock<Verified>,
     /// The log indexes the messages name, by initiating chain and block number.
-    indexes: HashMap<(u64, u64), BTreeSet<u64>>,
+    indexes: HashMap<(u64, u64), BTreeSet<u32>>,
     /// The blocks looked up so far, by chain and block number.
     looked_up: Mutex<HashMap<(u64, u64), BlockLogs>>,
 }
@@ -513,14 +513,14 @@ impl<'a> SourceProvider<'a> {
         verified: &'a RwLock<Verified>,
         messages: &[EnrichedExecutingMessage],
     ) -> Self {
-        let mut indexes: HashMap<(u64, u64), BTreeSet<u64>> = HashMap::default();
+        let mut indexes: HashMap<(u64, u64), BTreeSet<u32>> = HashMap::default();
         for message in messages {
             let id = &message.inner.identifier;
             // The message graph looks a block up by these saturated numbers, and rejects a log
-            // index beyond the log count, so beyond `u64`, without its log.
+            // index beyond the log count, so beyond `u32`, without its log.
             let block = (id.chainId.saturating_to(), id.blockNumber.saturating_to());
             let block_indexes = indexes.entry(block).or_default();
-            if let Ok(index) = u64::try_from(id.logIndex) {
+            if let Ok(index) = u32::try_from(id.logIndex) {
                 block_indexes.insert(index);
             }
         }
@@ -612,7 +612,7 @@ mod tests {
     /// Later than genesis, so that blocks 0 and 1 are before activation.
     const ACTIVATION: u64 = 1004;
     /// The number of logs of every block the stubbed source has.
-    const LOG_COUNT: u64 = 5;
+    const LOG_COUNT: u32 = 5;
 
     /// The block at `number` the stubbed source told apart by `tag`.
     fn block(number: u64, tag: u8) -> BlockNumHash {
@@ -631,7 +631,7 @@ mod tests {
         block(number, 0xcc)
     }
 
-    fn log(log_index: u64) -> InitiatingLog {
+    fn log(log_index: u32) -> InitiatingLog {
         InitiatingLog {
             log_index,
             origin: Address::with_last_byte(log_index as u8),
@@ -640,20 +640,20 @@ mod tests {
     }
 
     /// The answer of an honest source for the logs `indexes` of `block`.
-    fn honest(block: BlockNumHash, mut indexes: Vec<u64>) -> LogsAtResponse {
+    fn honest(block: BlockNumHash, mut indexes: Vec<u32>) -> LogsAtResponse {
         indexes.sort_unstable();
         indexes.dedup();
         LogsAtResponse {
             number: block.number,
             hash: block.hash,
             timestamp: GENESIS_TIME + 2 * block.number,
-            log_count: LOG_COUNT,
+            log_count: LOG_COUNT.into(),
             logs: indexes.into_iter().filter(|&index| index < LOG_COUNT).map(log).collect(),
         }
     }
 
     /// The `interop_logsAt` requests a stubbed source received.
-    type Requests = Arc<Mutex<Vec<(BlockRef, Vec<u64>)>>>;
+    type Requests = Arc<Mutex<Vec<(BlockRef, Vec<u32>)>>>;
 
     fn rollup_config() -> RollupConfig {
         let mut rollup_config = RollupConfig {
@@ -674,7 +674,7 @@ mod tests {
 
     /// A source answering `interop_logsAt` with `answer`, recording the requests.
     async fn source_answering(
-        answer: impl Fn(BlockRef, Vec<u64>) -> Result<LogsAtResponse, ErrorObjectOwned>
+        answer: impl Fn(BlockRef, Vec<u32>) -> Result<LogsAtResponse, ErrorObjectOwned>
         + Send
         + Sync
         + 'static,
@@ -684,7 +684,7 @@ mod tests {
         let recorded = requests.clone();
         module
             .register_method("interop_logsAt", move |params, _, _| {
-                let (block, indexes): (BlockRef, Vec<u64>) = params.parse().unwrap();
+                let (block, indexes): (BlockRef, Vec<u32>) = params.parse().unwrap();
                 recorded.lock().unwrap().push((block, indexes.clone()));
                 answer(block, indexes)
             })
@@ -725,7 +725,7 @@ mod tests {
     }
 
     /// A message executing log `log_index` of block `number` of [`CHAIN`].
-    fn message(number: u64, log_index: u64) -> EnrichedExecutingMessage {
+    fn message(number: u64, log_index: u32) -> EnrichedExecutingMessage {
         let identifier = MessageIdentifier {
             origin: log(log_index).origin,
             blockNumber: U256::from(number),
@@ -771,7 +771,7 @@ mod tests {
 
         assert_eq!((header.number, header.timestamp), (3, GENESIS_TIME + 6));
         let logs = commitment(logs);
-        assert_eq!(logs.log_count(), LOG_COUNT);
+        assert_eq!(logs.log_count(), u64::from(LOG_COUNT));
         assert!(logs.log_matches(2, &log(2).origin, &log(2).payload_hash));
         assert!(!logs.log_matches(2, &log(1).origin, &log(2).payload_hash));
         assert_eq!(*requests.lock().unwrap(), vec![(BlockRef::Hash(verified().hash), vec![0, 2])]);
@@ -864,7 +864,7 @@ mod tests {
         let (_, logs) =
             look_up(source, 3, &[message(3, 1), message(3, LOG_COUNT + 2)]).await.unwrap();
 
-        assert_eq!(commitment(logs).log_count(), LOG_COUNT);
+        assert_eq!(commitment(logs).log_count(), u64::from(LOG_COUNT));
     }
 
     /// More log indexes than one request may name are asked for in several requests, whose
@@ -888,7 +888,7 @@ mod tests {
             Ok(answer)
         })
         .await;
-        let indexes: BTreeSet<u64> = (0..MAX_LOG_INDEXES as u64 + 10).collect();
+        let indexes: BTreeSet<u32> = (0..MAX_LOG_INDEXES as u32 + 10).collect();
 
         let read = source.logs_at(3, Some(verified().hash), &indexes).await;
 
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(requests[0].1.len(), MAX_LOG_INDEXES);
         assert_eq!(
             requests[1].1,
-            (MAX_LOG_INDEXES as u64..MAX_LOG_INDEXES as u64 + 10).collect::<Vec<_>>()
+            (MAX_LOG_INDEXES as u32..MAX_LOG_INDEXES as u32 + 10).collect::<Vec<_>>()
         );
         match read {
             Ok(_) if changing => panic!("answers of two blocks were taken as one"),
