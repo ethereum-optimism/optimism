@@ -333,7 +333,7 @@ impl NetworkBehaviour for Behaviour {
 mod tests {
     use super::*;
     use libp2p::multiaddr::Protocol;
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
     use std::{net::IpAddr, time::Duration};
 
@@ -505,7 +505,20 @@ mod tests {
             assert!(refused, "the gate let the connection in");
         });
 
-        let counted: Vec<_> = snapshotter
+        assert_eq!(refusals(&snapshotter), vec![(Some(reason.to_owned()), DebugValue::Counter(1))]);
+
+        // The reason is counted from zero at startup, so that an alert on it has a series before
+        // the first refusal.
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, crate::Metrics::zero);
+        let zeroed = (Some(reason.to_owned()), DebugValue::Counter(0));
+        assert!(refusals(&snapshotter).contains(&zeroed), "{reason} isn't counted from zero");
+    }
+
+    /// The refused inbound connections counted in `snapshotter`, by their reason label.
+    fn refusals(snapshotter: &Snapshotter) -> Vec<(Option<String>, DebugValue)> {
+        snapshotter
             .snapshot()
             .into_vec()
             .into_iter()
@@ -515,8 +528,7 @@ mod tests {
                     key.key().labels().find(|l| l.key() == "reason").map(|l| l.value().to_owned());
                 (label, value)
             })
-            .collect();
-        assert_eq!(counted, vec![(Some(reason.to_owned()), DebugValue::Counter(1))]);
+            .collect()
     }
 
     #[test]
