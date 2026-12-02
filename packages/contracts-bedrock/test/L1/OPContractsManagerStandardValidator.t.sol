@@ -1662,7 +1662,16 @@ contract OPContractsManagerStandardValidator_L1StandardBridge_Test is OPContract
 
 /// @title OPContractsManagerStandardValidator_Versions_Test
 /// @notice Tests the `version` functions on `OPContractsManagerStandardValidator`.
-contract OPContractsManagerStandardValidator_Versions_Test is OPContractsManagerStandardValidator_TestInit {
+contract OPContractsManagerStandardValidator_Versions_Test is CommonTest {
+    /// @notice The OPContractsManagerStandardValidator instance.
+    IOPContractsManagerStandardValidator standardValidator;
+
+    /// @notice Loads the validator without the non-super fixture, so this test also runs on forks.
+    function setUp() public override {
+        super.setUp();
+        standardValidator = opcmV2.opcmStandardValidator();
+    }
+
     /// @notice Tests that the version getter functions on `OPContractsManagerStandardValidator` return non-empty
     ///         strings.
     function test_versions_succeeds() public view {
