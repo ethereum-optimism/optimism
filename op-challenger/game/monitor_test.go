@@ -46,8 +46,7 @@ func TestMonitorGames(t *testing.T) {
 				if headerNotSent {
 					select {
 					case sub.headers <- &ethtypes.Header{
-						Number:  big.NewInt(1),
-						BaseFee: big.NewInt(1),
+						Number: big.NewInt(1),
 					}:
 						headerNotSent = false
 					case <-ctx.Done():
@@ -96,8 +95,7 @@ func TestMonitorGames(t *testing.T) {
 				}
 				select {
 				case sub.headers <- &ethtypes.Header{
-					Number:  big.NewInt(1),
-					BaseFee: big.NewInt(1),
+					Number: big.NewInt(1),
 				}:
 				case <-ctx.Done():
 					return
@@ -401,19 +399,11 @@ func (m *mockNewHeadSource) SetErr(err error) {
 	m.err = err
 }
 
-func (m *mockNewHeadSource) Subscribe(
-	_ context.Context,
-	namespace string,
-	ch any,
-	_ ...any,
-) (ethereum.Subscription, error) {
+func (m *mockNewHeadSource) SubscribeNewHead(_ context.Context, ch chan<- *ethtypes.Header) (ethereum.Subscription, error) {
 	m.Lock()
 	defer m.Unlock()
-	if namespace != "eth" {
-		return nil, fmt.Errorf("only support eth RPC subscription, got %q", namespace)
-	}
 	errChan := make(chan error)
-	m.sub = &mockSubscription{errChan, (ch).(chan<- *ethtypes.Header)}
+	m.sub = &mockSubscription{errChan, ch}
 	if m.err != nil {
 		return nil, m.err
 	}

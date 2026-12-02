@@ -16,7 +16,6 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	ethTypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/event"
 )
 
@@ -53,22 +52,10 @@ type gameMonitor struct {
 	gameTypes           []types.GameType
 	allowedGames        []common.Address
 	l1HeadsSub          ethereum.Subscription
-	l1Source            *headSource
+	l1Source            eth.NewHeadSource
 	runState            sync.Mutex
 	minUpdatePeriod     time.Duration
 	lastUpdateBlockTime time.Time
-}
-
-type MinimalSubscriber interface {
-	Subscribe(ctx context.Context, namespace string, channel interface{}, args ...interface{}) (ethereum.Subscription, error)
-}
-
-type headSource struct {
-	inner MinimalSubscriber
-}
-
-func (s *headSource) SubscribeNewHead(ctx context.Context, ch chan<- *ethTypes.Header) (ethereum.Subscription, error) {
-	return s.inner.Subscribe(ctx, "eth", ch, "newHeads")
 }
 
 func newGameMonitor(
@@ -81,7 +68,7 @@ func newGameMonitor(
 	claimer claimer,
 	gameTypes []types.GameType,
 	allowedGames []common.Address,
-	l1Source MinimalSubscriber,
+	l1Source eth.NewHeadSource,
 	minUpdatePeriodSeconds time.Duration,
 ) *gameMonitor {
 	return &gameMonitor{
@@ -94,7 +81,7 @@ func newGameMonitor(
 		claimer:         claimer,
 		gameTypes:       gameTypes,
 		allowedGames:    allowedGames,
-		l1Source:        &headSource{inner: l1Source},
+		l1Source:        l1Source,
 		minUpdatePeriod: minUpdatePeriodSeconds,
 	}
 }
