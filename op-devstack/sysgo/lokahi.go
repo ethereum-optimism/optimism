@@ -33,10 +33,9 @@ const (
 // chain's local-safe blocks from.
 type LokahiChain struct {
 	Network *L2Network
-	// SourceCL serves superroot_atTimestamp from a safe head database.
+	// SourceCL serves the chain's local-safe blocks, with their executing messages and the logs
+	// they name, and superroot_atTimestamp, from a safe head database.
 	SourceCL L2CLNode
-	// SourceEL serves the chain's blocks and receipts.
-	SourceEL L2ELNode
 }
 
 // Lokahi is a lokahi process: the out-of-process interop verifier the chains' nodes follow.
@@ -93,7 +92,6 @@ func (l *Lokahi) configure(l1EL L1ELNode, depSetJSON []byte, chains []LokahiChai
 	type chainFile struct {
 		RollupConfig string `json:"rollup_config"`
 		CLRPC        string `json:"cl_rpc"`
-		ELRPC        string `json:"el_rpc"`
 	}
 	type configFile struct {
 		L1RPC         string      `json:"l1_rpc"`
@@ -114,7 +112,6 @@ func (l *Lokahi) configure(l1EL L1ELNode, depSetJSON []byte, chains []LokahiChai
 		cfg.Chains = append(cfg.Chains, chainFile{
 			RollupConfig: rollupPath,
 			CLRPC:        chain.SourceCL.UserRPC(),
-			ELRPC:        chain.SourceEL.UserRPC(),
 		})
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")

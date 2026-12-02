@@ -1,8 +1,9 @@
 //! The Optimism RPC API using `jsonrpsee`
 
 use crate::{
-    OutputResponse, PayloadInfo, SafeHeadResponse, SignedExecutionPayloadEnvelope,
-    health::HealthzResponse, superroot::SuperRootAtTimestampResponse,
+    BlockAtTimestampResponse, BlockRef, LogsAtResponse, OutputResponse, PayloadInfo,
+    SafeHeadResponse, SignedExecutionPayloadEnvelope, health::HealthzResponse,
+    superroot::SuperRootAtTimestampResponse,
 };
 use alloy_eips::{BlockNumHash, BlockNumberOrTag};
 use alloy_primitives::{B256, U64};
@@ -91,6 +92,20 @@ pub trait InteropNodeApi {
     /// it took this epoch on. `None` until it did.
     #[method(name = "appliedEpoch")]
     async fn applied_epoch(&self) -> RpcResult<Option<B256>>;
+
+    /// The node's epoch, its derivation progress and its local-safe block at `timestamp`, with
+    /// the block's executing messages, all from one view of the node.
+    ///
+    /// The block is absent while it is not local-safe. Its L1 block is the earliest at which the
+    /// local-safe head reached it.
+    #[method(name = "blockAtTimestamp")]
+    async fn block_at_timestamp(&self, timestamp: u64) -> RpcResult<BlockAtTimestampResponse>;
+
+    /// The logs at `indexes` of `block`, with the block's log count. An index at or beyond the
+    /// log count names no log and is left out of the answer. At most
+    /// [`crate::MAX_LOG_INDEXES`] indexes are served per request.
+    #[method(name = "logsAt")]
+    async fn logs_at(&self, block: BlockRef, indexes: Vec<u64>) -> RpcResult<LogsAtResponse>;
 }
 
 /// The opp2p namespace handles peer interactions.

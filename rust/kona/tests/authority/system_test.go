@@ -289,18 +289,17 @@ func (c *chain) startKonaNode() {
 	c.kona = s.dial(c.konaRPC)
 }
 
-// startLokahi starts lokahi over the chains, reading each from its kona-node and op-reth, and
-// returns its RPC address.
+// startLokahi starts lokahi over the chains, reading each from its kona-node, and returns its RPC
+// address.
 func (s *system) startLokahi() string {
 	bin := resolveBinary(s.t, s.log, "rust", "lokahi", "lokahi")
 	type chainFile struct {
 		RollupConfig string `json:"rollup_config"`
 		CLRPC        string `json:"cl_rpc"`
-		ELRPC        string `json:"el_rpc"`
 	}
 	var chains []chainFile
 	for _, c := range s.chains {
-		chains = append(chains, chainFile{RollupConfig: c.path("rollup.json"), CLRPC: c.konaRPC, ELRPC: c.rethRPC})
+		chains = append(chains, chainFile{RollupConfig: c.path("rollup.json"), CLRPC: c.konaRPC})
 	}
 	config := s.writeJSON("lokahi.json", struct {
 		L1RPC         string      `json:"l1_rpc"`

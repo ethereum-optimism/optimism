@@ -1,7 +1,7 @@
 //! The verification loop: one global timestamp cursor over every chain.
 
 use crate::{
-    source::{LocalSafeAt, SourceError, SourceProvider, Sources},
+    source::{FrontierBlock, SourceError, SourceProvider, Sources},
     state::{ChainResult, DeniedRecord, Verified, VerifiedResult},
     store::StoreError,
 };
@@ -9,7 +9,7 @@ use alloy_eips::{BlockNumHash, BlockNumberOrTag};
 use alloy_primitives::{B256, map::HashMap};
 use alloy_provider::{Provider, RootProvider};
 use kona_genesis::RollupConfig;
-use kona_interop::{BlocksWithReceipts, DependencySet, MessageGraph, MessageGraphError};
+use kona_interop::{DependencySet, EnrichedExecutingMessage, MessageGraph, MessageGraphError};
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -89,7 +89,7 @@ impl Wait {
     const fn is_fatal(&self) -> bool {
         match self {
             Self::Store(_) | Self::FinalityViolation { .. } => true,
-            Self::Source(err) => err.is_inconsistent(),
+            Self::Source(err) => err.is_fatal(),
             _ => false,
         }
     }
@@ -203,10 +203,10 @@ impl Verifier {
         }
         let (frontier, sources_l1) = frontier?;
         for (&chain_id, at) in &frontier {
-            self.check_l1_inclusion(chain_id, at.l1_inclusion).await?;
+            self.check_l1_inclusion(chain_id, at.local_safe.l1_inclusion).await?;
         }
-        let blocks = self.read_blocks(timestamp, &frontier).await?;
-        let invalid = self.check_messages(timestamp, &frontier, blocks).await?;
+        self.check_parents(timestamp, &frontier)?;
+        let invalid = self.check_messages(timestamp, &frontier).await?;
         if !invalid.is_empty() {
             self.confirm_frontier(timestamp, &frontier).await?;
             return Err(self.deny(timestamp, &frontier, invalid)?);
@@ -217,6 +217,7 @@ impl Verifier {
         let mut l1_inclusion = frontier_l1_inclusion(&frontier);
         let mut chains = BTreeMap::new();
         for (&chain_id, at) in &frontier {
+            let at = &at.local_safe;
             let replaced = if self.sources[&chain_id].has_block_at(timestamp) {
                 self.replaced_denial(chain_id, at.block).await?
             } else {
@@ -269,36 +270,36 @@ impl Verifier {
     /// Every chain's local-safe block at `timestamp`, unless one has not derived it yet or its
     /// block there is denied and not replaced yet.
     ///
-    /// Each source is read only once it derives under the verifier's epoch: before, it may still
-    /// hold a block it replaced on a denial the verifier deleted. A denial holds only on the L1
-    /// chain it was decided on; one whose L1 block a reorg removed is deleted with the results
-    /// after it, see [`Self::rewind_reorged_results`].
+    /// A source's block is used only if the source derives under the verifier's epoch: before,
+    /// it may still hold a block it replaced on a denial the verifier deleted. A denial holds only
+    /// on the L1 chain it was decided on; one whose L1 block a reorg removed is deleted with the
+    /// results after it, see [`Self::rewind_reorged_results`].
     ///
     /// Also returns the lowest L1 block the sources are at.
     async fn read_frontier(
         &self,
         timestamp: u64,
-    ) -> Result<(BTreeMap<u64, LocalSafeAt>, BlockNumHash), Wait> {
+    ) -> Result<(BTreeMap<u64, FrontierBlock>, BlockNumHash), Wait> {
         let mut frontier = BTreeMap::new();
         let mut current_l1 = None;
         let epoch = self.state.read().expect("state lock").epoch();
         for (&chain_id, source) in self.sources.iter() {
-            let applied = source.applied_epoch().await?;
-            if applied != Some(epoch) {
-                return Err(Wait::OtherEpoch { chain_id, applied, epoch });
+            let at = source.block_at_timestamp(timestamp).await?;
+            if at.applied_epoch != Some(epoch) {
+                return Err(Wait::OtherEpoch { chain_id, applied: at.applied_epoch, epoch });
             }
-            let progress = source.progress_at(timestamp).await?;
-            let lowest_l1 = lowest(current_l1.into_iter().chain([progress.current_l1]));
+            let lowest_l1 = lowest(current_l1.into_iter().chain([at.current_l1]));
             current_l1 = Some(lowest_l1);
-            let at = progress.at_timestamp.ok_or(Wait::NotLocalSafe {
+            let block = at.block.ok_or(Wait::NotLocalSafe {
                 chain_id,
                 timestamp,
                 current_l1: lowest_l1,
             })?;
-            if self.state.read().expect("state lock").denial(chain_id, at.block)?.is_some() {
-                return Err(Wait::AwaitingReplacement { chain_id, block: at.block, timestamp });
+            let id = block.local_safe.block;
+            if self.state.read().expect("state lock").denial(chain_id, id)?.is_some() {
+                return Err(Wait::AwaitingReplacement { chain_id, block: id, timestamp });
             }
-            frontier.insert(chain_id, at);
+            frontier.insert(chain_id, block);
         }
         Ok((frontier, current_l1.expect("at least one chain")))
     }
@@ -434,21 +435,22 @@ impl Verifier {
         }
     }
 
-    /// Confirms that every source still reports the `frontier` it was checked at: the same block
-    /// at `timestamp`, from the same L1 block, which is still canonical. A denial is irreversible
-    /// for the chain that replaces the block, so a read that changed while the messages were
-    /// checked makes the round retry rather than deny.
+    /// Confirms that every source still reports the `frontier` it was checked at, under the
+    /// verifier's epoch: the same block at `timestamp`, from the same L1 block, which is still
+    /// canonical. A denial is irreversible for the chain that replaces the block, so a read that
+    /// changed while the messages were checked makes the round retry rather than deny.
     async fn confirm_frontier(
         &self,
         timestamp: u64,
-        frontier: &BTreeMap<u64, LocalSafeAt>,
+        frontier: &BTreeMap<u64, FrontierBlock>,
     ) -> Result<(), Wait> {
+        let epoch = self.state.read().expect("state lock").epoch();
         for (&chain_id, at) in frontier {
-            let now = self.sources[&chain_id].progress_at(timestamp).await?.at_timestamp;
-            if now.as_ref() != Some(at) {
+            let now = self.sources[&chain_id].block_at_timestamp(timestamp).await?;
+            if now.applied_epoch != Some(epoch) || now.block.as_ref() != Some(at) {
                 return Err(Wait::FrontierChanged { chain_id, timestamp });
             }
-            self.check_l1_inclusion(chain_id, at.l1_inclusion).await?;
+            self.check_l1_inclusion(chain_id, at.local_safe.l1_inclusion).await?;
         }
         Ok(())
     }
@@ -458,14 +460,14 @@ impl Verifier {
     fn deny(
         &self,
         timestamp: u64,
-        frontier: &BTreeMap<u64, LocalSafeAt>,
+        frontier: &BTreeMap<u64, FrontierBlock>,
         invalid: BTreeMap<u64, String>,
     ) -> Result<Wait, StoreError> {
         let state = self.state.read().expect("state lock");
         let l1 = state.next_l1_inclusion(frontier_l1_inclusion(frontier));
         let mut reasons = Vec::with_capacity(invalid.len());
         for (chain_id, reason) in invalid {
-            let at = frontier[&chain_id];
+            let at = frontier[&chain_id].local_safe;
             warn!(chain_id, timestamp, block = ?at.block, output_root = %at.output.hash(), ?l1, %reason, "Denying a block with an invalid executing message");
             state.deny(&DeniedRecord {
                 chain_id,
@@ -479,58 +481,36 @@ impl Verifier {
         Ok(Wait::Denied { timestamp, reasons: reasons.join("; ") })
     }
 
-    /// The blocks produced at exactly `timestamp`, with their receipts, each checked to build on
-    /// its chain's verified block before it and to match its source's output. A block carried
-    /// over from an earlier timestamp must be the verified block there.
+    /// Checks that every chain's block at `timestamp` builds on its chain's verified block before
+    /// it: a block produced at exactly `timestamp` is its child, and a block carried over from an
+    /// earlier timestamp is the verified block itself.
     ///
     /// A block that does not build on the verified one waits, as during a reorg of its source,
-    /// unless the verified one is final, which stops the verifier. Receipts or an output that do
-    /// not match the block's header stop it too: no retry fixes a source that contradicts itself.
-    async fn read_blocks(
+    /// unless the verified one is final, which stops the verifier.
+    fn check_parents(
         &self,
         timestamp: u64,
-        frontier: &BTreeMap<u64, LocalSafeAt>,
-    ) -> Result<BlocksWithReceipts, Wait> {
+        frontier: &BTreeMap<u64, FrontierBlock>,
+    ) -> Result<(), Wait> {
         let (previous, finalized) = {
             let state = self.state.read().expect("state lock");
             let previous = state.latest().filter(|(ts, _)| ts + 1 == timestamp).cloned();
             (previous, state.finalized().map(|(ts, _)| *ts))
         };
-        let mut blocks = BlocksWithReceipts::default();
+        let Some((_, previous)) = previous else { return Ok(()) };
         for (&chain_id, at) in frontier {
-            let source = &self.sources[&chain_id];
-            let verified = previous.as_ref().map(|(_, result)| result.chains[&chain_id].block);
-            if !source.has_block_at(timestamp) {
-                if let Some(verified) = verified &&
-                    verified != at.block
-                {
-                    return Err(
-                        self.parent_mismatch(chain_id, timestamp, at.block, verified, finalized)
-                    );
-                }
-                continue;
+            let block = at.local_safe.block;
+            let verified = previous.chains[&chain_id].block;
+            let builds_on_verified = if self.sources[&chain_id].has_block_at(timestamp) {
+                verified.number + 1 == block.number && verified.hash == at.parent_hash
+            } else {
+                verified == block
+            };
+            if !builds_on_verified {
+                return Err(self.parent_mismatch(chain_id, timestamp, block, verified, finalized));
             }
-            let block = source.block_with_receipts(at.block.hash).await?;
-            let header = block.header.inner();
-            if header.number != at.block.number || header.state_root != at.output.state_root {
-                return Err(Wait::Source(SourceError::Inconsistent {
-                    block: at.block.hash,
-                    reason: format!(
-                        "the output names block {} with state root {}, the header is block {} with state root {}",
-                        at.block.number, at.output.state_root, header.number, header.state_root
-                    ),
-                }));
-            }
-            if let Some(verified) = verified &&
-                (verified.number + 1 != at.block.number || verified.hash != header.parent_hash)
-            {
-                return Err(
-                    self.parent_mismatch(chain_id, timestamp, at.block, verified, finalized)
-                );
-            }
-            blocks.insert(chain_id, block);
         }
-        Ok(blocks)
+        Ok(())
     }
 
     /// The wait for chain `chain_id`'s `block` at `timestamp` that does not build on the
@@ -554,31 +534,40 @@ impl Verifier {
         Wait::ParentMismatch { chain_id, timestamp, block, verified }
     }
 
-    /// Checks the executing messages of the `blocks` produced at exactly `timestamp`, with the
-    /// shared message rules, and returns the chains whose block is invalid, with the reason. A
-    /// block carried over from an earlier timestamp was checked there.
+    /// Checks the executing messages of the `frontier` blocks produced at exactly `timestamp`,
+    /// with the shared message rules, and returns the chains whose block is invalid, with the
+    /// reason. A block carried over from an earlier timestamp was checked there.
     ///
     /// Only a message the rules reject makes a block invalid. Any failure to read a block or its
-    /// logs, including a source answering another block than the hash asked for, retries the
+    /// logs, including a source answering another block than the one asked for, retries the
     /// round instead, even when other messages are invalid.
     async fn check_messages(
         &self,
         timestamp: u64,
-        frontier: &BTreeMap<u64, LocalSafeAt>,
-        blocks: BlocksWithReceipts,
+        frontier: &BTreeMap<u64, FrontierBlock>,
     ) -> Result<BTreeMap<u64, String>, Wait> {
-        if blocks.is_empty() {
+        let messages: Vec<_> = frontier
+            .iter()
+            .filter(|&(chain_id, _)| self.sources[chain_id].has_block_at(timestamp))
+            .flat_map(|(&chain_id, at)| {
+                at.executing_messages.iter().map(move |message| {
+                    EnrichedExecutingMessage::new(
+                        message.message.clone(),
+                        chain_id,
+                        timestamp,
+                        message.log_index,
+                    )
+                })
+            })
+            .collect();
+        if messages.is_empty() {
             return Ok(BTreeMap::new());
         }
         let frontier_blocks: HashMap<u64, BlockNumHash> =
-            frontier.iter().map(|(&chain_id, at)| (chain_id, at.block)).collect();
-        let provider = SourceProvider {
-            sources: &self.sources,
-            frontier: &frontier_blocks,
-            verified: &self.state,
-        };
-        let graph = MessageGraph::derive(
-            &blocks,
+            frontier.iter().map(|(&chain_id, at)| (chain_id, at.local_safe.block)).collect();
+        let provider = SourceProvider::new(&self.sources, &frontier_blocks, &self.state, &messages);
+        let graph = MessageGraph::new(
+            messages,
             &provider,
             &self.rollup_configs,
             &self.dependency_set,
@@ -603,10 +592,10 @@ pub(crate) fn lowest(blocks: impl IntoIterator<Item = BlockNumHash>) -> BlockNum
 }
 
 /// The latest L1 block any chain in `frontier` derived its block from.
-fn frontier_l1_inclusion(frontier: &BTreeMap<u64, LocalSafeAt>) -> BlockNumHash {
+fn frontier_l1_inclusion(frontier: &BTreeMap<u64, FrontierBlock>) -> BlockNumHash {
     frontier
         .values()
-        .map(|at| at.l1_inclusion)
+        .map(|at| at.local_safe.l1_inclusion)
         .max_by_key(|l1| l1.number)
         .expect("at least one chain")
 }
@@ -646,27 +635,27 @@ fn invalid_chains(
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        source::{ChainSource, by_chain},
+        source::{ChainSource, LocalSafeAt, by_chain},
         state::tests::chain_result,
     };
-    use alloy_consensus::{Header, Receipt, ReceiptWithBloom};
-    use alloy_primitives::{Address, B256};
+    use alloy_consensus::Header;
+    use alloy_primitives::{B256, Bytes, Log, keccak256};
     use alloy_rpc_types_eth::{Block, BlockTransactions, Header as RpcHeader};
     use async_trait::async_trait;
     use jsonrpsee::{
         RpcModule,
         core::RpcResult,
         server::{Server, ServerHandle},
+        types::ErrorObject,
     };
     use kona_genesis::ChainGenesis;
     use kona_interop::{ChainDependency, ExecutingMessageBuilder, SuperchainBuilder};
     use kona_protocol::OutputRoot;
     use kona_rpc::{
-        DecimalChainId, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
+        BlockAtTimestampResponse, BlockRef, DecimalChainId, ExecutingMessageAt, InitiatingLog,
+        LocalSafeBlock, LogsAtResponse, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
         SuperRootAtTimestampResponse,
     };
-    use op_alloy_consensus::OpReceipt;
-    use op_alloy_rpc_types::OpTransactionReceipt;
     use std::sync::Mutex;
     use url::Url;
 
@@ -760,16 +749,10 @@ pub(crate) mod tests {
         l2_genesis_tagged(chain_id, b"")
     }
 
-    /// Chain B's block at genesis that has an invalid executing message, with the receipts root
-    /// of [`invalid_executing_receipts`].
+    /// Chain B's block at genesis that has an invalid executing message, see
+    /// [`invalid_executing_logs`].
     pub(crate) fn invalid_block() -> Header {
-        let receipts = serde_json::from_value(invalid_executing_receipts(B256::ZERO)).unwrap();
-        Header {
-            receipts_root: alloy_consensus::proofs::calculate_receipt_root(
-                &crate::source::receipt_envelopes(receipts),
-            ),
-            ..l2_genesis_tagged(CHAIN_B, b"invalid")
-        }
+        l2_genesis_tagged(CHAIN_B, b"invalid")
     }
 
     /// Chain B's deposits-only replacement of [`invalid_block`].
@@ -784,37 +767,103 @@ pub(crate) mod tests {
         Some((header.hash_slow(), l1_inclusion()))
     }
 
-    /// A source CL answering one local-safe block, at genesis, or none. Each request takes the
-    /// first of its answers, until only the last one is left.
+    /// The calls each chain's source node received, by chain and method.
+    pub(crate) type Calls = Arc<Mutex<BTreeMap<(u64, &'static str), usize>>>;
+
+    /// A source node answering one local-safe block, at genesis, or none. Each request for the
+    /// block takes the first of its answers, until only the last one is left. A block's logs, and
+    /// the executing messages they declare, are the ones `logs` holds for its hash, or none.
     #[derive(Clone)]
-    struct SourceCl {
+    struct SourceNode {
         chain_id: u64,
         answers: Arc<Mutex<Vec<AtGenesis>>>,
         /// The epoch the source derives under.
         applied: Arc<Mutex<Option<B256>>>,
+        logs: Arc<HashMap<B256, Vec<Log>>>,
+        calls: Calls,
     }
 
-    #[async_trait]
-    impl kona_rpc::InteropNodeApiServer for SourceCl {
-        async fn applied_epoch(&self) -> RpcResult<Option<B256>> {
-            Ok(*self.applied.lock().unwrap())
+    impl SourceNode {
+        fn count(&self, method: &'static str) {
+            *self.calls.lock().unwrap().entry((self.chain_id, method)).or_default() += 1;
+        }
+
+        fn next_answer(&self, timestamp: u64) -> AtGenesis {
+            let mut answers = self.answers.lock().unwrap();
+            let answer = if answers.len() > 1 { answers.remove(0) } else { answers[0] };
+            answer.filter(|_| timestamp == GENESIS_TIME)
+        }
+
+        fn logs(&self, hash: B256) -> &[Log] {
+            self.logs.get(&hash).map_or(&[], Vec::as_slice)
         }
     }
 
     #[async_trait]
-    impl SuperRootApiServer for SourceCl {
+    impl kona_rpc::InteropNodeApiServer for SourceNode {
+        async fn applied_epoch(&self) -> RpcResult<Option<B256>> {
+            self.count("interop_appliedEpoch");
+            Ok(*self.applied.lock().unwrap())
+        }
+
+        async fn block_at_timestamp(&self, timestamp: u64) -> RpcResult<BlockAtTimestampResponse> {
+            self.count("interop_blockAtTimestamp");
+            let block = self.next_answer(timestamp).map(|(hash, required_l1)| {
+                let output = output(hash);
+                LocalSafeBlock {
+                    number: 0,
+                    hash,
+                    parent_hash: B256::ZERO,
+                    state_root: output.state_root,
+                    message_passer_storage_root: output.bridge_storage_root,
+                    required_l1,
+                    executing_messages: kona_interop::indexed_executing_messages(self.logs(hash))
+                        .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
+                        .collect(),
+                }
+            });
+            Ok(BlockAtTimestampResponse {
+                applied_epoch: *self.applied.lock().unwrap(),
+                current_l1: source_l1(),
+                block,
+            })
+        }
+
+        async fn logs_at(&self, block: BlockRef, indexes: Vec<u64>) -> RpcResult<LogsAtResponse> {
+            self.count("interop_logsAt");
+            let BlockRef::Hash(hash) = block else {
+                return Err(ErrorObject::owned(-32000, "only blocks by hash", None::<()>));
+            };
+            let logs = self.logs(hash);
+            Ok(LogsAtResponse {
+                number: 0,
+                hash,
+                timestamp: GENESIS_TIME,
+                log_count: logs.len() as u64,
+                logs: indexes
+                    .into_iter()
+                    .filter_map(|log_index| {
+                        let log = logs.get(usize::try_from(log_index).ok()?)?;
+                        Some(InitiatingLog {
+                            log_index,
+                            origin: log.address,
+                            payload_hash: kona_interop::payload_hash(log),
+                        })
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl SuperRootApiServer for SourceNode {
         async fn superroot_at_timestamp(
             &self,
             timestamp: alloy_primitives::U64,
         ) -> RpcResult<SuperRootAtTimestampResponse> {
-            let answer = {
-                let mut answers = self.answers.lock().unwrap();
-                if answers.len() > 1 { answers.remove(0) } else { answers[0] }
-            };
+            self.count("superroot_atTimestamp");
             let mut optimistic_at_timestamp = BTreeMap::new();
-            if let Some((hash, required_l1)) = answer &&
-                timestamp.to::<u64>() == GENESIS_TIME
-            {
+            if let Some((hash, required_l1)) = self.next_answer(timestamp.to()) {
                 optimistic_at_timestamp.insert(
                     DecimalChainId(self.chain_id),
                     OutputWithRequiredL1 {
@@ -836,8 +885,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The output the stubbed sources report for the block `hash`: its state root is the one of
-    /// every stubbed header.
+    /// The output the stubbed sources report for the block `hash`.
     pub(crate) fn output(hash: B256) -> OutputRoot {
         OutputRoot::from_parts(Header::default().state_root, hash, hash)
     }
@@ -855,88 +903,28 @@ pub(crate) mod tests {
         (url, server.start(module))
     }
 
-    /// An execution RPC, for L1 and the L2 chains alike: a block by hash is the L2 block of the
-    /// stubbed chains with that hash, any other block is the L1 block, and a block has the
-    /// receipts `receipts` holds for its hash, or none.
-    async fn serve_execution(receipts: HashMap<B256, serde_json::Value>) -> (Url, ServerHandle) {
-        let json = |header: Header| {
-            serde_json::to_value(Block::<()>::new(
-                RpcHeader::new(header),
-                BlockTransactions::Hashes(vec![]),
-            ))
-            .unwrap()
-        };
-        let mut module = RpcModule::new(());
-        module.register_method("eth_getBlockByNumber", move |_, _, _| json(l1_block())).unwrap();
-        module
-            .register_method("eth_getBlockByHash", move |params, _, _| {
-                let (hash, _full): (B256, bool) = params.parse().unwrap();
-                let header = [
-                    l2_genesis(CHAIN_A),
-                    l2_genesis(CHAIN_B),
-                    invalid_block(),
-                    replacement_block(),
-                ]
-                .into_iter()
-                .find(|header| header.hash_slow() == hash)
-                .unwrap_or_else(l1_block);
-                json(header)
+    /// The logs of each chain's block built by `superchain`, in block order.
+    fn block_logs(superchain: SuperchainBuilder) -> HashMap<u64, Vec<Log>> {
+        let (blocks, _, _) = superchain.build();
+        blocks
+            .into_iter()
+            .map(|(chain_id, block)| {
+                let logs = block.receipts.iter().flat_map(|receipt| receipt.logs().to_vec());
+                (chain_id, logs.collect())
             })
-            .unwrap();
-        module
-            .register_method("eth_getBlockReceipts", move |params, _, _| {
-                let block: alloy_eips::BlockId = params.one().unwrap();
-                block
-                    .as_block_hash()
-                    .and_then(|hash| receipts.get(&hash).cloned())
-                    .unwrap_or_else(|| serde_json::json!([]))
-            })
-            .unwrap();
-        serve(module).await
+            .collect()
     }
 
-    /// The receipts of a block with one transaction, executing a message from a chain outside the
+    /// The logs of a block with one executing message, of a message from a chain outside the
     /// dependency set, which is invalid.
-    fn invalid_executing_receipts(block_hash: B256) -> serde_json::Value {
+    fn invalid_executing_logs() -> Vec<Log> {
         let mut superchain = SuperchainBuilder::new();
         superchain.chain(CHAIN_B).add_executing_message(
             ExecutingMessageBuilder::default()
                 .with_origin_chain_id(999)
                 .with_origin_timestamp(GENESIS_TIME),
         );
-        let (blocks, _, _) = superchain.build();
-        let logs = blocks[&CHAIN_B].receipts[0]
-            .logs()
-            .iter()
-            .cloned()
-            .map(|inner| alloy_rpc_types_eth::Log { inner, ..Default::default() })
-            .collect();
-        let receipt = OpTransactionReceipt {
-            inner: alloy_rpc_types_eth::TransactionReceipt {
-                inner: ReceiptWithBloom {
-                    receipt: OpReceipt::Eip1559(Receipt {
-                        status: true.into(),
-                        cumulative_gas_used: 0,
-                        logs,
-                    }),
-                    logs_bloom: Default::default(),
-                },
-                transaction_hash: B256::ZERO,
-                transaction_index: Some(0),
-                block_hash: Some(block_hash),
-                block_number: Some(0),
-                gas_used: 0,
-                effective_gas_price: 0,
-                blob_gas_used: None,
-                blob_gas_price: None,
-                from: Address::ZERO,
-                to: None,
-                contract_address: None,
-            },
-            l1_block_info: Default::default(),
-            op_gas_refund: None,
-        };
-        serde_json::to_value(vec![receipt]).unwrap()
+        block_logs(superchain).remove(&CHAIN_B).unwrap()
     }
 
     pub(crate) fn rollup_config(chain_id: u64) -> RollupConfig {
@@ -960,6 +948,7 @@ pub(crate) mod tests {
         answers: BTreeMap<u64, Arc<Mutex<Vec<AtGenesis>>>>,
         /// The epoch every source derives under.
         applied: Arc<Mutex<Option<B256>>>,
+        calls: Calls,
         _servers: Vec<ServerHandle>,
         pub store_dir: tempfile::TempDir,
     }
@@ -975,10 +964,15 @@ pub(crate) mod tests {
         pub(crate) fn apply_epoch(&self) {
             *self.applied.lock().unwrap() = Some(self.state.read().unwrap().epoch());
         }
+
+        /// The calls the sources received since the last time, by chain and method.
+        fn take_calls(&self) -> BTreeMap<(u64, &'static str), usize> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
     }
 
-    /// A verifier over two chains whose source CLs answer `answers` at genesis, with every block
-    /// on L1 and with chain B's [`invalid_block`] having an invalid executing message.
+    /// A verifier over two chains whose source nodes answer `answers` at genesis, with every
+    /// block on L1 and with chain B's [`invalid_block`] having an invalid executing message.
     pub(crate) async fn fixture(answers: [Vec<AtGenesis>; 2]) -> Fixture {
         fixture_activating_at(answers, GENESIS_TIME).await
     }
@@ -988,25 +982,38 @@ pub(crate) mod tests {
         answers: [Vec<AtGenesis>; 2],
         activation: impl Into<Option<u64>>,
     ) -> Fixture {
-        let invalid = invalid_block().hash_slow();
-        let (execution, execution_handle) =
-            serve_execution(HashMap::from_iter([(invalid, invalid_executing_receipts(invalid))]))
-                .await;
-        let mut servers = vec![execution_handle];
+        let logs = HashMap::from_iter([(invalid_block().hash_slow(), invalid_executing_logs())]);
+        fixture_with_logs(answers, activation, logs).await
+    }
+
+    /// [`fixture_activating_at`] with each block's logs the ones `logs` holds for its hash, or
+    /// none.
+    async fn fixture_with_logs(
+        answers: [Vec<AtGenesis>; 2],
+        activation: impl Into<Option<u64>>,
+        logs: HashMap<B256, Vec<Log>>,
+    ) -> Fixture {
+        let logs = Arc::new(logs);
+        let calls = Calls::default();
+        let mut servers = Vec::new();
         let mut sources = Vec::new();
         let mut chain_answers = BTreeMap::new();
         let applied = Arc::new(Mutex::new(None));
         for (chain_id, answers) in [CHAIN_A, CHAIN_B].into_iter().zip(answers) {
             let answers = Arc::new(Mutex::new(answers));
             chain_answers.insert(chain_id, answers.clone());
-            let cl = SourceCl { chain_id, answers, applied: applied.clone() };
-            let mut module = SuperRootApiServer::into_rpc(cl.clone());
-            module.merge(kona_rpc::InteropNodeApiServer::into_rpc(cl)).unwrap();
-            let (cl, handle) = serve(module).await;
+            let node = SourceNode {
+                chain_id,
+                answers,
+                applied: applied.clone(),
+                logs: logs.clone(),
+                calls: calls.clone(),
+            };
+            let mut module = SuperRootApiServer::into_rpc(node.clone());
+            module.merge(kona_rpc::InteropNodeApiServer::into_rpc(node)).unwrap();
+            let (url, handle) = serve(module).await;
             servers.push(handle);
-            sources.push(
-                ChainSource::connect(rollup_config(chain_id), &cl, &execution).await.unwrap(),
-            );
+            sources.push(ChainSource::connect(rollup_config(chain_id), &url).unwrap());
         }
         let sources = Arc::new(by_chain(sources));
         let dependency_set = DependencySet {
@@ -1031,6 +1038,7 @@ pub(crate) mod tests {
             l1: l1_chain,
             answers: chain_answers,
             applied,
+            calls,
             _servers: servers,
             store_dir,
         }
@@ -1050,6 +1058,104 @@ pub(crate) mod tests {
 
     pub(crate) fn chain_a_at_genesis() -> Vec<AtGenesis> {
         vec![at_genesis(&l2_genesis(CHAIN_A))]
+    }
+
+    /// A round over blocks without executing messages reads each source once, in one call.
+    #[tokio::test]
+    async fn a_round_without_messages_reads_each_source_once() {
+        let fixture = fixture([chain_a_at_genesis(), vec![at_genesis(&l2_genesis(CHAIN_B))]]).await;
+
+        fixture.verifier.round().await.unwrap();
+
+        assert_eq!(
+            fixture.take_calls(),
+            BTreeMap::from([
+                ((CHAIN_A, "interop_blockAtTimestamp"), 1),
+                ((CHAIN_B, "interop_blockAtTimestamp"), 1),
+            ])
+        );
+    }
+
+    /// A round over blocks with executing messages looks each block the messages name up once,
+    /// for every log they name in it, here chain A's logs 0 and 1 and chain B's own log 0.
+    #[tokio::test]
+    async fn a_round_with_messages_looks_each_named_block_up_once() {
+        let data = |byte: u8| Bytes::from(vec![byte]);
+        let executing = |chain: u64, log_index: u64, byte: u8| {
+            ExecutingMessageBuilder::default()
+                .with_message_hash(keccak256(data(byte)))
+                .with_origin_chain_id(chain)
+                .with_origin_log_index(log_index)
+                .with_origin_timestamp(GENESIS_TIME)
+        };
+        let mut superchain = SuperchainBuilder::new();
+        superchain.chain(CHAIN_A).add_initiating_message(data(1)).add_initiating_message(data(2));
+        superchain
+            .chain(CHAIN_B)
+            .add_initiating_message(data(3))
+            .add_executing_message(executing(CHAIN_A, 0, 1))
+            .add_executing_message(executing(CHAIN_A, 1, 2))
+            .add_executing_message(executing(CHAIN_B, 0, 3));
+        let mut logs = block_logs(superchain);
+        let (a, b) = (l2_genesis(CHAIN_A), l2_genesis_tagged(CHAIN_B, b"messages"));
+        let fixture = fixture_with_logs(
+            [vec![at_genesis(&a)], vec![at_genesis(&b)]],
+            GENESIS_TIME,
+            HashMap::from_iter([
+                (a.hash_slow(), logs.remove(&CHAIN_A).unwrap()),
+                (b.hash_slow(), logs.remove(&CHAIN_B).unwrap()),
+            ]),
+        )
+        .await;
+
+        fixture.verifier.round().await.unwrap();
+
+        assert_eq!(fixture.state.read().unwrap().next_timestamp(), GENESIS_TIME + 1);
+        assert_eq!(
+            fixture.take_calls(),
+            BTreeMap::from([
+                ((CHAIN_A, "interop_blockAtTimestamp"), 1),
+                ((CHAIN_A, "interop_logsAt"), 1),
+                ((CHAIN_B, "interop_blockAtTimestamp"), 1),
+                ((CHAIN_B, "interop_logsAt"), 1),
+            ])
+        );
+    }
+
+    /// A message naming a log at or beyond its block's log count names no log: its block is
+    /// denied, as any block with an invalid message is.
+    #[tokio::test]
+    async fn a_message_naming_a_log_beyond_its_blocks_log_count_is_denied() {
+        let data = Bytes::from(vec![1]);
+        let mut superchain = SuperchainBuilder::new();
+        superchain.chain(CHAIN_A).add_initiating_message(data.clone());
+        superchain.chain(CHAIN_B).add_executing_message(
+            ExecutingMessageBuilder::default()
+                .with_message_hash(keccak256(&data))
+                .with_origin_chain_id(CHAIN_A)
+                .with_origin_log_index(1)
+                .with_origin_timestamp(GENESIS_TIME),
+        );
+        let mut logs = block_logs(superchain);
+        let (a, b) = (l2_genesis(CHAIN_A), l2_genesis_tagged(CHAIN_B, b"beyond"));
+        let fixture = fixture_with_logs(
+            [vec![at_genesis(&a)], vec![at_genesis(&b)]],
+            GENESIS_TIME,
+            HashMap::from_iter([
+                (a.hash_slow(), logs.remove(&CHAIN_A).unwrap()),
+                (b.hash_slow(), logs.remove(&CHAIN_B).unwrap()),
+            ]),
+        )
+        .await;
+
+        let wait = fixture.verifier.round().await.unwrap_err();
+
+        assert!(matches!(wait, Wait::Denied { timestamp: GENESIS_TIME, .. }), "got {wait:?}");
+        let denied = fixture.state.read().unwrap().denied_blocks(CHAIN_B, 0).unwrap();
+        assert_eq!(
+            denied.iter().map(|record| record.block.hash).collect::<Vec<_>>(),
+            vec![b.hash_slow()]
+        );
     }
 
     /// A timestamp at which every chain's block is local-safe, on L1, and without invalid
@@ -1256,14 +1362,7 @@ pub(crate) mod tests {
         let off_l1 = BlockNumHash { number: 5, hash: B256::repeat_byte(0xee) };
         let invalid = invalid_block().hash_slow();
         let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, off_l1))]]).await;
-        let frontier = BTreeMap::from([(
-            CHAIN_B,
-            LocalSafeAt {
-                block: BlockNumHash { number: 0, hash: invalid },
-                l1_inclusion: off_l1,
-                output: output(invalid),
-            },
-        )]);
+        let (frontier, _) = fixture.verifier.read_frontier(GENESIS_TIME).await.unwrap();
 
         let wait = fixture.verifier.confirm_frontier(GENESIS_TIME, &frontier).await.unwrap_err();
 
@@ -1279,8 +1378,8 @@ pub(crate) mod tests {
             (
                 CHAIN_B,
                 MessageGraphError::InteropProviderError(SourceError::WrongBlock {
-                    requested: B256::repeat_byte(1),
-                    actual: B256::repeat_byte(2),
+                    requested: BlockRef::Hash(B256::repeat_byte(1)),
+                    actual: BlockNumHash { number: 0, hash: B256::repeat_byte(2) },
                 }),
             ),
         ]);
@@ -1485,66 +1584,27 @@ pub(crate) mod tests {
         assert_eq!((records[0].block.hash, records[0].l1), (invalid, l1_inclusion()));
     }
 
-    /// Receipts that do not hash to their header's receipts root stop the verifier: no retry fixes
-    /// a source that contradicts itself.
-    #[tokio::test]
-    async fn receipts_off_their_header_stop_the_verifier() {
-        let genesis_b = l2_genesis(CHAIN_B).hash_slow();
-        let (execution, _server) = serve_execution(HashMap::from_iter([(
-            genesis_b,
-            invalid_executing_receipts(genesis_b),
-        )]))
-        .await;
-        let source = ChainSource::connect(
-            rollup_config(CHAIN_B),
-            &"http://127.0.0.1:1".parse().unwrap(),
-            &execution,
-        )
-        .await
-        .unwrap();
-
-        let err = source.block_with_receipts(genesis_b).await.unwrap_err();
-
-        assert!(err.is_inconsistent(), "got {err:?}");
-        assert!(Wait::Source(err).is_fatal());
-    }
-
-    /// An output whose state root is not its block's stops the verifier.
-    #[tokio::test]
-    async fn an_output_off_its_block_stops_the_verifier() {
-        let fixture = fixture([chain_a_at_genesis(), vec![at_genesis(&l2_genesis(CHAIN_B))]]).await;
-        let block = BlockNumHash { number: 0, hash: l2_genesis(CHAIN_B).hash_slow() };
-        let frontier = BTreeMap::from([(
-            CHAIN_B,
-            LocalSafeAt {
-                block,
-                l1_inclusion: l1_inclusion(),
-                output: OutputRoot::from_parts(B256::repeat_byte(1), B256::ZERO, block.hash),
-            },
-        )]);
-
-        let wait = fixture.verifier.read_blocks(GENESIS_TIME, &frontier).await.unwrap_err();
-
-        assert!(matches!(&wait, Wait::Source(err) if err.is_inconsistent()), "got {wait:?}");
-        assert!(wait.is_fatal());
-    }
-
     /// A chain's block that is not its verified block before it, here one carried over a
     /// timestamp without a block of its own, waits, unless that verified block is final, which
     /// stops the verifier.
     #[tokio::test]
     async fn a_block_off_the_verified_chain_waits_unless_the_verified_one_is_final() {
         let fixture = fixture_with_results(&[5], &[]).await;
+        let block = BlockNumHash { number: 0, hash: l2_genesis(CHAIN_A).hash_slow() };
         let frontier = BTreeMap::from([(
             CHAIN_A,
-            LocalSafeAt {
-                block: BlockNumHash { number: 0, hash: l2_genesis(CHAIN_A).hash_slow() },
-                l1_inclusion: l1_inclusion(),
-                output: output(l2_genesis(CHAIN_A).hash_slow()),
+            FrontierBlock {
+                local_safe: LocalSafeAt {
+                    block,
+                    l1_inclusion: l1_inclusion(),
+                    output: output(block.hash),
+                },
+                parent_hash: B256::ZERO,
+                executing_messages: vec![],
             },
         )]);
 
-        let wait = fixture.verifier.read_blocks(GENESIS_TIME + 1, &frontier).await.unwrap_err();
+        let wait = fixture.verifier.check_parents(GENESIS_TIME + 1, &frontier).unwrap_err();
         assert!(
             matches!(wait, Wait::ParentMismatch { chain_id: CHAIN_A, .. }) && !wait.is_fatal(),
             "got {wait:?}"
@@ -1552,7 +1612,7 @@ pub(crate) mod tests {
 
         fixture.l1.finalize(5);
         fixture.verifier.refresh_finalized().await.unwrap();
-        let wait = fixture.verifier.read_blocks(GENESIS_TIME + 1, &frontier).await.unwrap_err();
+        let wait = fixture.verifier.check_parents(GENESIS_TIME + 1, &frontier).unwrap_err();
         assert!(
             matches!(wait, Wait::FinalityViolation { timestamp: GENESIS_TIME, .. }),
             "got {wait:?}"

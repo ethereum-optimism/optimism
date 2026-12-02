@@ -72,9 +72,7 @@ impl Cli {
         let state = Arc::new(RwLock::new(state));
         let mut sources = Vec::with_capacity(config.chains.len());
         for chain in config.chains {
-            sources.push(
-                ChainSource::connect(chain.rollup_config, &chain.cl_rpc, &chain.el_rpc).await?,
-            );
+            sources.push(ChainSource::connect(chain.rollup_config, &chain.cl_rpc)?);
         }
         let sources = Arc::new(source::by_chain(sources));
         let chain_ids: Vec<_> = sources.keys().copied().collect();

@@ -27,11 +27,9 @@ pub(crate) struct ConfigFile {
 pub(crate) struct ChainFile {
     /// Path of the chain's rollup config.
     pub rollup_config: std::path::PathBuf,
-    /// The consensus RPC of the chain's source node: local-safe blocks and their L1 inclusion are
-    /// read from its `superroot_atTimestamp`.
+    /// The consensus RPC of the chain's source node: its local-safe blocks, with their L1
+    /// inclusion and executing messages, and the logs those messages name.
     pub cl_rpc: Url,
-    /// The execution RPC of the chain's source node: headers and receipts.
-    pub el_rpc: Url,
 }
 
 /// The loaded configuration.
@@ -51,7 +49,6 @@ pub(crate) struct Config {
 pub(crate) struct Chain {
     pub rollup_config: RollupConfig,
     pub cl_rpc: Url,
-    pub el_rpc: Url,
 }
 
 impl Config {
@@ -63,11 +60,7 @@ impl Config {
             .chains
             .into_iter()
             .map(|chain| {
-                Ok(Chain {
-                    rollup_config: read_json(&chain.rollup_config)?,
-                    cl_rpc: chain.cl_rpc,
-                    el_rpc: chain.el_rpc,
-                })
+                Ok(Chain { rollup_config: read_json(&chain.rollup_config)?, cl_rpc: chain.cl_rpc })
             })
             .collect::<Result<Vec<_>>>()?;
         let activation_timestamp = activation_timestamp(&chains)?;
@@ -134,11 +127,7 @@ mod tests {
             ..Default::default()
         };
         rollup_config.hardforks.lagoon_time = lagoon_time;
-        Chain {
-            rollup_config,
-            cl_rpc: "http://127.0.0.1:1".parse().unwrap(),
-            el_rpc: "http://127.0.0.1:2".parse().unwrap(),
-        }
+        Chain { rollup_config, cl_rpc: "http://127.0.0.1:1".parse().unwrap() }
     }
 
     #[test]

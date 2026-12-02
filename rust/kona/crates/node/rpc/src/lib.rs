@@ -55,7 +55,10 @@ mod safe_db_error;
 mod local_safe;
 
 mod interop_node;
-pub use interop_node::InteropNodeRpc;
+pub use interop_node::{
+    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, InitiatingLog, InteropNodeRpc,
+    LocalSafeBlock, LogsAtResponse, MAX_LOG_INDEXES,
+};
 
 mod superroot;
 pub use superroot::{

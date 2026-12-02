@@ -31,12 +31,6 @@ alloy-consensus.workspace = true
 alloy-eips = { workspace = true, features = ["serde"] }
 alloy-primitives = { workspace = true, features = ["getrandom", "map", "serde"] }
 alloy-provider = { workspace = true, features = ["reqwest"] }
-alloy-rpc-types-eth.workspace = true
-
-# op-alloy
-op-alloy-consensus.workspace = true
-op-alloy-network.workspace = true
-op-alloy-rpc-types.workspace = true
 
 # general
 async-trait.workspace = true
@@ -55,6 +49,7 @@ url = { workspace = true, features = ["serde"] }
 rocksdb = { workspace = true, features = ["snappy"] }
 
 [dev-dependencies]
+alloy-rpc-types-eth.workspace = true
 kona-interop = { workspace = true, features = ["serde", "std", "test-utils"] }
 rstest.workspace = true
 tempfile.workspace = true

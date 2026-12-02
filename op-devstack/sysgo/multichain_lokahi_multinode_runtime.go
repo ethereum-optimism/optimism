@@ -128,7 +128,7 @@ func newTwoL2LokahiNodesRuntime(t devtest.T, testSequencerName string,
 				LokahiFollowerNode: nodes.follower,
 			},
 		}
-		lokahiChains = append(lokahiChains, LokahiChain{Network: l2Net, SourceCL: nodes.source.CL, SourceEL: nodes.source.EL})
+		lokahiChains = append(lokahiChains, LokahiChain{Network: l2Net, SourceCL: nodes.source.CL})
 		l2Targets = append(l2Targets, l2TestSequencerTarget{chainID: l2Net.ChainID(), l2EL: sequencer.EL, l2CL: sequencer.CL})
 	}
 

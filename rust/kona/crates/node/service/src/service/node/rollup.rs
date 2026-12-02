@@ -539,9 +539,9 @@ impl RollupNode {
         modules
             .merge(
                 SuperRootRpc::new(
-                    l2_query_client,
+                    l2_query_client.clone(),
                     engine_state_rx.clone(),
-                    l1_watcher_queries_tx,
+                    l1_watcher_queries_tx.clone(),
                     self.config.clone(),
                     self.safe_db.clone(),
                 )
@@ -550,7 +550,16 @@ impl RollupNode {
             .map_err(|e| format!("Failed to register superroot module: {e:?}"))?;
         if self.interop_authority_url.is_some() {
             modules
-                .merge(InteropNodeRpc::new(engine_state_rx).into_rpc())
+                .merge(
+                    InteropNodeRpc::new(
+                        l2_query_client,
+                        engine_state_rx,
+                        l1_watcher_queries_tx,
+                        self.config.clone(),
+                        self.safe_db.clone(),
+                    )
+                    .into_rpc(),
+                )
                 .map_err(|e| format!("Failed to register interop module: {e:?}"))?;
         }
 

@@ -1,28 +1,200 @@
 //! The server of the `interop` namespace a node serves a cross-chain verifier.
 
-use crate::InteropNodeApiServer;
+use super::{
+    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, InitiatingLog, LocalSafeBlock,
+    LogsAtResponse, MAX_LOG_INDEXES,
+};
+use crate::{
+    InteropNodeApiServer, L1State, L1WatcherQuerySender,
+    local_safe::{LocalSafeHistory, LocalSafeOutput},
+};
+use alloy_eips::{BlockId, BlockNumHash};
 use alloy_primitives::B256;
 use async_trait::async_trait;
-use jsonrpsee::core::RpcResult;
-use kona_engine::EngineState;
+use jsonrpsee::{
+    core::RpcResult,
+    types::{ErrorCode, ErrorObject},
+};
+use kona_engine::{EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
+use kona_genesis::RollupConfig;
+use kona_safedb::SafeDb;
+use std::sync::Arc;
 use tokio::sync::watch;
+
+/// How often a read is tried before the node answers that its view kept changing.
+const MAX_READ_ATTEMPTS: usize = 3;
 
 /// The server of [`InteropNodeApiServer`].
 #[derive(Debug)]
 pub struct InteropNodeRpc {
     engine_state: watch::Receiver<EngineState>,
+    l1_watcher_sender: L1WatcherQuerySender,
+    rollup_config: Arc<RollupConfig>,
+    history: LocalSafeHistory,
 }
 
 impl InteropNodeRpc {
     /// Constructs a new [`InteropNodeRpc`].
-    pub const fn new(engine_state: watch::Receiver<EngineState>) -> Self {
-        Self { engine_state }
+    pub fn new(
+        engine_client: EngineQueryClient,
+        engine_state: watch::Receiver<EngineState>,
+        l1_watcher_sender: L1WatcherQuerySender,
+        rollup_config: Arc<RollupConfig>,
+        safe_db: Option<Arc<dyn SafeDb>>,
+    ) -> Self {
+        let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
+        Self { engine_state, l1_watcher_sender, rollup_config, history }
     }
+
+    async fn current_l1(&self) -> RpcResult<BlockNumHash> {
+        let l1_state = L1State::query(&self.l1_watcher_sender).await?;
+        Ok(l1_state.current_l1.map(|block| block.id()).unwrap_or_default())
+    }
+
+    /// Local-safe block `number` with its executing messages, read once against `sync`. `None`
+    /// when the read does not hold together, see [`LocalSafeHistory::read`].
+    async fn local_safe_block(
+        &self,
+        number: u64,
+        sync: &EngineSyncState,
+    ) -> RpcResult<Option<LocalSafeBlock>> {
+        let Some(LocalSafeOutput { block, output, required_l1 }) =
+            self.history.read(number, sync).await?
+        else {
+            return Ok(None);
+        };
+        let hash = block.block_info.hash;
+        let Some(read) = self
+            .history
+            .engine_client()
+            .block_logs(BlockId::hash(hash))
+            .await
+            .map_err(|error| read_error(BlockRef::Hash(hash), error))?
+        else {
+            warn!(block = ?block.block_info.id(), "Execution layer no longer has a local-safe block");
+            return Ok(None);
+        };
+        let executing_messages = kona_interop::indexed_executing_messages(&read.logs)
+            .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
+            .collect();
+        Ok(Some(LocalSafeBlock {
+            number,
+            hash,
+            parent_hash: block.block_info.parent_hash,
+            state_root: output.state_root,
+            message_passer_storage_root: output.bridge_storage_root,
+            required_l1,
+            executing_messages,
+        }))
+    }
+}
+
+/// The error answered for a failed read of `block`.
+fn read_error(block: BlockRef, error: EngineClientError) -> ErrorObject<'static> {
+    error!(?block, %error, "Failed to read a block and its receipts");
+    ErrorObject::owned(ErrorCode::InternalError.code(), error.to_string(), None::<()>)
 }
 
 #[async_trait]
 impl InteropNodeApiServer for InteropNodeRpc {
     async fn applied_epoch(&self) -> RpcResult<Option<B256>> {
         Ok(self.engine_state.borrow().applied_epoch)
+    }
+
+    async fn block_at_timestamp(&self, timestamp: u64) -> RpcResult<BlockAtTimestampResponse> {
+        let config = &self.rollup_config;
+        if timestamp < config.genesis.l2_time {
+            return Err(ErrorObject::owned(
+                ErrorCode::InvalidParams.code(),
+                format!(
+                    "timestamp {timestamp} precedes the L2 genesis time {}",
+                    config.genesis.l2_time
+                ),
+                None::<()>,
+            ));
+        }
+        let number = config.block_number_from_timestamp(timestamp);
+        for attempt in 1..=MAX_READ_ATTEMPTS {
+            // Derivation is at the L1 block before the view is taken, so a block not local-safe
+            // in the view was not derived from the L1 blocks below it.
+            let current_l1 = self.current_l1().await?;
+            let view = *self.engine_state.borrow();
+            let block = if number > view.sync_state.local_safe_head().block_info.number {
+                None
+            } else if let Some(block) = self.local_safe_block(number, &view.sync_state).await? {
+                Some(block)
+            } else {
+                warn!(attempt, timestamp, "Local-safe history changed during the read; retrying");
+                continue;
+            };
+            // An undo moves the epoch and the local-safe head in one engine state update, so an
+            // unchanged pair means the whole answer is of one view.
+            let now = *self.engine_state.borrow();
+            if now.applied_epoch == view.applied_epoch &&
+                now.sync_state.local_safe_head() == view.sync_state.local_safe_head()
+            {
+                return Ok(BlockAtTimestampResponse {
+                    applied_epoch: view.applied_epoch,
+                    current_l1,
+                    block,
+                });
+            }
+            warn!(
+                attempt,
+                timestamp, "The epoch or the local-safe head changed during the read; retrying"
+            );
+        }
+        error!(
+            attempts = MAX_READ_ATTEMPTS,
+            timestamp, "Unable to read the block at a timestamp from one view"
+        );
+        Err(ErrorObject::owned(
+            -32000,
+            "the node's local-safe head changed during the query; retry",
+            None::<()>,
+        ))
+    }
+
+    async fn logs_at(&self, block: BlockRef, mut indexes: Vec<u64>) -> RpcResult<LogsAtResponse> {
+        if indexes.len() > MAX_LOG_INDEXES {
+            return Err(ErrorObject::owned(
+                ErrorCode::InvalidParams.code(),
+                format!("{} log indexes, at most {MAX_LOG_INDEXES} are served", indexes.len()),
+                None::<()>,
+            ));
+        }
+        let id = match block {
+            BlockRef::Hash(hash) => BlockId::hash(hash),
+            BlockRef::Number(number) => BlockId::number(number),
+        };
+        let read = self
+            .history
+            .engine_client()
+            .block_logs(id)
+            .await
+            .map_err(|error| read_error(block, error))?
+            .ok_or_else(|| {
+                ErrorObject::owned(-32000, format!("block {block:?} not found"), None::<()>)
+            })?;
+        indexes.sort_unstable();
+        indexes.dedup();
+        let logs = indexes
+            .into_iter()
+            .filter_map(|log_index| {
+                let log = read.logs.get(usize::try_from(log_index).ok()?)?;
+                Some(InitiatingLog {
+                    log_index,
+                    origin: log.address,
+                    payload_hash: kona_interop::payload_hash(log),
+                })
+            })
+            .collect();
+        Ok(LogsAtResponse {
+            number: read.block.number,
+            hash: read.block.hash,
+            timestamp: read.block.timestamp,
+            log_count: read.logs.len() as u64,
+            logs,
+        })
     }
 }

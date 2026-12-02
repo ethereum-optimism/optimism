@@ -242,7 +242,7 @@ func startLokahiChains(
 			chain.Proposer = startMinimalProposer(t, runtime.Keys, l2Net, runtime.L1EL, cl)
 		}
 		runtime.Chains[chainSpec.Name] = chain
-		lokahiChains = append(lokahiChains, LokahiChain{Network: l2Net, SourceCL: cl, SourceEL: el})
+		lokahiChains = append(lokahiChains, LokahiChain{Network: l2Net, SourceCL: cl})
 	}
 
 	if lokahi != nil {

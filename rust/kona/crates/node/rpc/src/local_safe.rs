@@ -41,6 +41,11 @@ impl LocalSafeHistory {
         Self { engine_client, rollup_config, safe_db }
     }
 
+    /// The engine client the history reads the execution layer with.
+    pub(crate) const fn engine_client(&self) -> &EngineQueryClient {
+        &self.engine_client
+    }
+
     /// The record of the safe head database that first reached block `block_number`. The genesis
     /// block needs no L1 data and no database.
     fn record(&self, block_number: u64) -> RpcResult<SafeHeadRecord> {

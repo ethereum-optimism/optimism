@@ -618,7 +618,7 @@ mod tests {
             module.register_method("optimism_syncStatus", move |_, _, _| status.clone()).unwrap();
             let (url, server) = serve(module).await;
             servers.push(server);
-            sources.push(ChainSource::connect(rollup_config(chain_id), &url, &url).await.unwrap());
+            sources.push(ChainSource::connect(rollup_config(chain_id), &url).unwrap());
         }
         let dir = tempfile::tempdir().unwrap();
         let mut state =
