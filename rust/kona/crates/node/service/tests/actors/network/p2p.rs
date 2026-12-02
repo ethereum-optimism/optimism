@@ -719,6 +719,62 @@ async fn loopback_addr(node: &TestNetwork) -> anyhow::Result<String> {
     Ok(format!("/ip4/127.0.0.1/tcp/{port}/p2p/{peer}"))
 }
 
+/// A node restricted to some subnets, as with `--p2p.netrestrict`, connects only with addresses
+/// in them. Node 2 is restricted and bootstraps from node 1, both on `127.0.0.1`.
+///
+/// - `inside`: `127.0.0.0/8` holds node 1, so they connect, through discovery, as unrestricted
+///   nodes do.
+/// - `outside`: `10.0.0.0/8` doesn't hold node 1. Node 2 skips its bootnode, so neither its
+///   discovery nor its gossip reach node 1, and its gate refuses both node 2's own dial, at once,
+///   and node 1's dial to it. macOS only has `127.0.0.1` on loopback, so the test can't put a node
+///   at another loopback address inside or outside the subnets.
+#[rstest::rstest]
+#[case::inside("127.0.0.0/8", true)]
+#[case::outside("10.0.0.0/8", false)]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_node_connects_only_in_its_allowed_subnets(
+    #[case] allowed_subnet: &str,
+    #[case] connects: bool,
+) -> anyhow::Result<()> {
+    let mut builder = TestNetworkBuilder::new();
+    let node_1 = builder.build(vec![]).await;
+    let enr_1 = node_1.peer_enr().await?;
+    let mut builder = builder.with_next_allowed_subnets(vec![allowed_subnet.parse()?]);
+    let node_2 = builder.build(vec![enr_1.clone()]).await;
+
+    if connects {
+        node_2.check_connected_to_with_retries(&node_1).await?;
+        node_1.check_connected_to_with_retries(&node_2).await?;
+        return Ok(());
+    }
+
+    // Refused before it starts, well under the 30 s that opp2p_connectPeer waits once it dials.
+    let connect = node_2.p2p_rpc.opp2p_connect_peer(loopback_addr(&node_1).await?);
+    let err = tokio::time::timeout(Duration::from_secs(2), connect)
+        .await
+        .expect("refused at once")
+        .expect_err("refused");
+    assert_eq!(err.code(), -32000, "{err:?}");
+    assert_eq!(err.message(), "IP address 127.0.0.1 is outside the allowed subnets");
+
+    // Node 2's gate drops node 1's connection before the handshake, so node 1's dial fails.
+    let connect = node_1.p2p_rpc.opp2p_connect_peer(loopback_addr(&node_2).await?);
+    let err = tokio::time::timeout(Duration::from_secs(5), connect)
+        .await
+        .expect("fails as soon as the dial does")
+        .expect_err("refused by node 2");
+    assert_eq!(err.code(), -32000, "{err:?}");
+
+    assert!(!node_2.is_connected_to(&node_1).await?, "node 2 connected with node 1");
+    assert!(!node_1.is_connected_to(&node_2).await?, "node 1 connected with node 2");
+    let table = node_2.discovery_table().await?;
+    assert!(
+        !table.iter().any(|enr| enr.node_id() == enr_1.node_id()),
+        "node 2 kept a bootnode outside its allowed subnets"
+    );
+    Ok(())
+}
+
 /// `opp2p_connectPeer` returns once the peers are connected.
 ///
 /// The nodes connect over TCP, as real nodes do, though any transport would show it: the
