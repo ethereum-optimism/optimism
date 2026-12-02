@@ -160,10 +160,6 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
 
     /// @notice Sets up the test suite.
     function setUp() public virtual override {
-        // Standard validator tests use standard game configs incompatible with migration mode.
-        if (Config.devFeatureSuperRootGamesMigration()) {
-            vm.skip(true, "Skipping: standard configs incompatible with SUPER_ROOT_GAMES_MIGRATION");
-        }
         super.setUp();
 
         // Load the dgf
@@ -599,7 +595,7 @@ contract OPContractsManagerStandardValidator_SystemConfig_Test is OPContractsMan
         vm.mockCall(
             address(systemConfig), abi.encodeCall(ISystemConfig.superchainConfig, ()), abi.encode(address(0xbad))
         );
-        assertEq("SYSCON-130", _validate(true));
+        assertEq("SYSCON-130,LOCKBOX-40", _validate(true));
     }
 }
 
@@ -1143,8 +1139,13 @@ contract OPContractsManagerStandardValidator_PermissionedDisputeGame_Test is
         );
         vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
+        vm.mockCall(
+            badASR,
+            abi.encodeCall(IAnchorStateRegistry.disputeGameFinalityDelaySeconds, ()),
+            abi.encode(anchorStateRegistry.disputeGameFinalityDelaySeconds())
+        );
 
-        assertEq("PDDG-ANCHORP-10,PDDG-ANCHORP-20", _validate(true));
+        assertEq("PDDG-ANCHORP-10,PDDG-ANCHORP-20,PDDG-ANCHORP-70", _validate(true));
     }
 
     /// @notice Tests that the validate function successfully returns the right error when the
@@ -1525,7 +1526,7 @@ contract OPContractsManagerStandardValidator_FaultDisputeGame_Test is OPContract
     ///         FaultDisputeGame (permissionless) CannonKona ASR address is invalid.
     function test_validate_faultDisputeGameInvalidCannonKonaASR_succeeds() public {
         _mockInvalidASR(GameTypes.CANNON_KONA);
-        assertEq("CKDG-ANCHORP-10,CKDG-ANCHORP-20", _validate(true));
+        assertEq("CKDG-ANCHORP-10,CKDG-ANCHORP-20,CKDG-ANCHORP-70", _validate(true));
     }
 
     function _mockInvalidASR(GameType _gameType) internal {
@@ -1548,6 +1549,11 @@ contract OPContractsManagerStandardValidator_FaultDisputeGame_Test is OPContract
         );
         vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
+        vm.mockCall(
+            badASR,
+            abi.encodeCall(IAnchorStateRegistry.disputeGameFinalityDelaySeconds, ()),
+            abi.encode(anchorStateRegistry.disputeGameFinalityDelaySeconds())
+        );
     }
 
     /// @notice Tests that the validate function successfully returns the right error when the
