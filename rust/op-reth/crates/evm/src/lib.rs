@@ -214,7 +214,7 @@ pub fn validate_post_exec_attributes(
     })
 }
 
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-0 `reth_evm_ethereum::EthEvmConfig`
+/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1 `reth_evm_ethereum::EthEvmConfig`
 ///
 /// Mirrors upstream `ConfigureEvm` plumbing with OP environments and execution context.
 impl<EvmF> ConfigureEvm for OpEvmConfig<EvmF>
@@ -301,7 +301,7 @@ where
         ))
     }
 
-    /// UPSTREAM-MIRROR(override): reth@op-v2.8.1-0 `reth_evm::ConfigureEvm::reuses_prewarm_results`
+    /// UPSTREAM-MIRROR(override): reth@op-v2.8.1-1 `reth_evm::ConfigureEvm::reuses_prewarm_results`
     ///
     /// Always `false`: OP execution adds per-transaction fee and post-exec work that a speculative
     /// prewarm result does not capture, so committing one would diverge from executing the
@@ -312,7 +312,7 @@ where
     }
 }
 
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-0 `reth_evm_ethereum::EthEvmConfig`
+/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1 `reth_evm_ethereum::EthEvmConfig`
 ///
 /// Mirrors upstream payload-to-EVM configuration with OP payload and fork semantics.
 /// `tx_iterator_for_payload` recovers senders directly; upstream routes the same recovery through
