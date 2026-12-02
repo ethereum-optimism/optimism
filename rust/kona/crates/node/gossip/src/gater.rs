@@ -135,12 +135,17 @@ impl ConnectionGater {
     }
 
     /// Returns the IP address in the given [`Multiaddr`], in the form the gate matches.
+    ///
+    /// That is the last IP in the address, the one libp2p's TCP transport dials: it skips
+    /// anything before it, including other IPs.
     pub fn ip_from_addr(addr: &Multiaddr) -> Option<CanonicalIp> {
-        addr.iter().find_map(|component| match component {
-            libp2p::multiaddr::Protocol::Ip4(ip) => Some(IpAddr::V4(ip).into()),
-            libp2p::multiaddr::Protocol::Ip6(ip) => Some(IpAddr::V6(ip).into()),
-            _ => None,
-        })
+        addr.iter()
+            .filter_map(|component| match component {
+                libp2p::multiaddr::Protocol::Ip4(ip) => Some(IpAddr::V4(ip).into()),
+                libp2p::multiaddr::Protocol::Ip6(ip) => Some(IpAddr::V6(ip).into()),
+                _ => None,
+            })
+            .last()
     }
 
     /// Looks up the IPs of a host name with the system resolver. This blocks until the lookup is
