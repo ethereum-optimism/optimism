@@ -1,5 +1,6 @@
 //! The wire types of the `interop` namespace a node serves a cross-chain verifier.
 
+use alloy_consensus::Header;
 use alloy_eips::BlockNumHash;
 use alloy_primitives::{Address, B256};
 use kona_interop::ExecutingMessage;
@@ -32,16 +33,10 @@ pub struct BlockAtTimestampResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSafeBlock {
-    /// The block number.
-    pub number: u64,
-    /// The block hash.
-    pub hash: B256,
-    /// The hash of the block's parent.
-    pub parent_hash: B256,
-    /// The state root, part of the block's output root preimage.
-    pub state_root: B256,
+    /// The block's header, which hashes to the block hash.
+    pub header: Header,
     /// The storage root of the `L2ToL1MessagePasser` predeploy, part of the block's output root
-    /// preimage.
+    /// preimage with the header's state root and the block hash.
     pub message_passer_storage_root: B256,
     /// The L1 block that first made the block safe.
     pub required_l1: BlockNumHash,
@@ -53,14 +48,18 @@ pub struct LocalSafeBlock {
 }
 
 impl LocalSafeBlock {
-    /// The block's id.
-    pub const fn id(&self) -> BlockNumHash {
-        BlockNumHash { number: self.number, hash: self.hash }
+    /// The block's id, with the hash of its header.
+    pub fn id(&self) -> BlockNumHash {
+        BlockNumHash { number: self.header.number, hash: self.header.hash_slow() }
     }
 
-    /// The block's output root preimage.
-    pub const fn output(&self) -> OutputRoot {
-        OutputRoot::from_parts(self.state_root, self.message_passer_storage_root, self.hash)
+    /// The block's output root preimage, with the hash of its header.
+    pub fn output(&self) -> OutputRoot {
+        OutputRoot::from_parts(
+            self.header.state_root,
+            self.message_passer_storage_root,
+            self.header.hash_slow(),
+        )
     }
 }
 
@@ -102,17 +101,13 @@ pub enum BlockRef {
     Number(u64),
 }
 
-/// The answer to `interop_logsAt`: the block that was read, its log count, and the named logs it
-/// has.
+/// The answer to `interop_logsAt`: the header of the block that was read, its log count, and the
+/// named logs it has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogsAtResponse {
-    /// The block number.
-    pub number: u64,
-    /// The block hash.
-    pub hash: B256,
-    /// The block timestamp.
-    pub timestamp: u64,
+    /// The block's header, which hashes to the block hash.
+    pub header: Header,
     /// The number of logs in the block, over all its receipts.
     pub log_count: u64,
     /// The named logs below `log_count`, by ascending index, each once.
@@ -183,16 +178,33 @@ mod tests {
         round_trip(&message_at(), message_at_json());
     }
 
+    fn header() -> Header {
+        Header {
+            number: 7,
+            parent_hash: B256::repeat_byte(0x06),
+            state_root: B256::repeat_byte(0x47),
+            timestamp: 1014,
+            ..Default::default()
+        }
+    }
+
+    /// A header has the wire form of a block header in the `eth` namespace, without the hash it
+    /// hashes to.
+    fn header_json() -> Value {
+        let json = serde_json::to_value(header()).unwrap();
+        assert_eq!(json["number"], "0x7");
+        assert_eq!(json["parentHash"], json!(B256::repeat_byte(0x06)));
+        assert!(json.get("hash").is_none());
+        json
+    }
+
     #[test]
     fn a_block_at_a_timestamp_has_the_camel_case_wire_form() {
         let response = BlockAtTimestampResponse {
             applied_epoch: Some(B256::repeat_byte(0xe1)),
             current_l1: BlockNumHash { number: 130, hash: B256::repeat_byte(0x82) },
             block: Some(LocalSafeBlock {
-                number: 7,
-                hash: B256::repeat_byte(0x07),
-                parent_hash: B256::repeat_byte(0x06),
-                state_root: B256::repeat_byte(0x47),
+                header: header(),
                 message_passer_storage_root: B256::repeat_byte(0x67),
                 required_l1: BlockNumHash { number: 120, hash: B256::repeat_byte(0x78) },
                 executing_message_count: 1,
@@ -209,10 +221,7 @@ mod tests {
                     "number": 130,
                 },
                 "block": {
-                    "number": 7,
-                    "hash": "0x0707070707070707070707070707070707070707070707070707070707070707",
-                    "parentHash": "0x0606060606060606060606060606060606060606060606060606060606060606",
-                    "stateRoot": "0x4747474747474747474747474747474747474747474747474747474747474747",
+                    "header": header_json(),
                     "messagePasserStorageRoot": "0x6767676767676767676767676767676767676767676767676767676767676767",
                     "requiredL1": {
                         "hash": "0x7878787878787878787878787878787878787878787878787878787878787878",
@@ -290,10 +299,20 @@ mod tests {
             applied_epoch: Some(id.hash),
             current_l1: id,
             block: Some(LocalSafeBlock {
-                number: id.number,
-                hash: id.hash,
-                parent_hash: id.hash,
-                state_root: id.hash,
+                header: Header {
+                    number: u64::MAX,
+                    timestamp: u64::MAX,
+                    gas_limit: u64::MAX,
+                    gas_used: u64::MAX,
+                    base_fee_per_gas: Some(u64::MAX),
+                    withdrawals_root: Some(id.hash),
+                    blob_gas_used: Some(u64::MAX),
+                    excess_blob_gas: Some(u64::MAX),
+                    parent_beacon_block_root: Some(id.hash),
+                    requests_hash: Some(id.hash),
+                    extra_data: vec![0xff; 32].into(),
+                    ..Default::default()
+                },
                 message_passer_storage_root: id.hash,
                 required_l1: id,
                 executing_message_count: u64::MAX,
@@ -328,9 +347,7 @@ mod tests {
     #[test]
     fn the_logs_of_a_block_have_the_camel_case_wire_form() {
         let response = LogsAtResponse {
-            number: 7,
-            hash: B256::repeat_byte(0x07),
-            timestamp: 1014,
+            header: header(),
             log_count: 4,
             logs: vec![InitiatingLog {
                 log_index: 2,
@@ -342,9 +359,7 @@ mod tests {
         round_trip(
             &response,
             json!({
-                "number": 7,
-                "hash": "0x0707070707070707070707070707070707070707070707070707070707070707",
-                "timestamp": 1014,
+                "header": header_json(),
                 "logCount": 4,
                 "logs": [{
                     "logIndex": 2,

@@ -8,6 +8,7 @@ use crate::{
     InteropNodeApiServer, L1State, L1WatcherQuerySender,
     local_safe::{LocalSafeHistory, LocalSafeOutput},
 };
+use alloy_consensus::{Header, Sealed};
 use alloy_eips::{BlockId, BlockNumHash};
 use alloy_primitives::{B256, Log};
 use async_trait::async_trait;
@@ -17,7 +18,6 @@ use jsonrpsee::{
 };
 use kona_engine::{BlockLogs, EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
-use kona_protocol::BlockInfo;
 use kona_safedb::SafeDb;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -38,10 +38,10 @@ pub struct InteropNodeRpc {
     last_read: Mutex<Option<Arc<ReadBlock>>>,
 }
 
-/// A block with the logs of its receipts and the executing messages they declare.
+/// A block's header with the logs of its receipts and the executing messages they declare.
 #[derive(Debug)]
 struct ReadBlock {
-    block: BlockInfo,
+    header: Sealed<Header>,
     logs: Vec<Log>,
     executing_messages: Vec<ExecutingMessageAt>,
 }
@@ -82,17 +82,13 @@ impl InteropNodeRpc {
         else {
             return Ok(None);
         };
-        let hash = block.block_info.hash;
-        let Some(read) = self.read_block(BlockRef::Hash(hash)).await? else {
+        let Some(read) = self.read_block(BlockRef::Hash(block.block_info.hash)).await? else {
             warn!(block = ?block.block_info.id(), "Execution layer no longer has a local-safe block");
             return Ok(None);
         };
         let first_page = read.executing_messages.len().min(MAX_EXECUTING_MESSAGES);
         Ok(Some(LocalSafeBlock {
-            number,
-            hash,
-            parent_hash: block.block_info.parent_hash,
-            state_root: output.state_root,
+            header: read.header.inner().clone(),
             message_passer_storage_root: output.bridge_storage_root,
             required_l1,
             executing_message_count: read.executing_messages.len() as u64,
@@ -107,14 +103,14 @@ impl InteropNodeRpc {
         let id = match block {
             BlockRef::Hash(hash) => {
                 let last = self.last_read.lock().expect("last read lock").clone();
-                if let Some(last) = last.filter(|last| last.block.hash == hash) {
+                if let Some(last) = last.filter(|last| last.header.hash() == hash) {
                     return Ok(Some(last));
                 }
                 BlockId::hash(hash)
             }
             BlockRef::Number(number) => BlockId::number(number),
         };
-        let Some(BlockLogs { block, logs }) = self
+        let Some(BlockLogs { header, logs }) = self
             .history
             .engine_client()
             .block_logs(id)
@@ -124,7 +120,7 @@ impl InteropNodeRpc {
             return Ok(None);
         };
         let executing_messages = executing_messages(&logs);
-        let read = Arc::new(ReadBlock { block, logs, executing_messages });
+        let read = Arc::new(ReadBlock { header, logs, executing_messages });
         *self.last_read.lock().expect("last read lock") = Some(read.clone());
         Ok(Some(read))
     }
@@ -232,8 +228,8 @@ impl InteropNodeApiServer for InteropNodeRpc {
             .cloned()
             .collect();
         Ok(ExecutingMessagesAtResponse {
-            number: read.block.number,
-            hash: read.block.hash,
+            number: read.header.number,
+            hash: read.header.hash(),
             executing_message_count: read.executing_messages.len() as u64,
             executing_messages,
         })
@@ -262,9 +258,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
             })
             .collect();
         Ok(LogsAtResponse {
-            number: read.block.number,
-            hash: read.block.hash,
-            timestamp: read.block.timestamp,
+            header: read.header.inner().clone(),
             log_count: read.logs.len() as u64,
             logs,
         })

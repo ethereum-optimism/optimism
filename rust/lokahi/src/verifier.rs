@@ -736,6 +736,7 @@ pub(crate) mod tests {
     /// A block of a stubbed L2 chain at genesis, told apart by `tag`.
     fn l2_genesis_tagged(chain_id: u64, tag: &[u8]) -> Header {
         Header {
+            timestamp: GENESIS_TIME,
             extra_data: [&chain_id.to_be_bytes()[..], tag].concat().into(),
             ..Default::default()
         }
@@ -757,11 +758,11 @@ pub(crate) mod tests {
         l2_genesis_tagged(CHAIN_B, b"replacement")
     }
 
-    /// A chain's local-safe block at genesis, by hash, and the L1 block that made it safe.
-    pub(crate) type AtGenesis = Option<(B256, BlockNumHash)>;
+    /// A chain's local-safe block at genesis, by header, and the L1 block that made it safe.
+    pub(crate) type AtGenesis = Option<(Header, BlockNumHash)>;
 
     pub(crate) fn at_genesis(header: &Header) -> AtGenesis {
-        Some((header.hash_slow(), l1_inclusion()))
+        Some((header.clone(), l1_inclusion()))
     }
 
     /// The calls each chain's source node received, by chain and method.
@@ -769,7 +770,8 @@ pub(crate) mod tests {
 
     /// A source node answering one local-safe block, at genesis, or none. Each request for the
     /// block takes the first of its answers, until only the last one is left. A block's logs, and
-    /// the executing messages they declare, are the ones `logs` holds for its hash, or none.
+    /// the executing messages they declare, are the ones `logs` holds for its hash, or none. It
+    /// has the blocks it answered, by hash.
     #[derive(Clone)]
     struct SourceNode {
         chain_id: u64,
@@ -777,6 +779,7 @@ pub(crate) mod tests {
         /// The epoch the source derives under.
         applied: Arc<Mutex<Option<B256>>>,
         logs: Arc<HashMap<B256, Vec<Log>>>,
+        headers: Arc<Mutex<HashMap<B256, Header>>>,
         calls: Calls,
     }
 
@@ -787,7 +790,10 @@ pub(crate) mod tests {
 
         fn next_answer(&self, timestamp: u64) -> AtGenesis {
             let mut answers = self.answers.lock().unwrap();
-            let answer = if answers.len() > 1 { answers.remove(0) } else { answers[0] };
+            let answer = if answers.len() > 1 { answers.remove(0) } else { answers[0].clone() };
+            if let Some((header, _)) = &answer {
+                self.headers.lock().unwrap().insert(header.hash_slow(), header.clone());
+            }
             answer.filter(|_| timestamp == GENESIS_TIME)
         }
 
@@ -811,17 +817,14 @@ pub(crate) mod tests {
 
         async fn block_at_timestamp(&self, timestamp: u64) -> RpcResult<BlockAtTimestampResponse> {
             self.count("interop_blockAtTimestamp");
-            let block = self.next_answer(timestamp).map(|(hash, required_l1)| {
-                let output = output(hash);
+            let block = self.next_answer(timestamp).map(|(header, required_l1)| {
+                let hash = header.hash_slow();
                 let mut executing_messages = self.executing_messages(hash);
                 let executing_message_count = executing_messages.len() as u64;
                 executing_messages.truncate(MAX_EXECUTING_MESSAGES);
                 LocalSafeBlock {
-                    number: 0,
-                    hash,
-                    parent_hash: B256::ZERO,
-                    state_root: output.state_root,
-                    message_passer_storage_root: output.bridge_storage_root,
+                    header,
+                    message_passer_storage_root: output(hash).bridge_storage_root,
                     required_l1,
                     executing_message_count,
                     executing_messages,
@@ -859,11 +862,12 @@ pub(crate) mod tests {
             let BlockRef::Hash(hash) = block else {
                 return Err(ErrorObject::owned(-32000, "only blocks by hash", None::<()>));
             };
+            let Some(header) = self.headers.lock().unwrap().get(&hash).cloned() else {
+                return Err(ErrorObject::owned(-32000, "not found", None::<()>));
+            };
             let logs = self.logs(hash);
             Ok(LogsAtResponse {
-                number: 0,
-                hash,
-                timestamp: GENESIS_TIME,
+                header,
                 log_count: logs.len() as u64,
                 logs: indexes
                     .into_iter()
@@ -888,7 +892,8 @@ pub(crate) mod tests {
         ) -> RpcResult<SuperRootAtTimestampResponse> {
             self.count("superroot_atTimestamp");
             let mut optimistic_at_timestamp = BTreeMap::new();
-            if let Some((hash, required_l1)) = self.next_answer(timestamp.to()) {
+            if let Some((header, required_l1)) = self.next_answer(timestamp.to()) {
+                let hash = header.hash_slow();
                 optimistic_at_timestamp.insert(
                     DecimalChainId(self.chain_id),
                     OutputWithRequiredL1 {
@@ -1032,6 +1037,7 @@ pub(crate) mod tests {
                 answers,
                 applied: applied.clone(),
                 logs: logs.clone(),
+                headers: Arc::default(),
                 calls: calls.clone(),
             };
             let mut module = SuperRootApiServer::into_rpc(node.clone());
@@ -1286,9 +1292,10 @@ pub(crate) mod tests {
     /// that is not canonical.
     #[rstest::rstest]
     #[case::not_local_safe(None)]
-    #[case::not_on_l1(Some((B256::repeat_byte(0xb), BlockNumHash { number: 5, hash: B256::repeat_byte(0xee) })))]
+    #[case::not_on_l1(Some((l2_genesis(CHAIN_B), BlockNumHash { number: 5, hash: B256::repeat_byte(0xee) })))]
     #[tokio::test]
     async fn round_waits_for_every_chain(#[case] chain_b: AtGenesis) {
+        let not_local_safe = chain_b.is_none();
         let fixture = fixture([chain_a_at_genesis(), vec![chain_b]]).await;
 
         let wait = fixture.verifier.round().await.unwrap_err();
@@ -1309,7 +1316,7 @@ pub(crate) mod tests {
         );
         // Verification caught up with a source that has not derived the timestamp, not with one
         // whose block there is off L1.
-        assert_eq!(state.is_caught_up(), chain_b.is_none());
+        assert_eq!(state.is_caught_up(), not_local_safe);
     }
 
     /// A block with an invalid executing message is denied with its output root, and the cursor
@@ -1369,8 +1376,8 @@ pub(crate) mod tests {
     /// the denied block: the chain no longer derives it.
     #[tokio::test]
     async fn a_block_after_a_reorg_of_a_denial_replaced_nothing() {
-        let invalid = invalid_block().hash_slow();
-        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, l1_id(6, 0)))]]).await;
+        let fixture =
+            fixture([chain_a_at_genesis(), vec![Some((invalid_block(), l1_id(6, 0)))]]).await;
         let wait = fixture.verifier.round().await.unwrap_err();
         assert!(matches!(wait, Wait::Denied { .. }), "got {wait:?}");
 
@@ -1453,8 +1460,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_frontier_off_the_canonical_l1_chain_is_not_confirmed() {
         let off_l1 = BlockNumHash { number: 5, hash: B256::repeat_byte(0xee) };
-        let invalid = invalid_block().hash_slow();
-        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, off_l1))]]).await;
+        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid_block(), off_l1))]]).await;
         let (frontier, _) = fixture.verifier.read_frontier(GENESIS_TIME).await.unwrap();
 
         let wait = fixture.verifier.confirm_frontier(GENESIS_TIME, &frontier).await.unwrap_err();
@@ -1618,11 +1624,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_denial_a_reorg_rewound_is_decided_again() {
         let invalid = invalid_block().hash_slow();
-        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, l1_id(6, 0)))]]).await;
+        let fixture =
+            fixture([chain_a_at_genesis(), vec![Some((invalid_block(), l1_id(6, 0)))]]).await;
         let denied = || fixture.state.read().unwrap().denied_blocks(CHAIN_B, 0).unwrap();
         let wait = fixture.verifier.round().await.unwrap_err();
         assert!(matches!(wait, Wait::Denied { .. }), "got {wait:?}");
-        fixture.answer(CHAIN_B, Some((replacement_block().hash_slow(), l1_id(6, 0))));
+        fixture.answer(CHAIN_B, Some((replacement_block(), l1_id(6, 0))));
         fixture.verifier.round().await.unwrap();
 
         // L1 reorgs out the block both the denial and the replacement were derived from, and the
@@ -1655,7 +1662,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_denial_decided_on_a_reorged_l1_block_is_decided_again() {
         let invalid = invalid_block().hash_slow();
-        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, l1_id(6, 0)))]]).await;
+        let fixture =
+            fixture([chain_a_at_genesis(), vec![Some((invalid_block(), l1_id(6, 0)))]]).await;
         let denials = || fixture.state.read().unwrap().denied_blocks(CHAIN_B, 0).unwrap();
         let wait = fixture.verifier.round().await.unwrap_err();
         assert!(matches!(wait, Wait::Denied { .. }), "got {wait:?}");
@@ -1721,11 +1729,12 @@ pub(crate) mod tests {
     /// new epoch, although the source still serves the replacement.
     #[tokio::test]
     async fn a_replacement_whose_denial_was_reorged_out_is_not_verified() {
-        let (invalid, replacement) = (invalid_block().hash_slow(), replacement_block().hash_slow());
-        let fixture = fixture([chain_a_at_genesis(), vec![Some((invalid, l1_id(6, 0)))]]).await;
+        let replacement = replacement_block().hash_slow();
+        let fixture =
+            fixture([chain_a_at_genesis(), vec![Some((invalid_block(), l1_id(6, 0)))]]).await;
         let wait = fixture.verifier.round().await.unwrap_err();
         assert!(matches!(wait, Wait::Denied { .. }), "got {wait:?}");
-        fixture.answer(CHAIN_B, Some((replacement, l1_inclusion())));
+        fixture.answer(CHAIN_B, at_genesis(&replacement_block()));
         fixture.verifier.round().await.unwrap();
         let verified_replacement = || {
             fixture

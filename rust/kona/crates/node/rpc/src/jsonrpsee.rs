@@ -113,8 +113,8 @@ pub trait InteropNodeApi {
         max: u64,
     ) -> RpcResult<ExecutingMessagesAtResponse>;
 
-    /// The logs at `indexes` of `block`, with the block's log count. An index at or beyond the
-    /// log count names no log and is left out of the answer. At most
+    /// The logs at `indexes` of `block`, with the block's header and log count. An index at or
+    /// beyond the log count names no log and is left out of the answer. At most
     /// [`crate::MAX_LOG_INDEXES`] indexes are served per request.
     #[method(name = "logsAt")]
     async fn logs_at(&self, block: BlockRef, indexes: Vec<u32>) -> RpcResult<LogsAtResponse>;

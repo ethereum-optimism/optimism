@@ -179,9 +179,9 @@ fn recorded() -> Vec<(L2BlockInfo, u64)> {
     vec![(l2_block(1), 100), (l2_block(3), 110), (l2_block(5), 120)]
 }
 
-/// A local-safe block without executing messages is answered with what its output root is
-/// built from, its parent, the L1 block that first made it safe, the node's epoch and the L1
-/// block derivation is at.
+/// A local-safe block without executing messages is answered with its header and the rest of what
+/// its output root is built from, the L1 block that first made it safe, the node's epoch and the
+/// L1 block derivation is at.
 #[tokio::test]
 async fn a_block_without_executing_messages_is_answered_with_its_output() {
     let node = node(l2_block(LOCAL_SAFE), &recorded(), Some(output(3)));
@@ -196,10 +196,7 @@ async fn a_block_without_executing_messages_is_answered_with_its_output() {
             applied_epoch: Some(EPOCH),
             current_l1: l1_block(CURRENT_L1).id(),
             block: Some(LocalSafeBlock {
-                number: 3,
-                hash: l2_block(3).block_info.hash,
-                parent_hash: l2_block(2).block_info.hash,
-                state_root: output(3).output.state_root,
+                header: l2_header(3),
                 message_passer_storage_root: output(3).output.bridge_storage_root,
                 required_l1: l1_block(110).id(),
                 executing_message_count: 0,
@@ -565,9 +562,7 @@ async fn the_logs_asked_for_are_answered_with_the_block_and_its_log_count(
     assert_eq!(
         response,
         LogsAtResponse {
-            number: 3,
-            hash,
-            timestamp: timestamp_of(3),
+            header: l2_header(3),
             log_count: 5,
             logs: vec![initiating_log(1), initiating_log(4)],
         }

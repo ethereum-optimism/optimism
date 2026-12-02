@@ -1,10 +1,10 @@
 use super::EngineClientError;
-use alloy_consensus::TxReceipt;
+use alloy_consensus::{Header, Sealable, Sealed, TxReceipt};
 use alloy_eips::{BlockId, BlockNumHash, BlockNumberOrTag};
 use alloy_primitives::Log;
 use alloy_provider::{Provider, RootProvider};
 use kona_genesis::RollupConfig;
-use kona_protocol::{BlockInfo, L2BlockInfo, OutputRoot, Predeploys};
+use kona_protocol::{L2BlockInfo, OutputRoot, Predeploys};
 use op_alloy_network::Optimism;
 use std::{cmp::Ordering, sync::Arc};
 use tracing::{debug, trace, warn};
@@ -16,44 +16,49 @@ pub struct EngineQueryClient {
     pub(super) engine: RootProvider<Optimism>,
 }
 
-/// A block and the logs of its receipts.
+/// A block's header and the logs of its receipts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockLogs {
-    /// The block.
-    pub block: BlockInfo,
+    /// The block's header, sealed with the block hash.
+    pub header: Sealed<Header>,
     /// The logs of all the block's receipts, in block order.
     pub logs: Vec<Log>,
+}
+
+impl BlockLogs {
+    /// The block's id.
+    pub fn id(&self) -> BlockNumHash {
+        BlockNumHash { number: self.header.number, hash: self.header.hash() }
+    }
 }
 
 impl EngineQueryClient {
     /// Block `block` and the logs of its receipts, or `None` if the execution layer does not have
     /// it.
     ///
-    /// The receipts are read by the hash of the block read, and each must name that block and the
-    /// block's transaction at its position. An execution layer that answers another block than
-    /// the one asked for, or receipts of another block, fails the read with
-    /// [`EngineClientError::BlockMismatch`].
+    /// The block's header must hash to the block hash, and the receipts are read by that hash:
+    /// each must name the block and the block's transaction at its position. An execution layer
+    /// that answers another block than the one asked for, a header that is not the block's, or
+    /// receipts of another block, fails the read with [`EngineClientError::BlockMismatch`].
     pub async fn block_logs(&self, block: BlockId) -> Result<Option<BlockLogs>, EngineClientError> {
         let Some(read) = self.engine.get_block(block).await? else {
             return Ok(None);
         };
-        let info = BlockInfo {
-            hash: read.header.hash,
-            number: read.header.number,
-            parent_hash: read.header.parent_hash,
-            timestamp: read.header.timestamp,
-        };
-        let mismatch =
-            |reason: String| EngineClientError::BlockMismatch { block: info.id(), reason };
+        let id = BlockNumHash { number: read.header.number, hash: read.header.hash };
+        let mismatch = |reason: String| EngineClientError::BlockMismatch { block: id, reason };
+        let header = read.header.inner.clone().seal_slow();
+        if header.hash() != id.hash {
+            return Err(mismatch(format!("its header hashes to {}", header.hash())));
+        }
         let asked = match block {
-            BlockId::Hash(hash) => hash.block_hash == info.hash,
-            BlockId::Number(BlockNumberOrTag::Number(number)) => number == info.number,
+            BlockId::Hash(hash) => hash.block_hash == id.hash,
+            BlockId::Number(BlockNumberOrTag::Number(number)) => number == id.number,
             BlockId::Number(_) => true,
         };
         if !asked {
             return Err(mismatch(format!("asked for block {block}")));
         }
-        let Some(receipts) = self.engine.get_block_receipts(BlockId::hash(info.hash)).await? else {
+        let Some(receipts) = self.engine.get_block_receipts(BlockId::hash(id.hash)).await? else {
             return Ok(None);
         };
         let transactions = read.transactions.hashes();
@@ -67,7 +72,7 @@ impl EngineQueryClient {
         let mut logs = Vec::new();
         for (receipt, transaction) in receipts.into_iter().zip(transactions) {
             let receipt = receipt.inner;
-            if receipt.block_hash != Some(info.hash) || receipt.transaction_hash != transaction {
+            if receipt.block_hash != Some(id.hash) || receipt.transaction_hash != transaction {
                 return Err(mismatch(format!(
                     "receipt of transaction {} in block {:?} where the block has transaction {transaction}",
                     receipt.transaction_hash, receipt.block_hash
@@ -75,7 +80,7 @@ impl EngineQueryClient {
             }
             logs.extend(receipt.inner.logs().iter().map(|log| log.inner.clone()));
         }
-        Ok(Some(BlockLogs { block: info, logs }))
+        Ok(Some(BlockLogs { header, logs }))
     }
 
     /// Reads the L2 block and computes its output using the active fork rules.
@@ -287,9 +292,24 @@ mod tests {
 
         let read = client.block_logs(id).await.unwrap().unwrap();
 
-        let block =
-            BlockInfo { hash, number: 7, parent_hash: B256::repeat_byte(6), timestamp: 1014 };
-        assert_eq!(read, BlockLogs { block, logs: vec![log(1), log(2), log(3)] });
+        let header = header().seal_slow();
+        assert_eq!(read, BlockLogs { header, logs: vec![log(1), log(2), log(3)] });
+        assert_eq!(read.id(), BlockNumHash { number: 7, hash });
+        transport.assert_finished();
+    }
+
+    /// A block whose header does not hash to the block hash the execution layer answered with it
+    /// fails the read.
+    #[tokio::test]
+    async fn a_header_that_is_not_the_blocks_fails_the_read() {
+        let (client, transport) = client();
+        let mut block = rpc_block_with_hashes(header(), TRANSACTIONS.to_vec());
+        block.header.hash = B256::repeat_byte(0xcc);
+        transport.expect_params("eth_getBlockByNumber", json!(["0x7", false]), block);
+
+        let err = client.block_logs(BlockId::number(7)).await.unwrap_err();
+
+        assert!(matches!(err, EngineClientError::BlockMismatch { .. }), "{err:?}");
         transport.assert_finished();
     }
 

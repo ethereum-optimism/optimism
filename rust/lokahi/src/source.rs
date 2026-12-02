@@ -1,7 +1,15 @@
 //! The source node of one chain: where the verifier reads its local-safe blocks and their data.
+//!
+//! The verifier checks a source's answers against what it knows itself: every header hashes to
+//! the block asked for, or is the one whose hash it records, and has the chain's timestamp at its
+//! height; every page of executing messages and every set of logs is of that block, and holds what
+//! was asked for and what the block's counts say. What it cannot check without the block's
+//! receipts and state it takes on the source's word: the executing messages and logs themselves,
+//! and the storage root of the message passer. The L1 block a source names for a block is checked
+//! to be canonical on L1.
 
 use crate::{state::Verified, store::StoreError};
-use alloy_consensus::Header;
+use alloy_consensus::{Header, Sealable, Sealed};
 use alloy_eips::BlockNumHash;
 use alloy_primitives::{Address, B256, U64, map::HashMap};
 use async_trait::async_trait;
@@ -16,7 +24,7 @@ use kona_interop::{EnrichedExecutingMessage, InitiatingLogs, InteropProvider, Lo
 use kona_protocol::{OutputRoot, SyncStatus};
 use kona_rpc::{
     BlockRef, DecimalChainId, ExecutingMessageAt, InitiatingLog, InteropNodeApiClient,
-    LocalSafeBlock, MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES, SuperRootApiClient,
+    MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES, SuperRootApiClient,
 };
 use std::{
     cmp::Ordering,
@@ -83,9 +91,11 @@ pub(crate) enum SourceError {
     /// The source answered a sync status that does not decode.
     #[error("sync status: {0}")]
     SyncStatus(#[from] serde_json::Error),
-    /// The source answered data about block `block` that contradicts itself or the question: a
-    /// block at another height than the timestamp's, an output that is not the block's, logs
-    /// other than the ones asked for, or executing messages other than the block's count says.
+    /// The source answered data about block `block` that contradicts itself, the question or the
+    /// chain's rollup config: a header that does not hash to the block asked for, a block at
+    /// another height than the timestamp's or with another timestamp than its height's, an output
+    /// that is not the block's, logs other than the ones asked for, or executing messages other
+    /// than the block's count says.
     #[error("block {block}: {reason}")]
     Inconsistent {
         /// The block.
@@ -173,10 +183,8 @@ pub(crate) struct FrontierBlock {
 /// The logs of one block that executing messages name, as its source answered them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockLogs {
-    /// The block.
-    pub block: BlockNumHash,
-    /// The block's timestamp.
-    pub timestamp: u64,
+    /// The block's header, sealed with its hash.
+    header: Sealed<Header>,
     /// The number of logs in the block.
     log_count: u64,
     /// The emitter and payload hash of every log asked for below `log_count`, by index.
@@ -189,7 +197,7 @@ impl BlockLogs {
     /// count must be answered. An index asked for at or beyond the log count names no log, which
     /// makes a message naming it invalid, not the answer.
     fn insert(&mut self, asked: &[u32], answered: Vec<InitiatingLog>) -> Result<(), SourceError> {
-        let (block, log_count) = (self.block.hash, self.log_count);
+        let (block, log_count) = (self.header.hash(), self.log_count);
         let inconsistent = |reason: String| SourceError::Inconsistent { block, reason };
         for log in answered {
             let index = u64::from(log.log_index);
@@ -202,9 +210,11 @@ impl BlockLogs {
                 return Err(inconsistent(format!("answered log {index} twice")));
             }
         }
-        if let Some(missing) = asked.iter().map(|&index| u64::from(index)).find(|index| {
-            *index < log_count && !self.logs.contains_key(index)
-        }) {
+        if let Some(missing) = asked
+            .iter()
+            .map(|&index| u64::from(index))
+            .find(|index| *index < log_count && !self.logs.contains_key(index))
+        {
             return Err(inconsistent(format!(
                 "did not answer log {missing} of {log_count}, which was asked for"
             )));
@@ -301,13 +311,29 @@ impl ChainSource {
             number.saturating_sub(genesis.l2.number).saturating_mul(self.rollup_config.block_time)
     }
 
+    /// Checks that `header` has the chain's timestamp at its height.
+    fn check_timestamp(&self, header: &Sealed<Header>) -> Result<(), SourceError> {
+        let expected = self.block_timestamp(header.number);
+        if header.timestamp == expected {
+            return Ok(());
+        }
+        Err(SourceError::Inconsistent {
+            block: header.hash(),
+            reason: format!(
+                "answered block {} with timestamp {}, the chain's is {expected}",
+                header.number, header.timestamp
+            ),
+        })
+    }
+
     /// The source's epoch, derivation progress and local-safe block at `timestamp`, from one view
     /// of the source, in one `interop_blockAtTimestamp` call, and the block's executing messages
     /// that call does not carry, see [`Self::executing_messages`].
     ///
     /// The block is at or below the source's local-safe head, and its L1 block is the earliest at
-    /// which the local-safe head reached it. A block at another height than the timestamp's is an
-    /// answer that contradicts itself.
+    /// which the local-safe head reached it. Its id, parent and state root are those of its
+    /// header: a header at another height than the timestamp's, or with another timestamp than
+    /// its height's, is an answer that contradicts itself.
     pub(crate) async fn block_at_timestamp(
         &self,
         timestamp: u64,
@@ -320,24 +346,41 @@ impl ChainSource {
         let number = self.rollup_config.block_number_from_timestamp(timestamp);
         let block = match response.block {
             None => None,
-            Some(block) if block.number != number => {
-                return Err(SourceError::Inconsistent {
-                    block: block.hash,
-                    reason: format!(
-                        "answered block {} at timestamp {timestamp}, which is block {number}",
-                        block.number
-                    ),
-                });
+            Some(block) => {
+                let header = block.header.seal_slow();
+                if header.number != number {
+                    return Err(SourceError::Inconsistent {
+                        block: header.hash(),
+                        reason: format!(
+                            "answered block {} at timestamp {timestamp}, which is block {number}",
+                            header.number
+                        ),
+                    });
+                }
+                self.check_timestamp(&header)?;
+                let id = BlockNumHash { number, hash: header.hash() };
+                let executing_messages = self
+                    .executing_messages(
+                        timestamp,
+                        id,
+                        block.executing_message_count,
+                        block.executing_messages,
+                    )
+                    .await?;
+                Some(FrontierBlock {
+                    local_safe: LocalSafeAt {
+                        block: id,
+                        l1_inclusion: block.required_l1,
+                        output: OutputRoot::from_parts(
+                            header.state_root,
+                            block.message_passer_storage_root,
+                            id.hash,
+                        ),
+                    },
+                    parent_hash: header.parent_hash,
+                    executing_messages,
+                })
             }
-            Some(block) => Some(FrontierBlock {
-                local_safe: LocalSafeAt {
-                    block: block.id(),
-                    l1_inclusion: block.required_l1,
-                    output: block.output(),
-                },
-                parent_hash: block.parent_hash,
-                executing_messages: self.executing_messages(timestamp, block).await?,
-            }),
         };
         Ok(AtTimestamp {
             applied_epoch: response.applied_epoch,
@@ -346,8 +389,9 @@ impl ChainSource {
         })
     }
 
-    /// All executing messages of `block`, the source's block at `timestamp`: the ones its answer
-    /// carries and the rest, read by the block's hash in pages of `interop_executingMessagesAt`.
+    /// All `count` executing messages of block `id`, the source's block at `timestamp`: the
+    /// `first` ones its answer carries and the rest, read by the block's hash in pages of
+    /// `interop_executingMessagesAt`.
     ///
     /// Each answer must carry a full page, or the rest of the block's count, with log indexes
     /// ascending from one answer to the next, and the count must stay the same and possible for a
@@ -356,9 +400,10 @@ impl ChainSource {
     async fn executing_messages(
         &self,
         timestamp: u64,
-        block: LocalSafeBlock,
+        id: BlockNumHash,
+        count: u64,
+        first: Vec<ExecutingMessageAt>,
     ) -> Result<Vec<ExecutingMessageAt>, SourceError> {
-        let (id, count) = (block.id(), block.executing_message_count);
         let inconsistent = |reason: String| SourceError::Inconsistent { block: id.hash, reason };
         if count > MAX_BLOCK_EXECUTING_MESSAGES {
             return Err(inconsistent(format!(
@@ -366,7 +411,7 @@ impl ChainSource {
             )));
         }
         let mut messages = Vec::new();
-        append_page(&mut messages, block.executing_messages, count).map_err(inconsistent)?;
+        append_page(&mut messages, first, count).map_err(inconsistent)?;
         while (messages.len() as u64) < count {
             let page = self
                 .rpc
@@ -396,8 +441,10 @@ impl ChainSource {
     /// canonical block at `number`, in as few `interop_logsAt` calls as the request bound allows.
     ///
     /// Every answer must be of the block asked for, and hold every index asked for below the
-    /// block's log count and no other: a source that answers another block is retried, one that
-    /// answers other logs than asked for stops the verifier.
+    /// block's log count and no other. A header that does not hash to the block hash asked for,
+    /// or that has another timestamp than the chain's at its height, stops the verifier, as does
+    /// an answer with other logs than asked for. An answer of another height than asked for by
+    /// number, or of another block than an earlier request's, is retried.
     pub(crate) async fn logs_at(
         &self,
         number: u64,
@@ -406,24 +453,32 @@ impl ChainSource {
     ) -> Result<BlockLogs, SourceError> {
         let requested = hash.map_or(BlockRef::Number(number), BlockRef::Hash);
         let indexes: Vec<u32> = indexes.iter().copied().collect();
-        // A block whose messages name no log below `u32` is still read, for its timestamp.
+        // A block whose messages name no log below `u32` is still read, for its header.
         let chunks: Vec<&[u32]> =
             if indexes.is_empty() { vec![&[]] } else { indexes.chunks(MAX_LOG_INDEXES).collect() };
         let mut logs: Option<BlockLogs> = None;
         for chunk in chunks {
             let response = self.rpc.logs_at(requested, chunk.to_vec()).await?;
-            let actual = BlockNumHash { number: response.number, hash: response.hash };
-            if actual.number != number || hash.is_some_and(|hash| hash != actual.hash) {
+            let header = response.header.seal_slow();
+            let actual = BlockNumHash { number: header.number, hash: header.hash() };
+            if let Some(hash) = hash &&
+                hash != actual.hash
+            {
+                return Err(SourceError::Inconsistent {
+                    block: hash,
+                    reason: format!("answered a header that hashes to {}", actual.hash),
+                });
+            }
+            if actual.number != number {
                 return Err(SourceError::WrongBlock { requested, actual });
             }
+            self.check_timestamp(&header)?;
             let block_logs = logs.get_or_insert_with(|| BlockLogs {
-                block: actual,
-                timestamp: response.timestamp,
+                header,
                 log_count: response.log_count,
                 logs: HashMap::default(),
             });
-            if (block_logs.block, block_logs.timestamp, block_logs.log_count) !=
-                (actual, response.timestamp, response.log_count)
+            if (block_logs.header.hash(), block_logs.log_count) != (actual.hash, response.log_count)
             {
                 return Err(SourceError::WrongBlock { requested, actual });
             }
@@ -573,11 +628,10 @@ impl<'a> SourceProvider<'a> {
 impl InteropProvider for SourceProvider<'_> {
     type Error = SourceError;
 
-    /// The header of the block the source looked up, with the fields the message graph checks
-    /// a message against, its number and timestamp, and no others.
+    /// The header of the block the source looked up, checked against the block's hash and the
+    /// chain's timestamp at its height.
     async fn header_by_number(&self, chain_id: u64, number: u64) -> Result<Header, SourceError> {
-        let logs = self.lookup(chain_id, number).await?;
-        Ok(Header { number: logs.block.number, timestamp: logs.timestamp, ..Default::default() })
+        Ok(self.lookup(chain_id, number).await?.header.into_inner())
     }
 
     async fn initiating_logs(
@@ -604,7 +658,9 @@ mod tests {
     };
     use kona_genesis::ChainGenesis;
     use kona_interop::{ExecutingMessage, MessageIdentifier};
-    use kona_rpc::{BlockAtTimestampResponse, ExecutingMessagesAtResponse, LogsAtResponse};
+    use kona_rpc::{
+        BlockAtTimestampResponse, ExecutingMessagesAtResponse, LocalSafeBlock, LogsAtResponse,
+    };
     use std::sync::Arc;
 
     const CHAIN: u64 = 901;
@@ -614,21 +670,35 @@ mod tests {
     /// The number of logs of every block the stubbed source has.
     const LOG_COUNT: u32 = 5;
 
-    /// The block at `number` the stubbed source told apart by `tag`.
+    /// The tag of the block lokahi verified at height 3.
+    const VERIFIED: u8 = 0xaa;
+    /// The tag of the source's canonical blocks: below the frontier not the verified ones.
+    const CANONICAL: u8 = 0xcc;
+
+    /// The header of the block at `number` the stubbed source tells apart by `tag`, with the
+    /// chain's timestamp at its height.
+    fn header(number: u64, tag: u8) -> Header {
+        Header {
+            number,
+            timestamp: GENESIS_TIME + 2 * number,
+            extra_data: vec![tag].into(),
+            ..Default::default()
+        }
+    }
+
+    /// The block of [`header`].
     fn block(number: u64, tag: u8) -> BlockNumHash {
-        let mut hash = B256::repeat_byte(tag);
-        hash[24..].copy_from_slice(&number.to_be_bytes());
-        BlockNumHash { number, hash }
+        BlockNumHash { number, hash: header(number, tag).hash_slow() }
     }
 
     /// The block lokahi verified at height 3.
     fn verified() -> BlockNumHash {
-        block(3, 0xaa)
+        block(3, VERIFIED)
     }
 
-    /// The source's canonical block at a height: below the frontier not the verified one.
+    /// The source's canonical block at a height.
     fn canonical(number: u64) -> BlockNumHash {
-        block(number, 0xcc)
+        block(number, CANONICAL)
     }
 
     fn log(log_index: u32) -> InitiatingLog {
@@ -639,14 +709,12 @@ mod tests {
         }
     }
 
-    /// The answer of an honest source for the logs `indexes` of `block`.
-    fn honest(block: BlockNumHash, mut indexes: Vec<u32>) -> LogsAtResponse {
+    /// The answer of an honest source for the logs `indexes` of the block of `header`.
+    fn honest(header: Header, mut indexes: Vec<u32>) -> LogsAtResponse {
         indexes.sort_unstable();
         indexes.dedup();
         LogsAtResponse {
-            number: block.number,
-            hash: block.hash,
-            timestamp: GENESIS_TIME + 2 * block.number,
+            header,
             log_count: LOG_COUNT.into(),
             logs: indexes.into_iter().filter(|&index| index < LOG_COUNT).map(log).collect(),
         }
@@ -697,13 +765,14 @@ mod tests {
     /// hash and by number, and nothing else.
     async fn honest_source() -> (ChainSource, ServerHandle, Requests) {
         source_answering(|block, indexes| match block {
-            BlockRef::Hash(hash) if hash == verified().hash => Ok(honest(verified(), indexes)),
+            BlockRef::Hash(hash) if hash == verified().hash => {
+                Ok(honest(header(3, VERIFIED), indexes))
+            }
             BlockRef::Hash(hash) => (0..10)
-                .map(canonical)
-                .find(|block| block.hash == hash)
-                .map(|block| honest(block, indexes))
+                .find(|&number| canonical(number).hash == hash)
+                .map(|number| honest(header(number, CANONICAL), indexes))
                 .ok_or_else(|| ErrorObjectOwned::owned(-32000, "not found", None::<()>)),
-            BlockRef::Number(number) => Ok(honest(canonical(number), indexes)),
+            BlockRef::Number(number) => Ok(honest(header(number, CANONICAL), indexes)),
         })
         .await
     }
@@ -783,7 +852,7 @@ mod tests {
     async fn a_source_without_the_verified_block_fails_the_read() {
         let (source, _server, _) = source_answering(|block, indexes| match block {
             BlockRef::Hash(_) => Err(ErrorObjectOwned::owned(-32000, "not found", None::<()>)),
-            BlockRef::Number(number) => Ok(honest(canonical(number), indexes)),
+            BlockRef::Number(number) => Ok(honest(header(number, CANONICAL), indexes)),
         })
         .await;
 
@@ -807,7 +876,7 @@ mod tests {
     async fn a_block_at_the_frontier_is_read_by_its_hash_and_none_above_it() {
         let frontier = block(4, 0x44);
         let (source, _server, requests) =
-            source_answering(move |_, indexes| Ok(honest(frontier, indexes))).await;
+            source_answering(move |_, indexes| Ok(honest(header(4, 0x44), indexes))).await;
         look_up(source, 4, &[message(4, 1)]).await.unwrap();
         assert_eq!(*requests.lock().unwrap(), vec![(BlockRef::Hash(frontier.hash), vec![1])]);
 
@@ -817,21 +886,35 @@ mod tests {
         assert!(requests.lock().unwrap().is_empty());
     }
 
-    /// A source answering another block than the one asked for is retried, not trusted.
-    #[rstest::rstest]
-    #[case::another_hash(3, block(3, 0xbb))]
-    #[case::another_height_by_number(1, canonical(2))]
+    /// A source answering the canonical block at another height than asked for is retried, not
+    /// trusted: its canonical chain may have moved.
     #[tokio::test]
-    async fn a_source_answering_another_block_is_retried(
+    async fn a_source_answering_another_height_by_number_is_retried() {
+        let (source, _server, _) =
+            source_answering(|_, indexes| Ok(honest(header(2, CANONICAL), indexes))).await;
+
+        let err = look_up(source, 1, &[message(1, 1)]).await.unwrap_err();
+
+        assert!(matches!(err, SourceError::WrongBlock { .. }) && !err.is_fatal(), "got {err:?}");
+    }
+
+    /// A header that does not hash to the block asked for, or that has another timestamp than
+    /// the chain's at its height, contradicts the question, which stops the verifier rather than
+    /// let the message graph judge a message against it.
+    #[rstest::rstest]
+    #[case::another_header_by_hash(3, header(3, 0xbb))]
+    #[case::another_timestamp_by_number(1, Header { timestamp: GENESIS_TIME + 3, ..header(1, CANONICAL) })]
+    #[tokio::test]
+    async fn a_header_other_than_the_blocks_stops_the_verifier(
         #[case] number: u64,
-        #[case] answered: BlockNumHash,
+        #[case] answered: Header,
     ) {
         let (source, _server, _) =
-            source_answering(move |_, indexes| Ok(honest(answered, indexes))).await;
+            source_answering(move |_, indexes| Ok(honest(answered.clone(), indexes))).await;
 
         let err = look_up(source, number, &[message(number, 1)]).await.unwrap_err();
 
-        assert!(matches!(err, SourceError::WrongBlock { .. }) && !err.is_fatal(), "got {err:?}");
+        assert!(matches!(err, SourceError::Inconsistent { .. }) && err.is_fatal(), "got {err:?}");
     }
 
     /// An answer holding a log not asked for, a log twice, or missing one asked for below the
@@ -846,7 +929,7 @@ mod tests {
         #[case] answered: Vec<InitiatingLog>,
     ) {
         let (source, _server, _) = source_answering(move |_, _| {
-            Ok(LogsAtResponse { logs: answered.clone(), ..honest(verified(), vec![]) })
+            Ok(LogsAtResponse { logs: answered.clone(), ..honest(header(3, VERIFIED), vec![]) })
         })
         .await;
 
@@ -879,7 +962,7 @@ mod tests {
         let (source, _server, requests) = source_answering(move |_, indexes| {
             let mut calls = counted.lock().unwrap();
             *calls += 1;
-            let mut answer = honest(verified(), vec![]);
+            let mut answer = honest(header(3, VERIFIED), vec![]);
             answer.log_count = 2 * MAX_LOG_INDEXES as u64;
             answer.logs = indexes.into_iter().map(log).collect();
             if changing && *calls > 1 {
@@ -907,17 +990,23 @@ mod tests {
         }
     }
 
-    /// A block at another height than its timestamp's contradicts the question, which stops the
-    /// verifier.
+    /// A block at another height than its timestamp's, or with another timestamp than its
+    /// height's, contradicts the question, which stops the verifier.
+    #[rstest::rstest]
+    #[case::another_height(header(1, CANONICAL))]
+    #[case::another_timestamp(Header { timestamp: GENESIS_TIME + 1, ..header(0, CANONICAL) })]
     #[tokio::test]
-    async fn a_block_at_another_height_than_its_timestamps_stops_the_verifier() {
+    async fn a_block_other_than_the_timestamps_stops_the_verifier(#[case] answered: Header) {
         let mut module = RpcModule::new(());
         module
-            .register_method("interop_blockAtTimestamp", |_, _, _| {
+            .register_method("interop_blockAtTimestamp", move |_, _, _| {
                 Ok::<_, ErrorObjectOwned>(BlockAtTimestampResponse {
                     applied_epoch: None,
                     current_l1: BlockNumHash::default(),
-                    block: Some(local_safe_block(1, vec![])),
+                    block: Some(LocalSafeBlock {
+                        header: answered.clone(),
+                        ..local_safe_block(0, vec![])
+                    }),
                 })
             })
             .unwrap();
@@ -928,15 +1017,57 @@ mod tests {
         assert!(matches!(err, SourceError::Inconsistent { .. }) && err.is_fatal(), "got {err:?}");
     }
 
+    /// A block's id, parent and output are taken from its header, its message passer's storage
+    /// root and its L1 block from the answer.
+    #[tokio::test]
+    async fn a_block_is_read_from_its_header() {
+        let answered = Header {
+            parent_hash: B256::repeat_byte(0x01),
+            state_root: B256::repeat_byte(0x02),
+            ..header(0, CANONICAL)
+        };
+        let block = LocalSafeBlock {
+            header: answered.clone(),
+            message_passer_storage_root: B256::repeat_byte(0x03),
+            required_l1: BlockNumHash { number: 7, hash: B256::repeat_byte(0x04) },
+            ..local_safe_block(0, vec![])
+        };
+        let mut module = RpcModule::new(());
+        module
+            .register_method("interop_blockAtTimestamp", move |_, _, _| {
+                Ok::<_, ErrorObjectOwned>(BlockAtTimestampResponse {
+                    applied_epoch: None,
+                    current_l1: BlockNumHash::default(),
+                    block: Some(block.clone()),
+                })
+            })
+            .unwrap();
+        let (source, _server) = serve(module, ServerConfig::default()).await;
+
+        let read = source.block_at_timestamp(GENESIS_TIME).await.unwrap().block.unwrap();
+
+        let hash = answered.hash_slow();
+        assert_eq!(
+            read.local_safe,
+            LocalSafeAt {
+                block: BlockNumHash { number: 0, hash },
+                l1_inclusion: BlockNumHash { number: 7, hash: B256::repeat_byte(0x04) },
+                output: OutputRoot::from_parts(
+                    B256::repeat_byte(0x02),
+                    B256::repeat_byte(0x03),
+                    hash
+                ),
+            }
+        );
+        assert_eq!(read.parent_hash, B256::repeat_byte(0x01));
+    }
+
     fn local_safe_block(
         number: u64,
         executing_messages: Vec<ExecutingMessageAt>,
     ) -> LocalSafeBlock {
         LocalSafeBlock {
-            number,
-            hash: canonical(number).hash,
-            parent_hash: B256::ZERO,
-            state_root: B256::ZERO,
+            header: header(number, CANONICAL),
             message_passer_storage_root: B256::ZERO,
             required_l1: BlockNumHash::default(),
             executing_message_count: executing_messages.len() as u64,

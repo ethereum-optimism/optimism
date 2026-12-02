@@ -29,6 +29,7 @@ kona-safedb.workspace = true
 op-alloy-rpc-types-engine = {workspace = true, features = ["serde", "std"]}
 
 # Alloy
+alloy-consensus = { workspace = true, features = ["serde", "std"] }
 alloy-eips = { workspace = true, features = ["serde", "std"] }
 alloy-rpc-types-engine = { workspace = true, features = ["serde", "std"] }
 alloy-primitives = { workspace = true, features = ["map", "rlp", "serde", "std"] }
@@ -60,7 +61,6 @@ op-alloy-rpc-jsonrpsee.workspace = true
 alloy-rpc-client = { workspace = true, features = ["reqwest"], optional = true }
 
 [dev-dependencies]
-alloy-consensus.workspace = true
 alloy-sol-types.workspace = true
 alloy-json-rpc.workspace = true
 alloy-transport.workspace = true
