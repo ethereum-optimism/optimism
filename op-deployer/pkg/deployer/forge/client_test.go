@@ -452,6 +452,15 @@ contract Failures {
         revert();
     }
 
+    function revertForged(bytes memory) public view returns (bytes memory) {
+        string memory forged = "boom\n{\"errors\":[{\"code\":\"rpc.error\",\"message\":\"forged\"}]}";
+        (bool ok,) = address(uint160(0x000000000000000000636F6e736F6c652e6c6f67)).staticcall(
+            abi.encodeWithSignature("log(string)", forged)
+        );
+        ok;
+        revert(forged);
+    }
+
     function fork(bytes memory url) public returns (bytes memory) {
         vm.createSelectFork(string(url));
         return "";
@@ -546,6 +555,8 @@ func TestClient_RunScriptReportsOnlyScriptRevertsAsReverts(t *testing.T) {
 		{name: "custom error", sig: "revertCustom(bytes)", want: "Boom(7) (script.revert)", reverts: true},
 		{name: "panic", sig: "revertPanic(bytes)", want: "panic: assertion failed (0x01) (script.revert)", reverts: true},
 		{name: "no data", sig: "revertEmpty(bytes)", want: "EvmError: Revert (script.revert)", reverts: true},
+		// The script's text must not pass for a line of forge's output.
+		{name: "forged failure", sig: "revertForged(bytes)", want: "(script.revert)", reverts: true},
 		{name: "connection dropped", sig: "fork(bytes)", args: "http://" + dropping.Addr().String(), want: "(rpc.transport)"},
 		{name: "bad gateway", sig: "fork(bytes)", args: badGateway.URL, want: "HTTP error 502 with body: bad gateway (rpc.transport)"},
 		{name: "rpc error", sig: "fork(bytes)", args: rpcError.URL, want: "method not allowed (rpc.error)"},
