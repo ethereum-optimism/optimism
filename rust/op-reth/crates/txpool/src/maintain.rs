@@ -9,7 +9,10 @@ pub(crate) const FAILSAFE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60)
 
 use crate::{
     conditional::MaybeConditionalTransaction,
-    interop::{MaybeInteropTransaction, is_interop_tx, is_stale_interop, is_valid_interop},
+    interop::{
+        MaybeInteropTransaction, earliest_inclusion_timestamp, is_interop_tx, is_stale_interop,
+        is_valid_interop,
+    },
     interop_filter::{InteropFilterClient, InteropTxValidatorError, InteropValidationResult},
     validator::CHECK_ACCESS_LIST_TIMEOUT_SECS,
 };
@@ -246,7 +249,7 @@ pub async fn maintain_transaction_pool_interop<Pool, St, Filter>(
                     revalidate_stale_interop_txs(
                         &pool,
                         &interop_client,
-                        new.tip().timestamp(),
+                        earliest_inclusion_timestamp(new.tip().timestamp()),
                         &metrics,
                     )
                     .await;
@@ -395,6 +398,11 @@ where
 /// evicts those that are no longer admissible. Split out of the event loop so the eviction
 /// decision can be exercised against a real pool in tests.
 ///
+/// `inclusion_timestamp` is the earliest timestamp of a block that can still include a pooled tx
+/// ([`earliest_inclusion_timestamp`]). The filter is queried for it, refreshed deadlines count from
+/// it, and a tx whose deadline is not after it is evicted: the payload builder skips it in every
+/// block from now on.
+///
 /// A pooled interop tx is evicted when its deadline has passed, when it is no longer a cross-chain
 /// tx (`None`), or when revalidation returns a decisive invalid verdict
 /// ([`is_definitive_invalid`](crate::InvalidCrossTx::is_definitive_invalid)). A still-valid tx has
@@ -404,14 +412,14 @@ where
 async fn revalidate_stale_interop_txs<Pool, Filter>(
     pool: &Pool,
     interop_client: &Filter,
-    timestamp: u64,
+    inclusion_timestamp: u64,
     metrics: &MaintainPoolInteropMetrics,
 ) where
     Pool: TransactionPool,
     Pool::Transaction: MaybeInteropTransaction + Transaction + Clone,
     Filter: InteropFilter,
 {
-    let sweep = collect_interop_sweep(pool, timestamp);
+    let sweep = collect_interop_sweep(pool, inclusion_timestamp);
     metrics.set_interop_txs_in_pool(sweep.interop_count);
 
     remove_interop_txs(pool, sweep.to_remove, metrics, "expired interop deadline");
@@ -425,7 +433,8 @@ async fn revalidate_stale_interop_txs<Pool, Filter>(
             .filter_map(|hash| pool.get(hash).map(|pooled_tx| pooled_tx.transaction.clone()))
             .collect();
         let invalid_hashes =
-            revalidate_interop_txs(interop_client, txs_to_revalidate, timestamp, metrics).await;
+            revalidate_interop_txs(interop_client, txs_to_revalidate, inclusion_timestamp, metrics)
+                .await;
         remove_interop_txs(pool, invalid_hashes, metrics, "failed interop revalidation");
     }
 }
