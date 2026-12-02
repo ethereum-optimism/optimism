@@ -54,6 +54,9 @@ mod safe_db_error;
 
 mod local_safe;
 
+mod interop_node;
+pub use interop_node::InteropNodeRpc;
+
 mod superroot;
 pub use superroot::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, OutputWithRequiredL1,

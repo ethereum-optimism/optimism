@@ -521,17 +521,17 @@ async fn an_undo_derives_again_from_the_finalized_head() {
     });
     let (client, l1, l2) = test_engine_client(config.clone());
     l2.expect_forkchoice_updated(undone.create_forkchoice_state(), PayloadStatusEnum::Valid);
-    let (done, mut heard) = mpsc::channel(1);
     let denied = vec![info(13).block_info.id()];
+    let epoch = B256::repeat_byte(0xe1);
     let request = EngineActorRequest::UndoVerifications(Box::new(kona_engine::UndoRequest {
         denied: denied.clone(),
-        done,
+        epoch,
     }));
 
     let (actor, state_rx, signals) =
         run_following_verifier(client, config.clone(), state, request, info(15)).await;
 
-    assert_eq!(heard.try_recv(), Ok(()));
+    assert_eq!(state_rx.borrow().applied_epoch, Some(epoch));
     assert_eq!(signals, vec![Signal::Reset(ResetSignal { l2_safe_head: info(5) })]);
     let state = state_rx.borrow().sync_state;
     assert_eq!((state.local_safe_head(), state.safe_head()), (info(5), info(5)));
@@ -760,27 +760,19 @@ async fn polled_heads_do_not_pile_up_while_the_engine_is_stalled() {
 #[tokio::test(start_paused = true)]
 async fn polled_denials_and_undos_do_not_pile_up_while_the_engine_is_stalled() {
     let mut polls = Vec::new();
-    let mut undos_heard = Vec::new();
     let denied = vec![alloy_eips::BlockNumHash { number: 5, hash: B256::repeat_byte(5) }];
     for _ in 0..50 {
         polls.push(EngineActorRequest::ProcessDeniedBlocks(denied.clone()));
-        let (done, heard) = mpsc::channel(1);
-        undos_heard.push(heard);
         polls.push(EngineActorRequest::UndoVerifications(Box::new(kona_engine::UndoRequest {
             denied: denied.clone(),
-            done,
+            epoch: B256::repeat_byte(0xe1),
         })));
     }
 
     let actor = stalled_after_polls(true, polls).await;
 
-    // The retried import, and one deny and one undo: the last, which the verifier still awaits.
+    // The retried import, and one deny and one undo.
     assert_eq!(actor.engine.len(), 3);
-    let (last, replaced) = undos_heard.split_last_mut().unwrap();
-    assert_eq!(last.try_recv(), Err(mpsc::error::TryRecvError::Empty));
-    for heard in replaced {
-        assert_eq!(heard.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
-    }
 }
 
 /// A node delegating derivation polls its delegate's safe head again and again; while the engine

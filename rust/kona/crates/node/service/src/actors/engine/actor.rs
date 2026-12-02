@@ -481,14 +481,14 @@ where
                     warn!(target: "engine", "Ignoring an undo: the node follows no verifier");
                     return Ok(());
                 };
-                let UndoRequest { denied, done } = *request;
+                let UndoRequest { denied, epoch } = *request;
                 // Derivation again consults the new denied blocks from the start.
                 denied_sender.publish(denied);
                 self.engine.wake_waiting();
                 // The verifier asks again on its next poll after giving up on this undo.
                 self.engine.enqueue_replacing(EngineTask::Undo(Box::new(UndoTask::new(
                     self.client.clone(),
-                    done,
+                    epoch,
                 ))));
             }
             EngineActorRequest::ProcessUnsafeL2Block(envelope) => {

@@ -2,6 +2,7 @@
 
 use crate::Metrics;
 use alloy_eips::BlockNumHash;
+use alloy_primitives::B256;
 use alloy_rpc_types_engine::ForkchoiceState;
 use kona_protocol::L2BlockInfo;
 use serde::{Deserialize, Serialize};
@@ -234,6 +235,12 @@ pub struct EngineState {
 
     /// The sync state of the engine.
     pub sync_state: EngineSyncState,
+
+    /// The epoch of the cross-chain verifier the node derives under. [`crate::UndoTask`] sets it
+    /// once the node derives again from its finalized head under it, in the same state as the
+    /// labels it moved back. `None` until then since the node started, and on a node that
+    /// follows no verifier.
+    pub applied_epoch: Option<B256>,
 }
 
 impl EngineState {

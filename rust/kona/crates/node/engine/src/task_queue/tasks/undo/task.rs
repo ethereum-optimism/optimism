@@ -4,10 +4,10 @@ use crate::{
     EngineClient, EngineState, ExecutableEngineTask, SafeLabel, UndoTaskError,
     state::EngineSyncStateUpdate, task_queue::synchronize,
 };
+use alloy_primitives::B256;
 use async_trait::async_trait;
 use derive_more::Constructor;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 
 /// The [`UndoTask`] makes derivation derive again from the finalized head, after a cross-chain
 /// verifier undid verifications the node may have built on: it deleted a denial, so a block the
@@ -28,14 +28,16 @@ use tokio::sync::mpsc;
 /// can leave local-safe above the finalized head, when finality stalls for longer than the
 /// sequencing window; the undo then moves the labels back like any other.
 ///
-/// `done` hears once the forkchoice update moving the labels back succeeded. From then on the
-/// execution layer's safe block is the finalized head, so a restart also derives again from it.
+/// The task takes the verifier's `epoch` on ([`EngineState::applied_epoch`]) once the forkchoice
+/// update moving the labels back succeeded, or at once when nothing moves, so the engine publishes
+/// the epoch with the labels it moved. From then on the execution layer's safe block is the
+/// finalized head, so a restart also derives again from it.
 #[derive(Debug, Clone, Constructor)]
 pub struct UndoTask {
     /// The engine client.
     pub client: Arc<EngineClient>,
-    /// Where to report that the labels moved back.
-    pub done: mpsc::Sender<()>,
+    /// The verifier's epoch the undo takes on.
+    pub epoch: B256,
 }
 
 #[async_trait]
@@ -52,7 +54,7 @@ impl ExecutableEngineTask for UndoTask {
         );
         if before_activation {
             debug!(target: "engine", local_safe = %local_safe, "Nothing to undo before the verifier's activation");
-            let _ = self.done.try_send(());
+            state.applied_epoch = Some(self.epoch);
             return Ok(());
         }
         let Some(_) = state.sync_state.established_finalized_head() else {
@@ -61,7 +63,7 @@ impl ExecutableEngineTask for UndoTask {
         let finalized = state.sync_state.finalized_head();
         if local_safe.block_info.number <= finalized.block_info.number {
             debug!(target: "engine", local_safe = %local_safe, finalized = %finalized, "Nothing to undo at the finalized head");
-            let _ = self.done.try_send(());
+            state.applied_epoch = Some(self.epoch);
             return Ok(());
         }
         synchronize(
@@ -74,7 +76,7 @@ impl ExecutableEngineTask for UndoTask {
             },
         )
         .await?;
-        let _ = self.done.try_send(());
+        state.applied_epoch = Some(self.epoch);
         let local_safe = finalized.block_info.id();
         warn!(target: "engine", ?local_safe, "Moved the local-safe head and the safe label back to the finalized head to derive again after the verifier undid verifications");
         Err(UndoTaskError::Undone { local_safe })

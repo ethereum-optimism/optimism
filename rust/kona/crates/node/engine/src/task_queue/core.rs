@@ -928,7 +928,7 @@ mod recovery_tests {
         let attributes = TestAttributesBuilder::new().with_parent(finalized).build();
         let (denials, unknown) = crate::DeniedBlocks::from_verifier(0);
         let state = at_the_finalized_head(finalized);
-        let (state_tx, _state_rx) = tokio::sync::watch::channel(state);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(state);
         let mut engine = Engine::new(state, state_tx);
         engine.enqueue(EngineTask::Consolidate(Box::new(
             ConsolidateTask::new(
@@ -945,15 +945,15 @@ mod recovery_tests {
         // As the engine actor takes an undo in.
         denials.publish(vec![]);
         engine.wake_waiting();
-        let (done, mut heard) = tokio::sync::mpsc::channel(1);
+        let epoch = alloy_primitives::B256::repeat_byte(0xe1);
         engine.enqueue_replacing(EngineTask::Undo(Box::new(crate::UndoTask::new(
             client.clone(),
-            done,
+            epoch,
         ))));
         l2.expect_error("engine_forkchoiceUpdatedV2");
         let error = engine.drain().await.unwrap_err();
 
-        assert_eq!(heard.try_recv(), Ok(()), "the undo ran first");
+        assert_eq!(state_rx.borrow().applied_epoch, Some(epoch), "the undo ran first");
         assert_eq!(error.severity(), EngineTaskErrorSeverity::Temporary);
         assert_eq!(engine.len(), 1, "the import stays queued");
         l1.assert_finished();
@@ -971,7 +971,7 @@ mod recovery_tests {
         let (client, l1, l2) = test_engine_client(config.clone());
         let client = Arc::new(client);
         let state = at_the_finalized_head(test_block_info(5));
-        let (state_tx, _state_rx) = tokio::sync::watch::channel(state);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(state);
         let mut engine = Engine::new(state, state_tx);
         engine.enqueue(EngineTask::Insert(Box::new(InsertTask::new(
             client.clone(),
@@ -986,15 +986,15 @@ mod recovery_tests {
             EngineTaskErrorSeverity::Temporary
         );
 
-        let (done, mut heard) = tokio::sync::mpsc::channel(1);
+        let epoch = alloy_primitives::B256::repeat_byte(0xe1);
         engine.enqueue_replacing(EngineTask::Undo(Box::new(crate::UndoTask::new(
             client.clone(),
-            done,
+            epoch,
         ))));
         l2.expect_error("engine_newPayloadV2");
         let error = engine.drain().await.unwrap_err();
 
-        assert_eq!(heard.try_recv(), Ok(()), "the undo ran first");
+        assert_eq!(state_rx.borrow().applied_epoch, Some(epoch), "the undo ran first");
         assert_eq!(error.severity(), EngineTaskErrorSeverity::Temporary);
         assert_eq!(engine.len(), 1, "the retried task stays queued");
         l1.assert_finished();

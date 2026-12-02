@@ -5,6 +5,7 @@ use crate::{
     OpenBlockError, SealTaskError, VerifierHead,
 };
 use alloy_eips::BlockNumHash;
+use alloy_primitives::B256;
 use alloy_rpc_types_engine::PayloadId;
 use kona_protocol::OpAttributesWithParent;
 use op_alloy_rpc_types_engine::{OpExecutionPayloadEnvelope, OpPayloadAttributes};
@@ -99,9 +100,8 @@ pub struct ResetRequest {
 pub struct UndoRequest {
     /// The verifier's denied blocks above the finalized head, which the derivation again uses.
     pub denied: Vec<BlockNumHash>,
-    /// Hears once the local-safe head and the safe label moved back to the finalized head on the
-    /// execution layer. Dropped without a message if the undo did not take effect.
-    pub done: mpsc::Sender<()>,
+    /// The verifier's epoch the undo takes on, see [`crate::EngineState::applied_epoch`].
+    pub epoch: B256,
 }
 
 /// A request to fetch a sealed payload without changing forkchoice.

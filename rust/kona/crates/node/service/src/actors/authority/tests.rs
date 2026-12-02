@@ -1,6 +1,6 @@
 //! Tests for the [`AuthorityActor`].
 
-use super::{AppliedEpoch, AuthorityActor};
+use super::{AuthorityActor, actor::UNDO_TIMEOUT};
 use crate::NodeActor;
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
@@ -17,7 +17,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    time,
+};
 
 const EPOCH: B256 = B256::repeat_byte(0xe1);
 
@@ -58,11 +61,12 @@ async fn serve(status: VerifierStatus) -> (HttpClient, ServerHandle, Arc<Mutex<O
     (HttpClientBuilder::default().build(url).unwrap(), handle, denied_from)
 }
 
+/// An actor polling `authority`, with the engine's request queue and state.
 fn actor(
     authority: HttpClient,
-) -> (AuthorityActor<HttpClient>, mpsc::Receiver<EngineActorRequest>) {
+) -> (AuthorityActor<HttpClient>, mpsc::Receiver<EngineActorRequest>, watch::Sender<EngineState>) {
     let (engine_request_tx, engine_request_rx) = mpsc::channel(8);
-    let (_, engine_state_rx) = watch::channel(EngineState::default());
+    let (engine_state_tx, engine_state_rx) = watch::channel(EngineState::default());
     let rollup = Arc::new(RollupConfig { block_time: 2, ..Default::default() });
     (
         AuthorityActor::new(
@@ -71,10 +75,14 @@ fn actor(
             engine_request_tx,
             engine_state_rx,
             Duration::from_millis(1),
-            AppliedEpoch::default(),
         ),
         engine_request_rx,
+        engine_state_tx,
     )
+}
+
+fn apply(engine_state: &watch::Sender<EngineState>, epoch: B256) {
+    engine_state.send_modify(|state| state.applied_epoch = Some(epoch));
 }
 
 /// A node that applied the authority's epoch hands the engine the denied blocks above its
@@ -83,8 +91,8 @@ fn actor(
 #[tokio::test]
 async fn poll_forwards_the_denied_blocks_and_the_verified_and_finalized_heads() {
     let (client, _server, denied_from) = serve(status(true)).await;
-    let (mut actor, mut requests) = actor(client);
-    actor.applied.apply(EPOCH);
+    let (mut actor, mut requests, engine_state) = actor(client);
+    apply(&engine_state, EPOCH);
 
     actor.step().await.unwrap();
 
@@ -113,8 +121,8 @@ async fn poll_forwards_the_denied_blocks_and_the_verified_and_finalized_heads() 
 #[tokio::test]
 async fn authority_without_heads_forwards_only_the_denied_blocks() {
     let (client, _server, _) = serve(status(false)).await;
-    let (mut actor, mut requests) = actor(client);
-    actor.applied.apply(EPOCH);
+    let (mut actor, mut requests, engine_state) = actor(client);
+    apply(&engine_state, EPOCH);
 
     actor.step().await.unwrap();
 
@@ -132,63 +140,74 @@ async fn unreachable_authority_moves_no_label() {
     let (client, server, _) = serve(status(true)).await;
     server.stop().unwrap();
     server.stopped().await;
-    let (mut actor, mut requests) = actor(client);
+    let (mut actor, mut requests, _engine_state) = actor(client);
 
     actor.step().await.unwrap();
 
     assert!(requests.try_recv().is_err());
 }
 
-/// On another epoch than the one applied, also on none, the node first derives again from its
-/// finalized head with the new denied blocks, and records the epoch only once the engine moved
-/// its labels back. A restarted node holds no epoch, so its first answer undoes again.
+/// On another epoch than the engine's, also on none, the node first has the engine derive again
+/// from its finalized head with the new denied blocks under the new epoch, and follows the
+/// authority once the engine took the epoch on. A restarted node holds no epoch, so its first
+/// answer undoes again.
 #[tokio::test]
 async fn another_epoch_derives_again_before_anything_else() {
     let (client, _server, _) = serve(status(true)).await;
-    for _start in 0..2 {
-        let (mut actor, mut requests) = actor(client.clone());
-        let applied = actor.applied.watch();
+    for applied in [None, Some(B256::repeat_byte(0xe0))] {
+        let (mut actor, mut requests, engine_state) = actor(client.clone());
+        if let Some(applied) = applied {
+            apply(&engine_state, applied);
+        }
         let engine = tokio::spawn(async move {
             match requests.recv().await.unwrap() {
                 EngineActorRequest::UndoVerifications(request) => {
                     assert_eq!(request.denied, status(true).denied);
-                    assert_eq!(*applied.borrow(), None, "the epoch waits for the undo");
-                    request.done.send(()).await.unwrap();
+                    assert_eq!(request.epoch, EPOCH);
+                    apply(&engine_state, request.epoch);
                 }
                 other => panic!("expected the undo, got {other:?}"),
             }
-            requests
+            (requests, engine_state)
         });
         actor.step().await.unwrap();
-        let mut requests = engine.await.unwrap();
+        let (mut requests, _engine_state) = engine.await.unwrap();
 
         assert!(requests.try_recv().is_err(), "nothing else of the answer is followed");
-        assert_eq!(actor.applied.get(), Some(EPOCH));
         actor.step().await.unwrap();
         assert!(matches!(requests.try_recv().unwrap(), EngineActorRequest::ProcessDeniedBlocks(_)));
     }
 }
 
-/// Until the engine confirmed the undo, the node follows nothing of the authority's answers and
-/// records no epoch: every poll undoes again, and no head reaches the engine, so the labels hold.
+/// Until the engine took the epoch on, the node follows nothing of the authority's answers: every
+/// poll undoes again, and no head reaches the engine, so the labels hold.
 #[tokio::test]
 async fn heads_wait_until_the_epoch_is_applied() {
     let (client, _server, _) = serve(status(true)).await;
-    let (mut actor, mut requests) = actor(client);
-    let engine = tokio::spawn(async move {
-        for _ in 0..2 {
-            match requests.recv().await.unwrap() {
-                EngineActorRequest::UndoVerifications(request) => drop(request),
-                other => panic!("expected only undos, got {other:?}"),
-            }
-        }
-        requests
-    });
+    let (actor, mut requests, _engine_state) = actor(client);
+    let mut actor = Some(actor);
+    for _ in 0..2 {
+        let mut polling = actor.take().unwrap();
+        let poll = tokio::spawn(async move {
+            polling.step().await.unwrap();
+            polling
+        });
+        assert!(matches!(requests.recv().await.unwrap(), EngineActorRequest::UndoVerifications(_)));
+        time::pause();
+        time::advance(UNDO_TIMEOUT).await;
+        time::resume();
+        actor = Some(poll.await.unwrap());
+        assert!(requests.try_recv().is_err(), "no head while the epoch is not applied");
+    }
+}
 
-    actor.step().await.unwrap();
-    actor.step().await.unwrap();
-    let mut requests = engine.await.unwrap();
+/// An engine that stopped publishing its state stops the actor, as one that stopped taking
+/// requests does.
+#[tokio::test]
+async fn a_closed_engine_state_stops_the_actor() {
+    let (client, _server, _) = serve(status(true)).await;
+    let (mut actor, _requests, engine_state) = actor(client);
+    drop(engine_state);
 
-    assert!(requests.try_recv().is_err(), "no head while the epoch is not applied");
-    assert_eq!(actor.applied.get(), None);
+    assert!(actor.step().await.is_err());
 }

@@ -1,5 +1,5 @@
-use super::AppliedEpoch;
 use crate::NodeActor;
+use alloy_primitives::B256;
 use async_trait::async_trait;
 use kona_engine::{EngineActorRequest, EngineState, UndoRequest, VerifierStatus};
 use kona_genesis::RollupConfig;
@@ -14,9 +14,9 @@ use tokio::{
 /// How often the authority is polled for the chain's heads.
 pub const AUTHORITY_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How long a poll waits for the engine to move its labels back on a new epoch before it tries
-/// again on a later poll.
-const UNDO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a poll waits for the engine to take a new epoch on before it tries again on a later
+/// poll.
+pub(super) const UNDO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The [`NodeActor`] following a cross-chain verification authority.
 ///
@@ -27,13 +27,13 @@ const UNDO_TIMEOUT: Duration = Duration::from_secs(30);
 /// label from the authority: the labels hold where they are, and the engine keeps the last denied
 /// blocks it heard.
 ///
-/// The authority owns undoing its decisions. When its epoch differs from the one this node
-/// applied, it deleted a denial the node may have replaced a block on, or lost its store, so the
-/// node derives again from its finalized head with the new denied blocks
-/// ([`kona_engine::UndoTask`]), and only then records the new epoch. The node follows nothing
-/// else of an answer on another epoch. The epoch is held in memory only, see [`AppliedEpoch`]:
-/// the first answer after a start always undoes, which moves nothing once the start derives
-/// from the finalized head.
+/// The authority owns undoing its decisions. When its epoch differs from the one the engine
+/// applied ([`EngineState::applied_epoch`]), it deleted a denial the node may have replaced a
+/// block on, or lost its store, so the node derives again from its finalized head with the new
+/// denied blocks ([`kona_engine::UndoTask`]), which takes the new epoch on. The node follows
+/// nothing else of an answer on another epoch. The epoch is held in memory only: the first answer
+/// after a start always undoes, which moves nothing once the start derives from the finalized
+/// head.
 #[derive(Debug)]
 pub struct AuthorityActor<Authority> {
     /// The authority's client.
@@ -42,10 +42,9 @@ pub struct AuthorityActor<Authority> {
     rollup: Arc<RollupConfig>,
     /// Where the heads go.
     engine_request_tx: mpsc::Sender<EngineActorRequest>,
-    /// The engine's state, to ask only for denials above its finalized head.
+    /// The engine's state: the epoch it derives under, and its finalized head, to ask only for
+    /// denials above it.
     engine_state_rx: watch::Receiver<EngineState>,
-    /// The authority epoch the node derives under.
-    pub(super) applied: AppliedEpoch,
     /// Ticker driving the polls.
     ticker: time::Interval,
     /// The last poll failure, so an authority that stays down is warned about once.
@@ -56,27 +55,17 @@ impl<Authority> AuthorityActor<Authority>
 where
     Authority: InteropAuthorityApiClient + Send + Sync + 'static,
 {
-    /// Creates an [`AuthorityActor`] polling `authority` every `poll_interval`, deriving under the
-    /// `applied` epoch.
+    /// Creates an [`AuthorityActor`] polling `authority` every `poll_interval`.
     pub fn new(
         authority: Authority,
         rollup: Arc<RollupConfig>,
         engine_request_tx: mpsc::Sender<EngineActorRequest>,
         engine_state_rx: watch::Receiver<EngineState>,
         poll_interval: Duration,
-        applied: AppliedEpoch,
     ) -> Self {
         let mut ticker = time::interval(poll_interval);
         ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        Self {
-            authority,
-            rollup,
-            engine_request_tx,
-            engine_state_rx,
-            applied,
-            ticker,
-            last_failure: None,
-        }
+        Self { authority, rollup, engine_request_tx, engine_state_rx, ticker, last_failure: None }
     }
 
     fn chain_id(&self) -> u64 {
@@ -103,8 +92,9 @@ where
         if self.last_failure.take().is_some() {
             info!(target: "authority", "Interop authority answers again");
         }
-        if self.applied.get() != Some(status.epoch) {
-            return self.undo(status).await;
+        let applied = self.engine_state_rx.borrow().applied_epoch;
+        if applied != Some(status.epoch) {
+            return self.undo(applied, status).await;
         }
         debug!(target: "authority", ?status, "Polled the interop authority");
 
@@ -118,20 +108,30 @@ where
         Ok(())
     }
 
-    /// Derives again from the finalized head under `status`'s epoch, and records the epoch once
-    /// the engine moved its labels back.
-    async fn undo(&self, status: VerifierStatus) -> Result<(), AuthorityActorError> {
-        warn!(target: "authority", applied = ?self.applied.get(), epoch = %status.epoch, denied = ?status.denied, "Interop authority is on another epoch; deriving again from the finalized head");
-        let (done, mut heard) = mpsc::channel(1);
-        let request = UndoRequest { denied: status.denied, done };
+    /// Derives again from the finalized head under `status`'s epoch, and waits for the engine to
+    /// publish the epoch with its labels moved back.
+    async fn undo(
+        &self,
+        applied: Option<B256>,
+        status: VerifierStatus,
+    ) -> Result<(), AuthorityActorError> {
+        let epoch = status.epoch;
+        warn!(target: "authority", ?applied, %epoch, denied = ?status.denied, "Interop authority is on another epoch; deriving again from the finalized head");
+        let request = UndoRequest { denied: status.denied, epoch };
         self.send(EngineActorRequest::UndoVerifications(Box::new(request))).await?;
-        if !matches!(time::timeout(UNDO_TIMEOUT, heard.recv()).await, Ok(Some(()))) {
-            warn!(target: "authority", epoch = %status.epoch, "The engine did not move its labels back yet; trying again on the next poll");
-            return Ok(());
+        let mut engine_state = self.engine_state_rx.clone();
+        let taken_on = engine_state.wait_for(|state| state.applied_epoch == Some(epoch));
+        match time::timeout(UNDO_TIMEOUT, taken_on).await {
+            Ok(Ok(_)) => {
+                info!(target: "authority", %epoch, "Deriving under the interop authority's epoch");
+                Ok(())
+            }
+            Ok(Err(_)) => Err(AuthorityActorError::EngineClosed),
+            Err(_) => {
+                warn!(target: "authority", %epoch, "The engine did not take the epoch on yet; trying again on the next poll");
+                Ok(())
+            }
         }
-        self.applied.apply(status.epoch);
-        info!(target: "authority", epoch = %status.epoch, "Deriving under the interop authority's epoch");
-        Ok(())
     }
 
     async fn send(&self, request: EngineActorRequest) -> Result<(), AuthorityActorError> {
@@ -164,7 +164,7 @@ where
 /// An error from the [`AuthorityActor`].
 #[derive(Debug, Error)]
 pub enum AuthorityActorError {
-    /// The engine actor's request channel closed.
-    #[error("the engine actor's request channel closed")]
+    /// The engine actor's request or state channel closed.
+    #[error("the engine actor's request or state channel closed")]
     EngineClosed,
 }

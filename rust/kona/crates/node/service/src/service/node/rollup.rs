@@ -1,12 +1,12 @@
 //! Contains the [`RollupNode`] implementation.
 use crate::{
-    AUTHORITY_POLL_INTERVAL, AppliedEpoch, AppliedEpochRpc, AuthorityActor, ConductorClient,
-    DelegateDerivationActor, DerivationActor, DerivationActorRequest, DerivationError, EngineActor,
-    EngineActorRequest, EngineConfig, L1OriginSelector, L1WatcherActor, L1WatcherChain,
-    NetworkActor, NetworkBuilder, NetworkConfig, NetworkHandler, NodeActor, NodeMode,
-    QueuedDerivationEngineClient, QueuedEngineDerivationClient, QueuedL1WatcherDerivationClient,
-    QueuedNetworkEngineClient, QueuedSequencerEngineClient, RpcActor, SequencerActor,
-    SequencerConfig, SignedPayload, SignerActor, SystemClock,
+    AUTHORITY_POLL_INTERVAL, AuthorityActor, ConductorClient, DelegateDerivationActor,
+    DerivationActor, DerivationActorRequest, DerivationError, EngineActor, EngineActorRequest,
+    EngineConfig, L1OriginSelector, L1WatcherActor, L1WatcherChain, NetworkActor, NetworkBuilder,
+    NetworkConfig, NetworkHandler, NodeActor, NodeMode, QueuedDerivationEngineClient,
+    QueuedEngineDerivationClient, QueuedL1WatcherDerivationClient, QueuedNetworkEngineClient,
+    QueuedSequencerEngineClient, RpcActor, SequencerActor, SequencerConfig, SignedPayload,
+    SignerActor, SystemClock,
     actors::{
         BlockStream, OriginPrefetcher, OriginPreparation, PreparedAttributesProvider,
         PreparedOriginProvider, QueuedUnsafePayloadGossipClient,
@@ -38,9 +38,10 @@ use kona_providers_alloy::{
 };
 use kona_providers_local::BufferedL2Provider;
 use kona_rpc::{
-    AdminApiServer, AdminRpc, HealthzApiServer, HealthzRpc, InteropNodeApiServer, L1WatcherQueries,
-    OpP2PApiServer, OpStackApiServer, OpStackRpc, P2pRpc, RollupNodeApiServer, RollupRpc,
-    RpcBuilder, SequencerAdminCommand, SequencerAdminHandle, SuperRootApiServer, SuperRootRpc,
+    AdminApiServer, AdminRpc, HealthzApiServer, HealthzRpc, InteropNodeApiServer, InteropNodeRpc,
+    L1WatcherQueries, OpP2PApiServer, OpStackApiServer, OpStackRpc, P2pRpc, RollupNodeApiServer,
+    RollupRpc, RpcBuilder, SequencerAdminCommand, SequencerAdminHandle, SuperRootApiServer,
+    SuperRootRpc,
 };
 use kona_safedb::SafeDb;
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
@@ -338,9 +339,8 @@ impl RollupNode {
         &self,
         engine_actor_request_tx: mpsc::Sender<EngineActorRequest>,
         engine_state_rx: watch::Receiver<EngineState>,
-        applied_epoch: Option<AppliedEpoch>,
     ) -> Result<Option<AuthorityActor<HttpClient>>, String> {
-        let (Some(url), Some(applied_epoch)) = (&self.interop_authority_url, applied_epoch) else {
+        let Some(url) = &self.interop_authority_url else {
             return Ok(None);
         };
         let authority = HttpClientBuilder::default()
@@ -354,7 +354,6 @@ impl RollupNode {
             engine_actor_request_tx,
             engine_state_rx,
             AUTHORITY_POLL_INTERVAL,
-            applied_epoch,
         )))
     }
 
@@ -500,7 +499,6 @@ impl RollupNode {
         p2p_rpc: P2pRpc,
         opstack_rpc: Option<OpStackRpc>,
         l1_watcher_queries_tx: mpsc::Sender<L1WatcherQueries>,
-        applied_epoch: Option<watch::Receiver<Option<alloy_primitives::B256>>>,
     ) -> Result<Option<RpcActor>, String> {
         let Some(config) = self.rpc_builder() else {
             return Ok(None);
@@ -542,7 +540,7 @@ impl RollupNode {
             .merge(
                 SuperRootRpc::new(
                     l2_query_client,
-                    engine_state_rx,
+                    engine_state_rx.clone(),
                     l1_watcher_queries_tx,
                     self.config.clone(),
                     self.safe_db.clone(),
@@ -550,9 +548,9 @@ impl RollupNode {
                 .into_rpc(),
             )
             .map_err(|e| format!("Failed to register superroot module: {e:?}"))?;
-        if let Some(applied_epoch) = applied_epoch {
+        if self.interop_authority_url.is_some() {
             modules
-                .merge(AppliedEpochRpc(applied_epoch).into_rpc())
+                .merge(InteropNodeRpc::new(engine_state_rx).into_rpc())
                 .map_err(|e| format!("Failed to register interop module: {e:?}"))?;
         }
 
@@ -648,13 +646,8 @@ impl RollupNode {
             unsafe_head_tx,
         );
 
-        let applied_epoch = self.interop_authority_url.as_ref().map(|_| AppliedEpoch::default());
-        let applied_epoch_rx = applied_epoch.as_ref().map(AppliedEpoch::watch);
-        let authority = self.build_authority_actor(
-            engine_actor_request_tx.clone(),
-            engine_state_rx.clone(),
-            applied_epoch,
-        )?;
+        let authority =
+            self.build_authority_actor(engine_actor_request_tx.clone(), engine_state_rx.clone())?;
 
         let derivation = self
             .build_derivation_actor(
@@ -738,7 +731,6 @@ impl RollupNode {
                 p2p_rpc,
                 opstack_rpc,
                 l1_query_tx,
-                applied_epoch_rx,
             )
             .await?;
 

@@ -88,7 +88,7 @@ pub trait InteropAuthorityApi {
 #[cfg_attr(feature = "client", rpc(server, client, namespace = "interop"))]
 pub trait InteropNodeApi {
     /// The authority epoch the node derives under: it derived again from its finalized head when
-    /// it took this epoch on. `None` until it did, and on a node that follows no authority.
+    /// it took this epoch on. `None` until it did.
     #[method(name = "appliedEpoch")]
     async fn applied_epoch(&self) -> RpcResult<Option<B256>>;
 }
