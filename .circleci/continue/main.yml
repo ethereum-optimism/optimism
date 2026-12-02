@@ -1267,7 +1267,9 @@ jobs:
             FOUNDRY_PROFILE: ciheavy
             JUNIT_TEST_DIR: results
           working_directory: packages/contracts-bedrock
-          no_output_timeout: 90m
+          # Each forge pass prints nothing until it exits, since the results go to a JUnit file, so
+          # this timeout bounds the long Amsterdam pass. Healthy runs take about an hour.
+          no_output_timeout: 150m
       - run:
           name: Print failed test traces
           command: just test-rerun
