@@ -232,7 +232,9 @@ func InitL2(ctx context.Context, lgr log.Logger, name string, genesis *opgenesis
 	})
 
 	cmd := exec.Command(execPath, args...)
-	cmd.Env = os.Environ()
+	// op-e2e runs no interop filter, and its interop tests send cross-chain transactions, so
+	// admit them unchecked rather than have op-reth reject them once interop is scheduled.
+	cmd.Env = append(os.Environ(), "OP_RETH_INTEROP_UNFILTERED=true")
 	cmd.Stdout = inst.stdoutPipe
 	cmd.Stderr = inst.stderrPipe
 	if err := cmd.Start(); err != nil {

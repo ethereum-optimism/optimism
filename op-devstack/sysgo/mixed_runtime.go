@@ -468,6 +468,15 @@ func buildMixedOpRethNode(
 		)
 	}
 
+	var env []string
+	if opRethCfg.InteropURL != "" {
+		args = append(args, "--rollup.interop-http="+opRethCfg.InteropURL)
+	} else {
+		// Without a filter op-reth rejects cross-chain transactions once interop is scheduled.
+		// Interop tests send them, invalid ones included, through filterless sequencers, so opt
+		// out. An env var, unlike a flag, doesn't stop older CLI-superset binaries from starting.
+		env = append(env, "OP_RETH_INTEROP_UNFILTERED=true")
+	}
 	args = append(args, opRethCfg.ExtraArgs...)
 
 	node := &OpReth{
@@ -479,7 +488,7 @@ func buildMixedOpRethNode(
 		userRPC:            "",
 		execPath:           execPath,
 		args:               args,
-		env:                []string{},
+		env:                env,
 		dataDirs:           dataDirs,
 		initCmds:           initCmds,
 		p:                  t,

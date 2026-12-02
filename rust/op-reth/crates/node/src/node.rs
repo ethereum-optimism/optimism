@@ -66,7 +66,8 @@ use reth_optimism_rpc::{
 use reth_optimism_storage::OpStorage;
 use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
 use reth_optimism_txpool::{
-    OpPool, OpPooledTx, interop::InteropFailsafe, interop_filter::InteropFilterClient,
+    CrossChainTxPolicy, OpPool, OpPooledTx, interop::InteropFailsafe,
+    interop_filter::InteropFilterClient,
 };
 use reth_provider::{
     CanonStateSubscriptions, DatabaseProviderFactory, StorageSettingsCache,
@@ -278,6 +279,7 @@ impl OpNode {
                 self.args.interop_min_responses,
                 self.args.interop_safety_level,
             )
+            .with_interop_unfiltered(self.args.interop_unfiltered)
             .with_interop_failsafe(self.interop_failsafe.clone())
             .with_gas_limit_config(self.gas_limit_config.clone())
     }
@@ -1147,6 +1149,9 @@ pub struct OpPoolBuilder<
     pub interop_min_responses: Option<usize>,
     /// Safety level for interop filter validation.
     pub interop_safety_level: SafetyLevel,
+    /// Admit cross-chain transactions unchecked when no interop filter is configured, instead of
+    /// rejecting them once Lagoon is scheduled.
+    pub interop_unfiltered: bool,
     /// Shared interop failsafe gate, passed to the interop filter client this builder constructs.
     pub interop_failsafe: InteropFailsafe,
     /// The operator's gas limit, shared with the payload builder.
@@ -1167,6 +1172,7 @@ impl<T> Default for OpPoolBuilder<T> {
             interop_endpoints: Vec::new(),
             interop_min_responses: None,
             interop_safety_level: SafetyLevel::CrossUnsafe,
+            interop_unfiltered: false,
             interop_failsafe: InteropFailsafe::default(),
             gas_limit_config: OpGasLimitConfig::default(),
             ordering: CoinbaseTipOrdering::default(),
@@ -1184,6 +1190,7 @@ impl<T, O: Clone, W: Clone> Clone for OpPoolBuilder<T, O, W> {
             interop_endpoints: self.interop_endpoints.clone(),
             interop_min_responses: self.interop_min_responses,
             interop_safety_level: self.interop_safety_level,
+            interop_unfiltered: self.interop_unfiltered,
             interop_failsafe: self.interop_failsafe.clone(),
             gas_limit_config: self.gas_limit_config.clone(),
             ordering: self.ordering.clone(),
@@ -1224,6 +1231,13 @@ impl<T, O, W> OpPoolBuilder<T, O, W> {
         self
     }
 
+    /// Admits cross-chain transactions unchecked when no interop filter is configured. Otherwise
+    /// the pool rejects them once Lagoon is scheduled. Has no effect with a filter.
+    pub const fn with_interop_unfiltered(mut self, interop_unfiltered: bool) -> Self {
+        self.interop_unfiltered = interop_unfiltered;
+        self
+    }
+
     /// Shares the interop failsafe gate, written by the interop filter client this builder builds.
     pub fn with_interop_failsafe(mut self, interop_failsafe: InteropFailsafe) -> Self {
         self.interop_failsafe = interop_failsafe;
@@ -1245,6 +1259,7 @@ impl<T, O, W> OpPoolBuilder<T, O, W> {
             interop_endpoints: self.interop_endpoints,
             interop_min_responses: self.interop_min_responses,
             interop_safety_level: self.interop_safety_level,
+            interop_unfiltered: self.interop_unfiltered,
             interop_failsafe: self.interop_failsafe,
             gas_limit_config: self.gas_limit_config,
             ordering,
@@ -1266,6 +1281,7 @@ impl<T, O, W> OpPoolBuilder<T, O, W> {
             interop_endpoints: self.interop_endpoints,
             interop_min_responses: self.interop_min_responses,
             interop_safety_level: self.interop_safety_level,
+            interop_unfiltered: self.interop_unfiltered,
             interop_failsafe: self.interop_failsafe,
             gas_limit_config: self.gas_limit_config,
             ordering: self.ordering,
@@ -1293,13 +1309,11 @@ where
     ) -> eyre::Result<Self::Pool> {
         let Self { pool_config_overrides, ordering, validator_wrapper, .. } = self;
 
+        let lagoon_scheduled =
+            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
+
         // Interop filter used for txpool validation.
         let interop_client = if self.interop_endpoints.is_empty() {
-            if ctx.chain_spec().is_interop_active_at_timestamp(ctx.head().timestamp) {
-                info!(target: "reth::cli",
-                    "No interop filter URL configured (--rollup.interop-http), interop transaction validation disabled."
-                );
-            }
             None
         } else {
             let endpoint_count = self.interop_endpoints.len();
@@ -1320,6 +1334,11 @@ where
             }
             Some(builder.build().await)
         };
+        let cross_chain_txs = cross_chain_tx_policy(
+            interop_client.clone(),
+            lagoon_scheduled,
+            self.interop_unfiltered,
+        );
 
         let blob_store = reth_node_builder::components::create_blob_store(ctx)?;
         let validator =
@@ -1340,19 +1359,14 @@ where
                     // `map` invokes this closure exactly once, but its bound is `FnMut`, so the
                     // moved-in wrapper is taken out of an `Option` on the single call.
                     let mut validator_wrapper = Some(validator_wrapper);
-                    let interop_client = interop_client.clone();
                     let gas_limit_config = self.gas_limit_config.clone();
                     move |validator| {
-                        let v = OpTransactionValidator::new(validator)
+                        let op_validator = OpTransactionValidator::new(validator)
                             // In --dev mode we can't require gas fees because we're unable to
                             // decode the L1 block info
                             .require_l1_data_gas_fee(!ctx.config().dev.dev)
-                            .with_gas_limit_config(gas_limit_config.clone());
-                        let op_validator = if let Some(client) = interop_client.clone() {
-                            v.with_interop(client)
-                        } else {
-                            v
-                        };
+                            .with_gas_limit_config(gas_limit_config.clone())
+                            .with_cross_chain_tx_policy(cross_chain_txs.clone());
                         // Apply the validator wrapper. The default identity wrapper returns the
                         // OpTransactionValidator unchanged, so the standard pool is unaffected.
                         validator_wrapper
@@ -1377,9 +1391,7 @@ where
         );
 
         // Enable the interop filter on reorg whenever interop is scheduled or already active
-        let interop_filter_enabled =
-            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
-        let transaction_pool = OpPool::new(inner_pool, interop_filter_enabled);
+        let transaction_pool = OpPool::new(inner_pool, lagoon_scheduled);
 
         reth_node_builder::components::spawn_maintenance_tasks(
             ctx,
@@ -1387,14 +1399,12 @@ where
             &final_pool_config,
         )?;
 
-        info!(target: "reth::cli", "Transaction pool initialized (interop filter enabled = {interop_filter_enabled})");
+        info!(target: "reth::cli", "Transaction pool initialized (interop filter enabled = {lagoon_scheduled})");
         debug!(target: "reth::cli", "Spawned txpool maintenance task");
 
         // The Op txpool maintenance task is only spawned when interop is scheduled/active and an
         // interop filter is configured.
-        if ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never &&
-            let Some(ref interop) = interop_client
-        {
+        if lagoon_scheduled && let Some(ref interop) = interop_client {
             // Spawn failsafe polling task (shares interop filter client via clone).
             ctx.task_executor().spawn_critical_task(
                 "Op txpool failsafe polling task",
@@ -1432,6 +1442,42 @@ where
         }
 
         Ok(transaction_pool)
+    }
+}
+
+/// How the pool treats cross-chain transactions. With no interop filter, it rejects them once
+/// Lagoon is scheduled, unless the operator opts out with `--rollup.interop-unfiltered`.
+///
+/// Rejecting them doesn't stop a node that forwards transactions to the sequencer
+/// (`--rollup.sequencer`) from forwarding them: it forwards before, and regardless of, its own
+/// pool.
+fn cross_chain_tx_policy(
+    interop_client: Option<InteropFilterClient>,
+    lagoon_scheduled: bool,
+    interop_unfiltered: bool,
+) -> CrossChainTxPolicy {
+    match interop_client {
+        Some(client) => CrossChainTxPolicy::Filter(client),
+        None if !lagoon_scheduled => CrossChainTxPolicy::Unchecked,
+        None if interop_unfiltered => {
+            warn!(target: "reth::cli",
+                "Interop is scheduled and no interop filter is configured (--rollup.interop-http), \
+                 but --rollup.interop-unfiltered is set: the txpool admits cross-chain transactions \
+                 without checking their executing messages. If this node builds blocks, it will \
+                 include invalid executing messages, and interop validation will replace those \
+                 blocks."
+            );
+            CrossChainTxPolicy::Unchecked
+        }
+        None => {
+            warn!(target: "reth::cli",
+                "Interop is scheduled and no interop filter is configured (--rollup.interop-http): \
+                 the txpool rejects cross-chain transactions. Forwarding to the sequencer \
+                 (--rollup.sequencer) is unaffected. A node that builds blocks needs an interop \
+                 filter to include them."
+            );
+            CrossChainTxPolicy::Reject
+        }
     }
 }
 
@@ -1758,6 +1804,25 @@ mod tests {
         }
     }
 
+    /// Without a filter, a node on a chain that schedules Lagoon rejects cross-chain txs unless
+    /// the operator opts out. Other chains, and nodes with a filter, are unchanged.
+    #[tokio::test]
+    async fn cross_chain_tx_policy_fails_closed_without_a_filter() {
+        assert!(matches!(cross_chain_tx_policy(None, true, false), CrossChainTxPolicy::Reject));
+        assert!(matches!(cross_chain_tx_policy(None, true, true), CrossChainTxPolicy::Unchecked));
+        assert!(matches!(cross_chain_tx_policy(None, false, false), CrossChainTxPolicy::Unchecked));
+
+        let client = InteropFilterClient::builder(vec!["http://interop.local".to_string()], 10)
+            .build()
+            .await;
+        for (lagoon_scheduled, unfiltered) in [(true, false), (true, true), (false, false)] {
+            assert!(matches!(
+                cross_chain_tx_policy(Some(client.clone()), lagoon_scheduled, unfiltered),
+                CrossChainTxPolicy::Filter(_)
+            ));
+        }
+    }
+
     #[test]
     fn standard_pool_builder_forwards_base_config() {
         let args = RollupArgs {
@@ -1765,6 +1830,7 @@ mod tests {
             interop_http: vec!["http://interop.local".to_string()],
             interop_min_responses: Some(2),
             interop_safety_level: SafetyLevel::CrossSafe,
+            interop_unfiltered: true,
             ..Default::default()
         };
         let node = OpNode::new(args.clone());
@@ -1775,6 +1841,7 @@ mod tests {
         assert_eq!(pool.interop_endpoints, args.interop_http);
         assert_eq!(pool.interop_min_responses, args.interop_min_responses);
         assert_eq!(pool.interop_safety_level, args.interop_safety_level);
+        assert_eq!(pool.interop_unfiltered, args.interop_unfiltered);
 
         assert!(!pool.interop_failsafe.enabled(), "failsafe starts disabled");
         node.interop_failsafe.set(true);

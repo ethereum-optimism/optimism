@@ -213,12 +213,22 @@ pub struct RollupArgs {
     /// HTTP endpoint(s) for the interop filter, used to validate the interop messages referenced
     /// by incoming transactions. Repeat the flag to configure multiple endpoints; each check is
     /// fanned out to all of them and combined by quorum agreement (see
-    /// `--rollup.interop-min-responses`). When none are set, interop transaction validation is
-    /// disabled: a node that builds blocks will then include transactions carrying invalid
-    /// interop messages, producing invalid blocks. It is only safe to leave this unset on nodes
-    /// that do not build blocks.
+    /// `--rollup.interop-min-responses`). When none are set and the chain schedules interop, the
+    /// txpool rejects interop transactions (see `--rollup.interop-unfiltered`). A node that builds
+    /// blocks needs this set to include them.
     #[arg(long = "rollup.interop-http", value_name = "INTEROP_HTTP_URL")]
     pub interop_http: Vec<String>,
+
+    /// Admit interop transactions (those whose access list names `CrossL2Inbox`) into the txpool
+    /// without checking their messages, when no `--rollup.interop-http` is set.
+    ///
+    /// Without this, a node with no interop filter on a chain that schedules interop rejects them
+    /// from its txpool. Forwarding to `--rollup.sequencer` is unaffected either way. Never set
+    /// this on a node that builds blocks: it would include transactions carrying invalid interop
+    /// messages, and the blocks holding them get replaced. Has no effect when
+    /// `--rollup.interop-http` is set.
+    #[arg(long = "rollup.interop-unfiltered", env = "OP_RETH_INTEROP_UNFILTERED")]
+    pub interop_unfiltered: bool,
 
     /// Minimum number of definitive verdicts required to decide an interop check across the
     /// configured `--rollup.interop-http` endpoints. A transaction is accepted only when this many
@@ -351,6 +361,7 @@ impl Default for RollupArgs {
             operator_sdm_opt_in: false,
             testing_sdm_fixed_policy: None,
             interop_http: Vec::new(),
+            interop_unfiltered: false,
             interop_min_responses: None,
             interop_safety_level: SafetyLevel::CrossUnsafe,
             sequencer_headers: Vec::new(),
@@ -494,6 +505,16 @@ mod tests {
         let expected_args = RollupArgs { retain_forwarded_txs: true, ..Default::default() };
         let args =
             CommandParser::<RollupArgs>::parse_from(["reth", "--rollup.retain-forwarded-txs"]).args;
+        assert_eq!(args, expected_args);
+    }
+
+    #[test]
+    fn test_parse_interop_unfiltered() {
+        assert!(!RollupArgs::default().interop_unfiltered);
+
+        let expected_args = RollupArgs { interop_unfiltered: true, ..Default::default() };
+        let args =
+            CommandParser::<RollupArgs>::parse_from(["reth", "--rollup.interop-unfiltered"]).args;
         assert_eq!(args, expected_args);
     }
 

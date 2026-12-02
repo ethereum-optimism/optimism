@@ -18,6 +18,9 @@ pub enum InvalidCrossTx {
     /// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES).
     #[error("more than {} interop access entries", crate::interop_filter::MAX_ACCESS_ENTRIES)]
     TooManyAccessEntries,
+    /// Rejected because this node has no interop filter configured to check it with.
+    #[error("no interop filter configured to check cross chain txs")]
+    NoInteropFilter,
 }
 
 impl InvalidCrossTx {
@@ -31,7 +34,7 @@ impl InvalidCrossTx {
         match self {
             Self::CrossChainTxPreInterop | Self::TooManyAccessEntries => true,
             Self::ValidationError(err) => err.is_definitive_invalid(),
-            Self::FailsafeEnabled => false,
+            Self::FailsafeEnabled | Self::NoInteropFilter => false,
         }
     }
 }
@@ -41,7 +44,11 @@ impl PoolTransactionError for InvalidCrossTx {
         match self {
             Self::CrossChainTxPreInterop => true,
             // A local limit that peers may set differently.
-            Self::ValidationError(_) | Self::FailsafeEnabled | Self::TooManyAccessEntries => false,
+            Self::ValidationError(_) |
+            Self::FailsafeEnabled |
+            Self::TooManyAccessEntries |
+            // This node's configuration, not the transaction.
+            Self::NoInteropFilter => false,
         }
     }
 

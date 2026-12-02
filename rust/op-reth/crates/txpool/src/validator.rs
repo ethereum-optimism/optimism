@@ -83,6 +83,18 @@ impl OpL1BlockInfo {
     }
 }
 
+/// How the validator treats cross-chain transactions, those whose access list names
+/// `CrossL2Inbox`.
+#[derive(Debug, Clone)]
+pub enum CrossChainTxPolicy {
+    /// Admit them without checking their executing messages.
+    Unchecked,
+    /// Check their executing messages with the interop filter.
+    Filter(InteropFilterClient),
+    /// Reject them, as there is no interop filter to check them with.
+    Reject,
+}
+
 /// Validator for Optimism transactions.
 #[derive(Debug, Clone)]
 pub struct OpTransactionValidator<Client, Tx, Evm> {
@@ -94,8 +106,8 @@ pub struct OpTransactionValidator<Client, Tx, Evm> {
     /// derived from the tracked L1 block info that is extracted from the first transaction in the
     /// L2 block.
     require_l1_data_gas_fee: bool,
-    /// Client used to check transaction validity with the interop filter.
-    interop_client: Option<InteropFilterClient>,
+    /// How cross-chain transactions are validated.
+    cross_chain_tx_policy: CrossChainTxPolicy,
     /// tracks activated forks relevant for transaction validation
     fork_tracker: Arc<OpForkTracker>,
     /// The operator's gas limit, shared with the payload builder.
@@ -173,7 +185,7 @@ where
             inner: Arc::new(inner),
             block_info: Arc::new(block_info),
             require_l1_data_gas_fee: true,
-            interop_client: None,
+            cross_chain_tx_policy: CrossChainTxPolicy::Unchecked,
             fork_tracker: Arc::new(OpForkTracker { interop: AtomicBool::from(false) }),
             gas_limit_config: OpGasLimitConfig::default(),
         }
@@ -192,8 +204,13 @@ where
     }
 
     /// Sets the interop filter client and safety level.
-    pub fn with_interop(mut self, interop_client: InteropFilterClient) -> Self {
-        self.interop_client = Some(interop_client);
+    pub fn with_interop(self, interop_client: InteropFilterClient) -> Self {
+        self.with_cross_chain_tx_policy(CrossChainTxPolicy::Filter(interop_client))
+    }
+
+    /// Sets how cross-chain transactions are validated.
+    pub fn with_cross_chain_tx_policy(mut self, policy: CrossChainTxPolicy) -> Self {
+        self.cross_chain_tx_policy = policy;
         self
     }
 
@@ -239,7 +256,8 @@ where
     /// This behaves the same as [`EthTransactionValidator::validate_one_with_state`], but in
     /// addition applies OP validity checks:
     /// - ensures tx is not eip4844
-    /// - ensures cross chain transactions are valid wrt locally configured safety level
+    /// - ensures cross chain transactions are valid wrt locally configured safety level, or rejects
+    ///   them per [`CrossChainTxPolicy`]
     /// - ensures that the account has enough balance to cover the L1 gas cost
     pub async fn validate_one_with_state(
         &self,
@@ -253,13 +271,23 @@ where
         let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
             return outcome;
         };
-        if self.interop_client.is_none() || !has_inbox_entries(transaction.transaction()) {
+        if !has_inbox_entries(transaction.transaction()) {
             return outcome;
         }
-
-        // Don't hold the state provider's database read transaction across the remote call.
-        state.take();
-        let remote = self.validate_remote(transaction.transaction()).await;
+        let remote = match &self.cross_chain_tx_policy {
+            CrossChainTxPolicy::Unchecked => return outcome,
+            // Before interop too, so the tx can't wait in the pool and be included unchecked once
+            // interop activates.
+            CrossChainTxPolicy::Reject => {
+                Err(InvalidPoolTransactionError::other(InvalidCrossTx::NoInteropFilter))
+            }
+            CrossChainTxPolicy::Filter(_) => {
+                // Don't hold the state provider's database read transaction across the remote
+                // call.
+                state.take();
+                self.validate_remote(transaction.transaction()).await
+            }
+        };
         let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
             unreachable!("matched as valid above")
         };
@@ -472,8 +500,10 @@ where
     pub async fn is_valid_cross_tx(&self, tx: &Tx) -> Option<Result<(), InvalidCrossTx>> {
         // We don't need to check for deposit transaction in here, because they won't come from
         // txpool
-        self.interop_client
-            .as_ref()?
+        let CrossChainTxPolicy::Filter(client) = &self.cross_chain_tx_policy else {
+            return None;
+        };
+        client
             .is_valid_cross_tx(
                 tx.access_list(),
                 tx.hash(),
@@ -1051,7 +1081,8 @@ mod tests {
     /// for transactions that pass the cheap stateful checks.
     mod interop_ordering {
         use crate::{
-            InvalidCrossTx, OpL1BlockInfo, OpPooledTransaction, OpTransactionValidator,
+            CrossChainTxPolicy, InvalidCrossTx, OpL1BlockInfo, OpPooledTransaction,
+            OpTransactionValidator,
             interop::MaybeInteropTransaction,
             interop_filter::{CROSS_L2_INBOX_ADDRESS, InteropFilterClient},
         };
@@ -1071,7 +1102,8 @@ mod tests {
         use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
         use reth_transaction_pool::{
             PoolTransaction, TransactionOrigin, TransactionValidationOutcome,
-            blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
+            blobstore::InMemoryBlobStore,
+            error::{InvalidPoolTransactionError, PoolError, PoolErrorKind},
             validate::EthTransactionValidatorBuilder,
         };
         use std::{
@@ -1175,12 +1207,20 @@ mod tests {
             filter_url: String,
             interop_active: bool,
         ) -> TestValidator {
+            let interop = InteropFilterClient::builder(vec![filter_url], 10).build().await;
+            validator_with_policy(client, CrossChainTxPolicy::Filter(interop), interop_active)
+        }
+
+        fn validator_with_policy(
+            client: MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
+            policy: CrossChainTxPolicy,
+            interop_active: bool,
+        ) -> TestValidator {
             let inner = EthTransactionValidatorBuilder::new(
                 client,
                 OpEvmConfig::optimism(OP_MAINNET.clone()),
             )
             .build(InMemoryBlobStore::default());
-            let interop = InteropFilterClient::builder(vec![filter_url], 10).build().await;
             let validator = OpTransactionValidator::with_block_info(
                 inner,
                 OpL1BlockInfo {
@@ -1188,9 +1228,25 @@ mod tests {
                     timestamp: AtomicU64::new(0),
                 },
             )
-            .with_interop(interop);
+            .with_cross_chain_tx_policy(policy);
             validator.fork_tracker.interop.store(interop_active, Ordering::Relaxed);
             validator
+        }
+
+        /// A transaction that names no `CrossL2Inbox` entry.
+        fn plain_tx() -> OpPooledTransaction {
+            let tx: OpTransactionSigned = TxEip1559 {
+                chain_id: 10,
+                gas_limit: 50_000,
+                max_fee_per_gas: 1_000_000_000,
+                to: TxKind::Call(Address::with_last_byte(0x42)),
+                ..Default::default()
+            }
+            .into_signed(Signature::test_signature())
+            .into();
+            let recovered = Recovered::new_unchecked(tx, SIGNER);
+            let len = recovered.encode_2718_len();
+            OpPooledTransaction::new(recovered, len)
         }
 
         const FUNDED: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
@@ -1316,6 +1372,74 @@ mod tests {
             assert!(matches!(err, InvalidPoolTransactionError::Consensus(_)), "got {err:?}");
             assert!(tx.interop_deadline().is_none(), "a rejected tx must not get a deadline");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        /// Without a filter, a node that fails closed can't check a cross-chain tx, so it rejects
+        /// it, before interop too so the tx can't wait in the pool to be included unchecked once
+        /// interop activates. The tx may well be valid, and a peer with a filter or the opt-out
+        /// admits it, so the peer that relayed it isn't penalized.
+        #[rstest::rstest]
+        #[case::before_interop(false)]
+        #[case::after_interop(true)]
+        #[tokio::test]
+        async fn no_filter_rejects_cross_chain_tx(#[case] interop_active: bool) {
+            let validator =
+                validator_with_policy(provider(FUNDED), CrossChainTxPolicy::Reject, interop_active);
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Invalid(_, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert!(
+                matches!(
+                    err.downcast_other_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::NoInteropFilter)
+                ),
+                "got {err:?}"
+            );
+            let penalizes_peer = PoolError::new(B256::ZERO, PoolErrorKind::InvalidTransaction(err))
+                .is_bad_transaction();
+            assert!(!penalizes_peer, "must not penalize the relaying peer");
+        }
+
+        /// An unfunded cross-chain tx fails on its balance, as it does with a filter.
+        #[tokio::test]
+        async fn no_filter_rejects_unfunded_cross_chain_tx_on_balance() {
+            let validator =
+                validator_with_policy(provider(U256::ZERO), CrossChainTxPolicy::Reject, true);
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Invalid(_, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert!(matches!(err, InvalidPoolTransactionError::Consensus(_)), "got {err:?}");
+            assert!(!err.is_other::<InvalidCrossTx>());
+        }
+
+        #[tokio::test]
+        async fn no_filter_admits_tx_without_inbox_entries() {
+            let validator =
+                validator_with_policy(provider(FUNDED), CrossChainTxPolicy::Reject, true);
+
+            let outcome = validator.validate_one(TransactionOrigin::External, plain_tx()).await;
+
+            assert!(outcome.is_valid(), "got {outcome:?}");
+        }
+
+        /// A node that opts out of the filter admits cross-chain txs unchecked.
+        #[tokio::test]
+        async fn unchecked_admits_cross_chain_tx() {
+            let validator =
+                validator_with_policy(provider(FUNDED), CrossChainTxPolicy::Unchecked, true);
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+                panic!("expected a valid outcome, got {outcome:?}");
+            };
+            assert!(transaction.transaction().interop_deadline().is_none());
         }
     }
 }
