@@ -423,14 +423,15 @@ pub(crate) async fn execute_snapshot(
         witness_output(ExecutionMode::Consolidation, seconds, collected)
             .map(|collected| (collected, seconds))
     };
-    let (mut collected, witness_seconds) = match collect_consolidation(&[], 0.0).await {
+    let (mut collected, mut witness_seconds) = match collect_consolidation(&[], 0.0).await {
         Ok(collected) => collected,
         Err(consolidation) => return finish(range, None, consolidation),
     };
 
-    let (log_commitment, batches, collected, witness_seconds) = if collected.missing.is_empty() {
-        (None, Vec::new(), collected, witness_seconds)
-    } else {
+    // The table path: commit the blocks below the heads that the first run read, then recollect.
+    let mut log_commitment = None;
+    let mut batches = Vec::new();
+    if !collected.missing.is_empty() {
         // Free the receipts-path witness before the log stage and the second collection.
         let missing = std::mem::take(&mut collected.missing);
         drop(collected);
@@ -444,33 +445,33 @@ pub(crate) async fn execute_snapshot(
             execution_activity,
         )
         .await;
-        let LogBatch { stage: log_commitment, public_values } = match log_batch {
+        let LogBatch { stage: log_stage, public_values } = match log_batch {
             Ok(log_batch) => log_batch,
-            Err(log_commitment) => {
+            Err(log_stage) => {
                 let consolidation = StageResult::not_run(ExecutionMode::Consolidation);
-                return finish(range, Some(log_commitment), consolidation);
+                return finish(range, Some(log_stage), consolidation);
             }
         };
-        let batches = vec![public_values];
-        let (recollected, witness_seconds) =
-            match collect_consolidation(&batches, witness_seconds).await {
-                Ok(recollected) => recollected,
-                Err(consolidation) => return finish(range, Some(log_commitment), consolidation),
-            };
-        if !recollected.missing.is_empty() {
+        batches.push(public_values);
+        let recollected = collect_consolidation(&batches, witness_seconds).await;
+        (collected, witness_seconds) = match recollected {
+            Ok(recollected) => recollected,
+            Err(consolidation) => return finish(range, Some(log_stage), consolidation),
+        };
+        if !collected.missing.is_empty() {
             let error = format!(
                 "blocks below the local safe heads have no entry after the log stage: {:?}",
-                recollected.missing,
+                collected.missing,
             );
             let consolidation = StageResult::infrastructure_failure(
                 ExecutionMode::Consolidation,
                 witness_seconds,
                 &error,
             );
-            return finish(range, Some(log_commitment), consolidation);
+            return finish(range, Some(log_stage), consolidation);
         }
-        (Some(log_commitment), batches, recollected, witness_seconds)
-    };
+        log_commitment = Some(log_stage);
+    }
     let native_consolidation = collected.outputs;
     let log_commitments = LogCommitmentInputs { batches, openings: collected.openings };
 
