@@ -247,6 +247,46 @@ where
         transaction: Tx,
         state: &mut Option<Box<dyn AccountInfoReader + Send>>,
     ) -> TransactionValidationOutcome<Tx> {
+        // The remote interop check holds this validation worker, and a transaction it rejects pays
+        // nothing, so it runs only for transactions that pass the local checks.
+        let outcome = self.validate_local(origin, transaction, state);
+        let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
+            return outcome;
+        };
+        if self.interop_client.is_none() || !has_inbox_entries(transaction.transaction()) {
+            return outcome;
+        }
+
+        // Don't hold the state provider's database read transaction across the remote call.
+        state.take();
+        let remote = self.validate_remote(transaction.transaction()).await;
+        let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+            unreachable!("matched as valid above")
+        };
+        let transaction = transaction.into_transaction();
+        if let Err(err) = remote {
+            return TransactionValidationOutcome::Invalid(transaction, err);
+        }
+
+        // The pool records the outcome's nonce and balance as the sender's state, and a block can
+        // land during the remote call, so read them again.
+        let outcome = self.validate_local(origin, transaction, state);
+        if let TransactionValidationOutcome::Valid { transaction, .. } = &outcome {
+            transaction
+                .transaction()
+                .set_interop_deadline(self.block_timestamp() + CHECK_ACCESS_LIST_TIMEOUT_SECS);
+        }
+        outcome
+    }
+
+    /// The checks that need only this node: transaction type, gas limits, and the state, DA and
+    /// fee checks against the latest state.
+    fn validate_local(
+        &self,
+        origin: TransactionOrigin,
+        transaction: Tx,
+        state: &mut Option<Box<dyn AccountInfoReader + Send>>,
+    ) -> TransactionValidationOutcome<Tx> {
         if transaction.is_eip4844() {
             return TransactionValidationOutcome::Invalid(
                 transaction,
@@ -261,11 +301,6 @@ where
         // caps at the full block gas limit, which would admit a transaction in
         // `(block_gas_limit - L1_INFO_GAS_OVERHEAD, block_gas_limit]` that can never be included
         // (it would sit in the pool until it expires). Reject it up front, as op-geth does.
-        //
-        // This is done before the interop `is_valid_cross_tx` check below: the gas check is cheap,
-        // stateless and deterministic, whereas cross-tx validation is `async` and potentially
-        // network-bound (access-list filtering, up to `CHECK_ACCESS_LIST_TIMEOUT_SECS`). Rejecting
-        // an over-gas-limit transaction here avoids that work and is better admission-DoS hygiene.
         let gas_limit = transaction.gas_limit();
         let effective_gas_limit = self.inner.block_gas_limit().saturating_sub(L1_INFO_GAS_OVERHEAD);
         if gas_limit > effective_gas_limit {
@@ -287,35 +322,18 @@ where
 
         let outcome = self.inner.validate_one_with_state(origin, transaction, state);
         let outcome = self.apply_da_footprint_check(outcome);
-        let outcome = self.apply_op_checks(outcome);
+        self.apply_op_checks(outcome)
+    }
 
-        // The interop check is a remote call that holds this validation worker, and a rejected
-        // transaction pays nothing, so it runs last: only for transactions the sender can pay for.
-        let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
-            return outcome;
-        };
-        if self.interop_client.is_some() && has_inbox_entries(transaction.transaction()) {
-            // Don't hold the state provider's database read transaction across the remote call.
-            state.take();
+    /// The interop filter check, a remote call of up to `CHECK_ACCESS_LIST_TIMEOUT_SECS`.
+    async fn validate_remote(&self, transaction: &Tx) -> Result<(), InvalidPoolTransactionError> {
+        match self.is_valid_cross_tx(transaction).await {
+            None | Some(Ok(())) => Ok(()),
+            Some(Err(InvalidCrossTx::CrossChainTxPreInterop)) => {
+                Err(InvalidTransactionError::TxTypeNotSupported.into())
+            }
+            Some(Err(err)) => Err(InvalidPoolTransactionError::Other(Box::new(err))),
         }
-        let err: InvalidPoolTransactionError =
-            match self.is_valid_cross_tx(transaction.transaction()).await {
-                None => return outcome,
-                Some(Ok(())) => {
-                    transaction.transaction().set_interop_deadline(
-                        self.block_timestamp() + CHECK_ACCESS_LIST_TIMEOUT_SECS,
-                    );
-                    return outcome;
-                }
-                Some(Err(InvalidCrossTx::CrossChainTxPreInterop)) => {
-                    InvalidTransactionError::TxTypeNotSupported.into()
-                }
-                Some(Err(err)) => InvalidPoolTransactionError::Other(Box::new(err)),
-            };
-        let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
-            unreachable!("matched as valid above")
-        };
-        TransactionValidationOutcome::Invalid(transaction.into_transaction(), err)
     }
 
     /// Since Jovian a block's total DA footprint must not exceed its gas limit
@@ -1068,6 +1086,15 @@ mod tests {
 
         /// A mock filter that answers every request with `accept` and counts them.
         async fn counting_filter(calls: Arc<AtomicUsize>, accept: bool) -> (String, ServerHandle) {
+            filter_with_hook(calls, accept, || {}).await
+        }
+
+        /// Like [`counting_filter`], and runs `on_check` while answering each request.
+        async fn filter_with_hook(
+            calls: Arc<AtomicUsize>,
+            accept: bool,
+            on_check: impl Fn() + Send + Sync + 'static,
+        ) -> (String, ServerHandle) {
             let server = ServerBuilder::default()
                 .build("127.0.0.1:0".parse::<SocketAddr>().unwrap())
                 .await
@@ -1077,6 +1104,7 @@ mod tests {
             module
                 .register_method("interop_checkAccessList", move |_params, calls, _| {
                     calls.fetch_add(1, Ordering::SeqCst);
+                    on_check();
                     if accept {
                         Ok(())
                     } else {
@@ -1097,9 +1125,13 @@ mod tests {
         }
 
         fn interop_tx() -> OpPooledTransaction {
+            interop_tx_with_nonce(0)
+        }
+
+        fn interop_tx_with_nonce(nonce: u64) -> OpPooledTransaction {
             let tx: OpTransactionSigned = TxEip1559 {
                 chain_id: 10,
-                nonce: 0,
+                nonce,
                 gas_limit: 50_000,
                 max_fee_per_gas: 1_000_000_000,
                 to: TxKind::Call(Address::with_last_byte(0x42)),
@@ -1116,19 +1148,33 @@ mod tests {
             OpPooledTransaction::new(recovered, len)
         }
 
-        async fn validator(
-            balance: U256,
-            filter_url: String,
-            interop_active: bool,
-        ) -> OpTransactionValidator<
+        type TestValidator = OpTransactionValidator<
             MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
             OpPooledTransaction,
             OpEvmConfig,
-        > {
+        >;
+
+        fn provider(balance: U256) -> MockEthProvider<OpPrimitives, Arc<OpChainSpec>> {
             let client = MockEthProvider::<OpPrimitives>::new()
                 .with_chain_spec(OP_MAINNET.clone())
                 .with_genesis_block();
             client.add_account(SIGNER, ExtendedAccount::new(0, balance));
+            client
+        }
+
+        async fn validator(
+            balance: U256,
+            filter_url: String,
+            interop_active: bool,
+        ) -> TestValidator {
+            validator_for(provider(balance), filter_url, interop_active).await
+        }
+
+        async fn validator_for(
+            client: MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
+            filter_url: String,
+            interop_active: bool,
+        ) -> TestValidator {
             let inner = EthTransactionValidatorBuilder::new(
                 client,
                 OpEvmConfig::optimism(OP_MAINNET.clone()),
@@ -1222,6 +1268,54 @@ mod tests {
                 "got {err:?}"
             );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+
+        /// The pool records the outcome's nonce and balance as the sender's state, so they must be
+        /// read after the remote check, not before it: a block can land while it runs.
+        #[tokio::test]
+        async fn state_is_reread_after_the_filter_check() {
+            let client = provider(FUNDED);
+            let during_check = client.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = filter_with_hook(calls.clone(), true, move || {
+                during_check.add_account(SIGNER, ExtendedAccount::new(1, FUNDED));
+            })
+            .await;
+            let validator = validator_for(client, url, true).await;
+
+            let outcome =
+                validator.validate_one(TransactionOrigin::External, interop_tx_with_nonce(1)).await;
+
+            let TransactionValidationOutcome::Valid { state_nonce, transaction, .. } = outcome
+            else {
+                panic!("expected a valid outcome, got {outcome:?}");
+            };
+            assert_eq!(state_nonce, 1, "nonce must come from after the filter check");
+            assert!(transaction.transaction().interop_deadline().is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        /// A sender who spends their balance while the filter check runs is rejected, not admitted
+        /// on the balance read before the call.
+        #[tokio::test]
+        async fn tx_unaffordable_after_the_filter_check_is_rejected() {
+            let client = provider(FUNDED);
+            let during_check = client.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (url, _server) = filter_with_hook(calls.clone(), true, move || {
+                during_check.add_account(SIGNER, ExtendedAccount::new(0, U256::ZERO));
+            })
+            .await;
+            let validator = validator_for(client, url, true).await;
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            let TransactionValidationOutcome::Invalid(tx, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            assert!(matches!(err, InvalidPoolTransactionError::Consensus(_)), "got {err:?}");
+            assert!(tx.interop_deadline().is_none(), "a rejected tx must not get a deadline");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
     }
 }
