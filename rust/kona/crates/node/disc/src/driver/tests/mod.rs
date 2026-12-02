@@ -22,6 +22,17 @@ fn accept_all(_: &Enr) -> bool {
     true
 }
 
+/// The filter of an IPv4 driver whose discv5 was built with `table_filter`, that uses records
+/// only in `allowed_subnets`, or in any subnet if it is empty.
+fn record_filter(table_filter: fn(&Enr) -> bool, allowed_subnets: &[&str]) -> RecordFilter {
+    RecordFilter::new(table_filter, subnets(allowed_subnets), discv5::IpMode::Ip4)
+}
+
+/// Parses each of `subnets`.
+fn subnets(subnets: &[&str]) -> Vec<kona_peers::CanonicalNet> {
+    subnets.iter().map(|subnet| subnet.parse().expect("a valid subnet")).collect()
+}
+
 /// Builds a driver listening on localhost that does not contact any remote peer.
 fn offline_driver() -> Discv5Driver {
     loopback_driver(loopback_config().build())

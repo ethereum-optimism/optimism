@@ -2,7 +2,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use discv5::Enr;
+use discv5::{Enr, IpMode};
+use kona_peers::{CanonicalIp, CanonicalNet};
 
 /// A [`discv5::Config::table_filter`] that accepts a record only if it has an IP address, and all
 /// its IP addresses are public: none is unspecified, "this network", loopback, private,
@@ -20,22 +21,52 @@ pub fn public_only(enr: &Enr) -> bool {
 
 /// Which records the discovery driver uses: the bootnodes it keeps, the records of the sessions it
 /// dials, and the saved records it keeps. It accepts those discv5's table filter accepts, so that
-/// the driver doesn't use records that discv5 keeps out of its table.
-#[derive(Debug, Clone, Copy)]
+/// the driver doesn't use records that discv5 keeps out of its table, and only at an address in
+/// the allowed subnets, as op-node's `--p2p.netrestrict`.
+///
+/// discv5 can't check the allowed subnets itself: its table filter is a plain function, which
+/// can't hold a list known only at runtime. So a lookup still contacts a record outside them that
+/// another node's answer holds, and a node outside them that starts a session with us is in
+/// discv5's table, but the driver neither dials nor saves them.
+#[derive(Debug, Clone)]
 pub(crate) struct RecordFilter {
     /// discv5's table filter, which must be the one discv5 was built with.
     table_filter: fn(&Enr) -> bool,
+    /// The subnets the driver uses records in. Empty allows every address.
+    allowed_subnets: Vec<CanonicalNet>,
+    /// discv5's IP mode, which decides the address of a record that discovery contacts.
+    ip_mode: IpMode,
 }
 
 impl RecordFilter {
-    /// Returns a filter for a driver whose discv5 was built with `table_filter`.
-    pub(crate) const fn new(table_filter: fn(&Enr) -> bool) -> Self {
-        Self { table_filter }
+    /// Returns a filter for a driver whose discv5 was built with `table_filter` and runs in
+    /// `ip_mode`, that uses records only in `allowed_subnets`, or in any subnet if it is empty.
+    pub(crate) const fn new(
+        table_filter: fn(&Enr) -> bool,
+        allowed_subnets: Vec<CanonicalNet>,
+        ip_mode: IpMode,
+    ) -> Self {
+        Self { table_filter, allowed_subnets, ip_mode }
     }
 
     /// Returns whether the driver may use `enr`.
     pub(crate) fn accepts(&self, enr: &Enr) -> bool {
-        (self.table_filter)(enr)
+        (self.table_filter)(enr) && self.is_in_allowed_subnets(enr)
+    }
+
+    /// Returns whether the address discovery would contact `enr` at is in the allowed subnets, or
+    /// none are listed. That is the one geth checks too: a dual-stack record whose other address
+    /// is outside them is still accepted. A record discovery can't contact is accepted only if
+    /// no subnets are listed.
+    fn is_in_allowed_subnets(&self, enr: &Enr) -> bool {
+        if self.allowed_subnets.is_empty() {
+            return true;
+        }
+        let Some(socket) = self.ip_mode.get_contactable_addr(enr) else {
+            return false;
+        };
+        let ip = CanonicalIp::from(socket.ip());
+        self.allowed_subnets.iter().any(|subnet| subnet.contains(&ip))
     }
 }
 
@@ -170,5 +201,68 @@ mod tests {
         #[case] expected: bool,
     ) {
         assert_eq!(public_only(&enr_at_ips(ip4, ip6)), expected);
+    }
+    /// A table filter that accepts every record, for the tests of the allowed subnets.
+    fn accept_all(_: &Enr) -> bool {
+        true
+    }
+
+    /// A record with the given addresses, each with a UDP port, so that discovery can contact it.
+    fn contactable_at(ip4: Option<&str>, ip6: Option<&str>) -> Enr {
+        enr_with(TEST_CHAIN_ID, |record| {
+            if let Some(ip4) = ip4 {
+                record.ip4(ip4.parse().expect("a valid IPv4 address")).udp4(9223);
+            }
+            if let Some(ip6) = ip6 {
+                record.ip6(ip6.parse().expect("a valid IPv6 address")).udp6(9223);
+            }
+        })
+    }
+
+    /// A record passes the allowed subnets if the address discovery contacts it at, which its IP
+    /// mode picks, is in one of them. Its other address doesn't count. No subnets allow every
+    /// record, even one discovery can't contact.
+    #[rstest]
+    #[case::no_subnets(&[], IpMode::Ip4, Some("192.168.0.1"), None, true)]
+    #[case::no_subnets_not_contactable(&[], IpMode::Ip4, None, Some("2001:db8::1"), true)]
+    #[case::v4_inside(&["10.0.0.0/8"], IpMode::Ip4, Some("10.0.0.1"), None, true)]
+    #[case::v4_outside(&["10.0.0.0/8"], IpMode::Ip4, Some("192.168.0.1"), None, false)]
+    #[case::v6_inside(&["2001:db8::/32"], IpMode::Ip6, None, Some("2001:db8::1"), true)]
+    #[case::v6_outside(&["2001:db8::/32"], IpMode::Ip6, None, Some("2001:db9::1"), false)]
+    #[case::mapped_subnet(&["::ffff:10.0.0.0/104"], IpMode::Ip4, Some("10.0.0.1"), None, true)]
+    #[case::dual_stack_contacted_inside(
+        &["10.0.0.0/8"],
+        IpMode::Ip4,
+        Some("10.0.0.1"),
+        Some("2001:db8::1"),
+        true
+    )]
+    #[case::dual_stack_contacted_outside(
+        &["10.0.0.0/8"],
+        IpMode::Ip6,
+        Some("10.0.0.1"),
+        Some("2001:db8::1"),
+        false
+    )]
+    #[case::not_contactable(&["2001:db8::/32"], IpMode::Ip4, None, Some("2001:db8::1"), false)]
+    fn test_record_filter_allowed_subnets(
+        #[case] allowed_subnets: &[&str],
+        #[case] ip_mode: IpMode,
+        #[case] ip4: Option<&str>,
+        #[case] ip6: Option<&str>,
+        #[case] accepted: bool,
+    ) {
+        let allowed_subnets =
+            allowed_subnets.iter().map(|subnet| subnet.parse().unwrap()).collect();
+        let filter = RecordFilter::new(accept_all, allowed_subnets, ip_mode);
+        assert_eq!(filter.accepts(&contactable_at(ip4, ip6)), accepted);
+    }
+
+    /// The table filter still applies inside the allowed subnets.
+    #[test]
+    fn test_record_filter_applies_the_table_filter_inside_the_allowed_subnets() {
+        let filter =
+            RecordFilter::new(public_only, vec!["10.0.0.0/8".parse().unwrap()], IpMode::Ip4);
+        assert!(!filter.accepts(&contactable_at(Some("10.0.0.1"), None)));
     }
 }

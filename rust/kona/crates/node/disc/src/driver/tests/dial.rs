@@ -33,7 +33,7 @@ fn test_record_to_dial(
         Discv5Driver::record_to_dial(
             event(enr.clone()),
             OP_SEPOLIA_CHAIN_ID,
-            &RecordFilter::new(accept_all)
+            &record_filter(accept_all, &[])
         ),
         expected.map(|event| RecordToDial { event, enr, socket: SOCKET })
     );
@@ -41,7 +41,7 @@ fn test_record_to_dial(
         Discv5Driver::record_to_dial(
             event(enr_at_localhost(OP_MAINNET_CHAIN_ID)),
             OP_SEPOLIA_CHAIN_ID,
-            &RecordFilter::new(accept_all)
+            &record_filter(accept_all, &[])
         ),
         None,
         "a record for another chain is never dialed"
@@ -130,7 +130,7 @@ fn test_session_record_is_dialed_only_at_the_session_address(
     let dialed = Discv5Driver::record_to_dial(
         event(record),
         OP_SEPOLIA_CHAIN_ID,
-        &RecordFilter::new(accept_all),
+        &record_filter(accept_all, &[]),
     )
     .map(|record| {
         let addr =
@@ -155,7 +155,29 @@ fn test_record_to_dial_only_what_the_table_filter_accepts(
     let enr = enr_at_localhost(OP_SEPOLIA_CHAIN_ID);
     let event = session_from("127.0.0.1")(enr.clone());
     assert_eq!(
-        Discv5Driver::record_to_dial(event, OP_SEPOLIA_CHAIN_ID, &RecordFilter::new(table_filter)),
+        Discv5Driver::record_to_dial(event, OP_SEPOLIA_CHAIN_ID, &record_filter(table_filter, &[])),
+        dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
+    );
+}
+
+/// A session's record is dialed, and saved, only if the address discovery contacts it at is in
+/// the allowed subnets, as with geth's and reth's `--netrestrict`. The session comes from the
+/// record's address, `127.0.0.1`.
+#[rstest]
+#[case::inside(&["127.0.0.0/8"], true)]
+#[case::outside(&["10.0.0.0/8"], false)]
+fn test_record_to_dial_only_in_the_allowed_subnets(
+    #[case] allowed_subnets: &[&str],
+    #[case] dialed: bool,
+) {
+    let enr = enr_at_localhost(OP_SEPOLIA_CHAIN_ID);
+    let event = session_from("127.0.0.1")(enr.clone());
+    assert_eq!(
+        Discv5Driver::record_to_dial(
+            event,
+            OP_SEPOLIA_CHAIN_ID,
+            &record_filter(accept_all, allowed_subnets)
+        ),
         dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
     );
 }

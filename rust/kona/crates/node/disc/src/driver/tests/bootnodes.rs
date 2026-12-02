@@ -4,23 +4,28 @@ use super::*;
 use enr::CombinedPublicKey;
 use rstest::rstest;
 
-/// An enode bootnode is contacted only if the table filter accepts its address. One discovery
-/// can't contact is an error, whatever the filter says.
+/// An enode bootnode is contacted only if the table filter accepts its address, and it is in the
+/// allowed subnets, if any are listed. One discovery can't contact is an error, whatever the filter
+/// says.
 #[rstest]
-#[case::loopback(crate::public_only, "/ip4/127.0.0.1/udp/9223", Some(false))]
-#[case::lan_v6(crate::public_only, "/ip6/fd00::1/udp/9223", Some(false))]
-#[case::public(crate::public_only, "/ip4/1.1.1.1/udp/9223", Some(true))]
-#[case::allowing_private(accept_all, "/ip4/127.0.0.1/udp/9223", Some(true))]
-#[case::dns(accept_all, "/dns4/example.com/udp/9223", None)]
-#[case::without_udp_port(accept_all, "/ip4/127.0.0.1/tcp/9222", None)]
+#[case::loopback(crate::public_only, &[], "/ip4/127.0.0.1/udp/9223", Some(false))]
+#[case::lan_v6(crate::public_only, &[], "/ip6/fd00::1/udp/9223", Some(false))]
+#[case::public(crate::public_only, &[], "/ip4/1.1.1.1/udp/9223", Some(true))]
+#[case::allowing_private(accept_all, &[], "/ip4/127.0.0.1/udp/9223", Some(true))]
+#[case::inside_allowed_subnets(accept_all, &["127.0.0.0/8"], "/ip4/127.0.0.1/udp/9223", Some(true))]
+#[case::outside_allowed_subnets(accept_all, &["10.0.0.0/8"], "/ip4/127.0.0.1/udp/9223", Some(false))]
+#[case::dns(accept_all, &[], "/dns4/example.com/udp/9223", None)]
+#[case::without_udp_port(accept_all, &[], "/ip4/127.0.0.1/tcp/9222", None)]
 fn test_accepts_enode(
     #[case] table_filter: fn(&Enr) -> bool,
+    #[case] allowed_subnets: &[&str],
     #[case] addr: &str,
     #[case] expected: Option<bool>,
 ) {
     let peer_id = libp2p::identity::Keypair::generate_secp256k1().public().to_peer_id();
     let enode = addr.parse::<Multiaddr>().expect("a valid multiaddr").with(Protocol::P2p(peer_id));
-    assert_eq!(accepts_enode(&RecordFilter::new(table_filter), &enode).ok(), expected);
+    let filter = record_filter(table_filter, allowed_subnets);
+    assert_eq!(accepts_enode(&filter, &enode).ok(), expected);
 }
 
 /// The driver should hand gossip its chain's bootnodes at startup, so that gossip dials them
@@ -118,6 +123,61 @@ async fn test_bootnode_for_another_chain_is_in_the_table(
         "a bootnode for another chain isn't in the node's table"
     );
     assert!(store.is_empty(), "the node saved a bootnode for another chain");
+}
+
+/// A bootnode should be contacted, kept in the table and saved only if it is in the allowed
+/// subnets, as geth's table skips the bootnodes outside its `--netrestrict`. One outside them
+/// would otherwise be a peer the operator ruled out, which gossip would dial, and discovery would
+/// relay. The bootnode and the node are on loopback.
+#[rstest]
+#[tokio::test]
+async fn test_bootnode_is_kept_only_in_the_allowed_subnets(
+    #[values(
+        |enr: &Enr| BootNode::Enode(loopback_enode(enr)),
+        |enr: &Enr| BootNode::Enr(enr.clone())
+    )]
+    bootnode_as: fn(&Enr) -> BootNode,
+    #[values(("127.0.0.0/8", true), ("10.0.0.0/8", false))] allowed: (&str, bool),
+) {
+    let (allowed_subnet, kept) = allowed;
+    let bootnode = offline_driver().init().await.expect("the bootnode starts");
+    let bootnode_enr = bootnode.disc.local_enr();
+
+    let node = loopback_builder(loopback_config().build())
+        .with_allowed_subnets(subnets(&[allowed_subnet]))
+        .build()
+        .expect("the node builds")
+        .init()
+        .await
+        .expect("the node starts");
+
+    let mut store = BootStore::in_memory();
+    let ours = Discv5Driver::bootstrap_peers(
+        &mut store,
+        BootNodes(vec![bootnode_as(&bootnode_enr)]),
+        node.chain_id,
+        &node.filter,
+        &node.disc,
+    )
+    .await;
+
+    let in_table =
+        node.disc.table_entries_enr().iter().any(|enr| enr.node_id() == bootnode_enr.node_id());
+    assert_eq!(in_table, kept, "the bootnode is in the node's table");
+    assert_eq!(store.len(), usize::from(kept), "the bootnode is saved");
+    assert_eq!(ours, kept.then(|| bootnode_enr.clone()).into_iter().collect::<Vec<_>>());
+    if !kept {
+        // The bootnode adds a node to its table in the handshake, before it answers, so it would
+        // hold the node by now if the node had contacted it.
+        assert!(
+            !bootnode
+                .disc
+                .table_entries_enr()
+                .iter()
+                .any(|enr| enr.node_id() == node.disc.local_enr().node_id()),
+            "the node contacted a bootnode outside the allowed subnets"
+        );
+    }
 }
 
 /// An enode URL holds only an address, so the bootstrap should check the record it fetches

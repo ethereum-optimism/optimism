@@ -5,7 +5,7 @@ use derive_more::Debug;
 use discv5::{Config, Discv5, Enr, NodeContact, kbucket::NodeStatus};
 use enr::NodeId;
 use kona_peers::{
-    BootNode, BootNodes, BootStore, BootStoreEntry, BootStoreError, EnrValidation,
+    BootNode, BootNodes, BootStore, BootStoreEntry, BootStoreError, CanonicalNet, EnrValidation,
     peer_id_to_node_id,
 };
 use libp2p::{Multiaddr, multiaddr::Protocol};
@@ -142,21 +142,24 @@ impl Discv5Driver {
     }
 
     /// Instantiates a new [`Discv5Driver`]. `table_filter` must be the one `disc` was built with,
-    /// as the driver also drops the saved records it rejects. `disc` should be built with
-    /// `report_discovered_peers` off, as [`Discv5Builder`] does: the driver doesn't use those
-    /// reports, and they can push the events it does use out of discv5's event channel.
-    pub const fn new(
+    /// as the driver also drops the saved records it rejects. It uses only records whose address
+    /// discovery contacts is in `allowed_subnets`, or every record if it is empty. `disc` should
+    /// be built with `report_discovered_peers` off, as [`Discv5Builder`] does: the driver doesn't
+    /// use those reports, and they can push the events it does use out of discv5's event channel.
+    pub fn new(
         disc: Discv5,
         table_filter: fn(&Enr) -> bool,
+        allowed_subnets: Vec<CanonicalNet>,
         interval: Duration,
         chain_id: u64,
         bootstore: BootStore,
         bootnodes: BootNodes,
     ) -> Result<Self, std::io::Error> {
+        let filter = RecordFilter::new(table_filter, allowed_subnets, disc.ip_mode());
         Ok(Self {
             disc,
             chain_id,
-            filter: RecordFilter::new(table_filter),
+            filter,
             bootnodes,
             interval,
             forward: true,
@@ -404,7 +407,7 @@ impl Discv5Driver {
     /// Same as [`Discv5Driver::start`], but also returns the [`JoinHandle`] of the task.
     fn spawn(mut self) -> (Discv5Handler, tokio::sync::mpsc::Receiver<Enr>, JoinHandle<()>) {
         let chain_id = self.chain_id;
-        let filter = self.filter;
+        let filter = self.filter.clone();
         let (req_sender, mut req_recv) = channel::<HandlerRequest>(1024);
         let (enr_sender, enr_recv) = channel::<Enr>(ENR_CHANNEL_CAPACITY);
 
@@ -678,7 +681,8 @@ fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
 }
 
 /// Returns whether `filter` accepts the address of `enode`, a bootnode's enode URL, so that
-/// discovery may contact it: it judges a record at that address, signed with a throwaway key.
+/// discovery may contact it: it judges a record at that address and UDP port, signed with a
+/// throwaway key.
 ///
 /// Discovery asks an enode bootnode for its record, which starts a session, and discv5 keeps a
 /// node it has a session with whatever its address, so the address is checked before contact. It
@@ -687,10 +691,11 @@ fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
 /// as one with a DNS name or without a UDP port.
 fn accepts_enode(filter: &RecordFilter, enode: &Multiaddr) -> Result<bool, &'static str> {
     let contact = NodeContact::try_from_multiaddr(enode.clone())?;
+    let socket = contact.socket_addr();
     let mut record = Enr::builder();
-    match contact.socket_addr().ip() {
-        IpAddr::V4(ip) => record.ip4(ip),
-        IpAddr::V6(ip) => record.ip6(ip),
+    match socket.ip() {
+        IpAddr::V4(ip) => record.ip4(ip).udp4(socket.port()),
+        IpAddr::V6(ip) => record.ip6(ip).udp6(socket.port()),
     };
     Ok(record
         .build(&enr::CombinedKey::generate_secp256k1())
