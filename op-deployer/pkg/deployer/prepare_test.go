@@ -204,6 +204,47 @@ func TestMakePredictionInput_GameTypeInputs(t *testing.T) {
 	}
 }
 
+func TestMakePredictionInput_ZKGameParams(t *testing.T) {
+	opcmAddr := common.HexToAddress("0xaaaa000000000000000000000000000000000001")
+	superchainConfig := common.HexToAddress("0xbbbb000000000000000000000000000000000002")
+	st := &state.State{Create2Salt: common.HexToHash("0x03")}
+	intent := &state.Intent{
+		OPCMAddress:           &opcmAddr,
+		SuperchainConfigProxy: &superchainConfig,
+	}
+	zkChain := func(overrides map[string]any) *state.ChainIntent {
+		overrides["respectedGameType"] = opcm.GameTypeZKDisputeGame
+		return &state.ChainIntent{ID: common.HexToHash("0x0a"), DeployOverrides: overrides}
+	}
+
+	t.Run("bond with standard durations", func(t *testing.T) {
+		dci, err := makePredictionInput(intent, st, zkChain(map[string]any{
+			"zkGameChallengerBond": "0xde0b6b3a7640000",
+		}))
+		require.NoError(t, err)
+		require.Equal(t, uint32(opcm.GameTypeZKDisputeGame), dci.DisputeGameType)
+		require.Equal(t, predictionStartingAnchorRoot, dci.StartingAnchorRoot.Root)
+		require.Zero(t, dci.CannonAbsolutePrestate)
+		require.Equal(t, standard.ZKGameMaxChallengeDuration, dci.ZkMaxChallengeDuration)
+		require.Equal(t, standard.ZKGameMaxProveDuration, dci.ZkMaxProveDuration)
+		require.Equal(t, big.NewInt(1e18), dci.ZkChallengerBond)
+	})
+
+	t.Run("missing bond", func(t *testing.T) {
+		_, err := makePredictionInput(intent, st, zkChain(map[string]any{}))
+		require.ErrorContains(t, err, "zkGameChallengerBond")
+	})
+
+	t.Run("other game types ignore the ZK params", func(t *testing.T) {
+		dci, err := makePredictionInput(intent, st, &state.ChainIntent{
+			ID:              common.HexToHash("0x0a"),
+			DeployOverrides: map[string]any{"respectedGameType": opcm.GameTypeSuperCannonKona},
+		})
+		require.NoError(t, err)
+		require.Zero(t, dci.ZkChallengerBond.Sign())
+	})
+}
+
 func TestMakePredictionInput_RejectsInvalidInitialGameType(t *testing.T) {
 	opcmAddr := common.HexToAddress("0xaaaa000000000000000000000000000000000001")
 	superchainConfig := common.HexToAddress("0xbbbb000000000000000000000000000000000002")
@@ -222,11 +263,6 @@ func TestMakePredictionInput_RejectsInvalidInitialGameType(t *testing.T) {
 			name:     "CANNON",
 			gameType: uint32(opcm.GameTypeCannon),
 			wantErr:  "unsupported initial dispute game type 0",
-		},
-		{
-			name:     "ZK_DISPUTE_GAME",
-			gameType: uint32(opcm.GameTypeZKDisputeGame),
-			wantErr:  "unsupported initial dispute game type 10",
 		},
 		{
 			name:     "unknown",
@@ -354,7 +390,7 @@ func TestValidateInitialGameTypes(t *testing.T) {
 		require.ErrorContains(t, err, intent.Chains[0].ID.Hex())
 		require.ErrorContains(t, err, "CANNON_KONA (8) is not deployable by the OPCM")
 		require.ErrorContains(t, err, opcmAddr.Hex())
-		require.ErrorContains(t, err, "SUPER_CANNON_KONA (9) or SUPER_PERMISSIONED (5)")
+		require.ErrorContains(t, err, "SUPER_CANNON_KONA (9) or ZK_DISPUTE_GAME (10) or SUPER_PERMISSIONED (5)")
 	})
 
 	t.Run("skips chains already deployed", func(t *testing.T) {
@@ -786,7 +822,7 @@ func TestPrepareChainsRejectsMixedInitialGameTypesBeforePrediction(t *testing.T)
 	}
 
 	err := prepareChains(testlog.Logger(t, slog.LevelInfo), intent, st, run, nil, nil, 0)
-	require.EqualError(t, err, "an intent cannot mix CANNON_KONA and SUPER_CANNON_KONA initial games")
+	require.EqualError(t, err, "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games")
 	require.Nil(t, st.InteropDepSet)
 	require.Zero(t, predictions)
 }
@@ -964,11 +1000,6 @@ func TestPredictChainsRejectsInvalidInitialGameTypeBeforePrediction(t *testing.T
 			name:     "CANNON",
 			gameType: uint32(opcm.GameTypeCannon),
 			wantErr:  "unsupported initial dispute game type 0",
-		},
-		{
-			name:     "ZK_DISPUTE_GAME",
-			gameType: uint32(opcm.GameTypeZKDisputeGame),
-			wantErr:  "unsupported initial dispute game type 10",
 		},
 		{
 			name:     "unknown",

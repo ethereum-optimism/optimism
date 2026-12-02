@@ -428,6 +428,17 @@ func TestPrestateGameTypeRequirements(t *testing.T) {
 			wantErrParts: []string{"SUPER_CANNON_KONA", "requires selected prestate"},
 		},
 		{
+			name:      "ZK_DISPUTE_GAME commits selected",
+			chains:    []prestateTestChain{{id: chainA, prepared: true, overrides: gameOverride(opcm.GameTypeZKDisputeGame)}},
+			configure: setCommandPrestate(selected),
+			want:      map[common.Hash]common.Hash{chainA: common.HexToHash(selected)},
+		},
+		{
+			name:         "ZK_DISPUTE_GAME rejects missing selected",
+			chains:       []prestateTestChain{{id: chainA, prepared: true, overrides: gameOverride(opcm.GameTypeZKDisputeGame)}},
+			wantErrParts: []string{"ZK_DISPUTE_GAME", "requires selected prestate"},
+		},
+		{
 			name:         "permissioned only rejects unconsumed selected flag",
 			chains:       []prestateTestChain{{id: chainA, prepared: true}},
 			configure:    setCommandPrestate(selected),
@@ -458,7 +469,7 @@ func TestPrestateGameTypeRequirements(t *testing.T) {
 				{id: chainB, prepared: true, overrides: gameOverride(opcm.GameTypeSuperCannonKona)},
 			},
 			configure:    setCommandPrestate(selected),
-			wantErrParts: []string{"cannot mix CANNON_KONA and SUPER_CANNON_KONA"},
+			wantErrParts: []string{"cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME"},
 		},
 		{
 			name: "multiple SUPER_CANNON_KONA chains commit selected",
@@ -789,8 +800,8 @@ func TestPrestateRejectsUnsupportedPreparedGameTypeWithoutWritingState(t *testin
 	require.NoError(t, err)
 	st, err := pipeline.ReadState(workdir)
 	require.NoError(t, err)
-	intent.Chains[0].DeployOverrides = gameOverride(opcm.GameTypeZKDisputeGame)
-	st.PreparedDeployment.Intent.Chains[0].DeployOverrides = gameOverride(opcm.GameTypeZKDisputeGame)
+	intent.Chains[0].DeployOverrides = gameOverride(opcm.GameTypeCannon)
+	st.PreparedDeployment.Intent.Chains[0].DeployOverrides = gameOverride(opcm.GameTypeCannon)
 	require.NoError(t, intent.WriteToFile(filepath.Join(workdir, "intent.toml")))
 	require.NoError(t, pipeline.WriteState(workdir, st))
 	statePath := filepath.Join(workdir, "state.json")
@@ -799,7 +810,7 @@ func TestPrestateRejectsUnsupportedPreparedGameTypeWithoutWritingState(t *testin
 
 	err = Prestate(context.Background(), newTestPrestateConfig(t, workdir))
 	require.ErrorContains(t, err, chainID.Hex())
-	require.ErrorContains(t, err, "unsupported initial dispute game type 10")
+	require.ErrorContains(t, err, "unsupported initial dispute game type 0")
 
 	after, readErr := os.ReadFile(statePath)
 	require.NoError(t, readErr)

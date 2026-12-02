@@ -174,6 +174,9 @@ func newContinuationVerificationFixtureWithMode(
 		DisputeClockExtension:        0,
 		DisputeMaxClockDuration:      0,
 		AllowCustomDisputeParameters: false,
+		ZkMaxChallengeDuration:       0,
+		ZkMaxProveDuration:           0,
+		ZkChallengerBond:             new(big.Int),
 		OperatorFeeScalar:            17,
 		OperatorFeeConstant:          23,
 		UseCustomGasToken:            false,
@@ -221,6 +224,7 @@ func newContinuationVerificationFixtureWithMode(
 		AnchorStateRegistryImpl:          common.Address{0xca},
 		DelayedWETHImpl:                  common.Address{0xcb},
 		MipsImpl:                         fixture.vm,
+		ZkDisputeGameImpl:                common.Address{0xcc},
 	}
 	fixture.seed(t, gameType)
 	return fixture
@@ -247,7 +251,7 @@ func continuationVerificationAddresses(gameType opcm.GameType) addresses.OpChain
 			DelayedWethPermissionlessGameProxy: common.Address{0x25},
 		},
 	}
-	if gameType != opcm.GameTypeSuperPermissioned {
+	if gameType != opcm.GameTypeSuperPermissioned && gameType != opcm.GameTypeZKDisputeGame {
 		contracts.FaultDisputeGameImpl = common.Address{0x23}
 	}
 	return contracts
@@ -336,6 +340,16 @@ func (f *continuationVerificationFixture) seed(t *testing.T, gameType opcm.GameT
 				new(big.Int),
 			),
 		)
+		f.seedGameImplementation(
+			t,
+			uint32(opcm.GameTypeSuperPermissioned),
+			f.expected.PermissionedDisputeGameImpl,
+			superPermissionedContinuationGameArgs(f.expected.AnchorStateRegistryProxy, f.dci.Proposer),
+		)
+	case opcm.GameTypeZKDisputeGame:
+		// The verifier compares the implementations and leaves the ZK game arguments to the
+		// StandardValidator.
+		f.seedGameImplementation(t, uint32(gameType), f.impls.ZkDisputeGameImpl, nil)
 		f.seedGameImplementation(
 			t,
 			uint32(opcm.GameTypeSuperPermissioned),
@@ -557,6 +571,24 @@ func TestVerifyContinuationDeployment(t *testing.T) {
 		fixture := newContinuationVerificationFixture(t, opcm.GameTypeSuperCannonKona)
 		require.NoError(t, fixture.verify(t))
 		require.Zero(t, fixture.dci.CannonAbsolutePrestate)
+	})
+
+	t.Run("ZK_DISPUTE_GAME", func(t *testing.T) {
+		fixture := newContinuationVerificationFixture(t, opcm.GameTypeZKDisputeGame)
+		require.NoError(t, fixture.verify(t))
+		require.Equal(t, 1, fixture.backend.callsTo(fixture.backend.validator))
+	})
+
+	t.Run("ZK_DISPUTE_GAME rejects another implementation", func(t *testing.T) {
+		fixture := newContinuationVerificationFixture(t, opcm.GameTypeZKDisputeGame)
+		fixture.backend.set(
+			t,
+			fixture.expected.DisputeGameFactoryProxy,
+			continuationGameImplMethod,
+			[]any{uint32(opcm.GameTypeZKDisputeGame)},
+			common.Address{0xdd},
+		)
+		require.ErrorContains(t, fixture.verify(t), "initial game implementation")
 	})
 }
 

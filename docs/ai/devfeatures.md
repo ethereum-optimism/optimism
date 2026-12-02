@@ -120,7 +120,7 @@ Super-root migration has no parallel hardfork timestamp, and it is default-on in
 
 ## SP1 verifier selection (not dev-feature gated)
 
-ZK implementations are not behind a dev feature. Every implementations deploy includes `ZKDisputeGame` and `SP1PlonkAdapter`, so it always needs a raw SP1 verifier. Deploying them never enables ZK on a chain; that takes an `upgrade()`/`migrate()` game config, or op-deployer's `dangerousAdditionalDisputeGames` on a custom intent.
+ZK implementations are not behind a dev feature. Every implementations deploy includes `ZKDisputeGame` and `SP1PlonkAdapter`, so it always needs a raw SP1 verifier. Deploying them never enables ZK on a chain; that takes `respectedGameType = 10` on an initial deployment through op-deployer's `prepare`/`prestate`/`continue` (with `zkGameChallengerBond`, and the ZK absolute prestate as the selected prestate), an `upgrade()`/`migrate()` game config, or op-deployer's `dangerousAdditionalDisputeGames` on a custom intent.
 
 - Selection applies only when implementations are deployed. With a predeployed OPCM (`opcmAddress` set), `ValidateInputs` rejects `sp1Verifier`.
 - An explicit `--sp1-verifier-address` (bootstrap) or `globalDeployOverrides.sp1Verifier` (apply) always wins. Otherwise live deploys on Ethereum mainnet and Sepolia use `standard.SP1VerifierFor` (`op-deployer/pkg/deployer/standard/standard.go`), so bootstrap and apply cannot drift. On any other L1, op-deployer errors and asks for the verifier; `DeployImplementations` itself reverts without a verifier contract.

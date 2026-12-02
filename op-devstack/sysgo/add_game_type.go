@@ -2,12 +2,14 @@ package sysgo
 
 import (
 	"math/big"
+	"slices"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/devkeys"
 	gameTypes "github.com/ethereum-optimism/optimism/op-challenger/game/types"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
 	sharedchallenger "github.com/ethereum-optimism/optimism/op-devstack/shared/challenger"
+	"github.com/ethereum-optimism/optimism/op-e2e/e2eutils/intentbuilder"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/retry"
 	"github.com/ethereum-optimism/optimism/op-service/txintent/bindings"
@@ -16,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethTypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -195,13 +198,32 @@ func disputeGameConfigsForRuntime(t devtest.T, keys devkeys.Keys, l2ChainID eth.
 
 // ZKDisputeGameConfigForRuntime returns a ZKDisputeGameConfig for use in devstack/test environments.
 // AbsolutePrestate is a fixed dummy hash — ZK proofs are never verified in devstack.
+// The durations are the standard ones, which the StandardValidator requires of an initial deployment.
 func ZKDisputeGameConfigForRuntime() *opcm.ZKDisputeGameConfig {
 	return &opcm.ZKDisputeGameConfig{
 		AbsolutePrestate:     common.Hash{0x01}, // dummy for devstack, not validated at claim time
-		MaxChallengeDuration: 604800,            // 7 days
+		MaxChallengeDuration: 345600,            // 4 days
 		MaxProveDuration:     259200,            // 3 days
 		ChallengerBond:       new(big.Int).Set(defaultZKChallengerBond),
 	}
+}
+
+// zkIsInitialGame reports whether ZK_DISPUTE_GAME is the respected game and the only game type
+// the fixture configures. The chain is then deployed with it, with no OPCM upgrade afterward.
+func zkIsInitialGame(cfg PresetConfig) bool {
+	isOther := func(gameType gameTypes.GameType) bool { return gameType != gameTypes.ZKDisputeGameType }
+	return slices.Contains(cfg.RespectedGameTypes, gameTypes.ZKDisputeGameType) &&
+		!slices.ContainsFunc(cfg.AddedGameTypes, isOther) &&
+		!slices.ContainsFunc(cfg.RespectedGameTypes, isOther)
+}
+
+// withZKInitialGame makes ZK_DISPUTE_GAME the respected game of the initial deployment. op-deployer
+// deploys it with the standard durations, which ZKDisputeGameConfigForRuntime matches.
+func withZKInitialGame(_ devtest.T, _ devkeys.Keys, builder intentbuilder.Builder) {
+	zk := ZKDisputeGameConfigForRuntime()
+	builder.WithGlobalOverride("respectedGameType", uint32(gameTypes.ZKDisputeGameType))
+	builder.WithGlobalOverride("faultGameAbsolutePrestate", zk.AbsolutePrestate)
+	builder.WithGlobalOverride("zkGameChallengerBond", hexutil.EncodeBig(zk.ChallengerBond))
 }
 
 func PrestateForGameType(t devtest.CommonT, gameType gameTypes.GameType) common.Hash {

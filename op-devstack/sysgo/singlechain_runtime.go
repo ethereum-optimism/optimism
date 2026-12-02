@@ -174,6 +174,9 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		timeTravelClock = clock.NewAdvancingClock()
 		l1Clock = timeTravelClock
 	}
+	if zkIsInitialGame(cfg) {
+		cfg.DeployerOptions = append([]DeployerOption{withZKInitialGame}, cfg.DeployerOptions...)
+	}
 	var l1EL *L1Geth
 	var l1CL *L1CLNode
 	world := spec.BuildWorld(t, keys, cfg, func(l1Net *L1Network) (*L1Geth, *L1CLNode) {
@@ -189,7 +192,9 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		l2Batcher = startMinimalBatcher(t, keys, world.L2Network, l1EL, primary.CL, primary.EL, cfg.BatcherOptions...)
 	}
 
-	applyMinimalGameTypeOptions(t, keys, world.L1Network, world.L2Network, l1EL, cfg.AddedGameTypes, cfg.RespectedGameTypes)
+	if !zkIsInitialGame(cfg) {
+		applyMinimalGameTypeOptions(t, keys, world.L1Network, world.L2Network, l1EL, cfg.AddedGameTypes, cfg.RespectedGameTypes)
+	}
 
 	var l2Proposer *L2Proposer
 	if spec.StartProposer && !cfg.SkipHonestProposer {

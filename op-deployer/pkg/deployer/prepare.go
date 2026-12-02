@@ -605,6 +605,12 @@ func makePredictionInput(intent *state.Intent, st *state.State, chain *state.Cha
 	if err != nil {
 		return opcm.DeployOPChainInput{}, err
 	}
+	if opcm.GameType(proofParams.DisputeGameType) == opcm.GameTypeZKDisputeGame && proofParams.ZKChallengerBond().Sign() == 0 {
+		return opcm.DeployOPChainInput{}, fmt.Errorf(
+			"chain %s: ZK_DISPUTE_GAME requires a non-zero zkGameChallengerBond deploy override",
+			chain.ID.Hex(),
+		)
+	}
 
 	// Prediction runs against an already existing OPCM
 	placeholderRoles := state.ChainRoles{

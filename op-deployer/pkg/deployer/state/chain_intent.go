@@ -7,6 +7,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/holiman/uint256"
 
 	"github.com/ethereum-optimism/optimism/cannon/mipsevm/versions"
 	"github.com/ethereum-optimism/optimism/op-chain-ops/addresses"
@@ -48,6 +49,15 @@ type ChainProofParams struct {
 	ProofMaturityDelaySeconds               uint64      `json:"proofMaturityDelaySeconds" toml:"proofMaturityDelaySeconds"`
 	DisputeGameFinalityDelaySeconds         uint64      `json:"disputeGameFinalityDelaySeconds" toml:"disputeGameFinalityDelaySeconds"`
 	WithdrawalDelaySeconds                  uint64      `json:"faultGameWithdrawalDelay" toml:"faultGameWithdrawalDelay"`
+	// ZKGameChallengerBond is the challenger bond of an initial ZK_DISPUTE_GAME deployment, whose
+	// absolute prestate is DisputeAbsolutePrestate. Zero is unset. Additional dispute games do
+	// not read it: their ZK configuration is ZKDisputeGame.
+	ZKGameChallengerBond hexutil.U256 `json:"zkGameChallengerBond" toml:"zkGameChallengerBond"`
+}
+
+// ZKChallengerBond returns the ZK challenger bond, zero when unset.
+func (p ChainProofParams) ZKChallengerBond() *big.Int {
+	return (*uint256.Int)(&p.ZKGameChallengerBond).ToBig()
 }
 
 type AdditionalDisputeGame struct {

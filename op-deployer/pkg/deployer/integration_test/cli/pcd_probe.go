@@ -16,9 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// These lengths mirror LibGameArgs in packages/contracts-bedrock/src/dispute/lib/LibGameArgs.sol.
 const (
 	pcdPermissionlessGameArgsLength = 124
 	pcdSuperPermissionedArgsLength  = 40
+	pcdZKGameArgsLength             = 140
 )
 
 type pcdNamedAddress struct {
@@ -281,10 +283,14 @@ func (p pcdL1Probe) requireLiveGameConfiguration(
 		expected.disputeGameFactory,
 		blockNumber,
 	)
+	expectedArgsLength := pcdPermissionlessGameArgsLength
+	if expected.respectedGameType == opcm.GameTypeZKDisputeGame {
+		expectedArgsLength = pcdZKGameArgsLength
+	}
 	require.Lenf(
 		t,
 		respectedArgs,
-		pcdPermissionlessGameArgsLength,
+		expectedArgsLength,
 		"game type %d arguments have the wrong length for chain %s at factory %s at pinned L1 block %s",
 		expected.respectedGameType,
 		expected.chainID.Hex(),

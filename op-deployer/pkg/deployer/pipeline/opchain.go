@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strings"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/addresses"
 	"github.com/ethereum-optimism/optimism/op-service/jsonutil"
@@ -187,6 +188,8 @@ func initialGameTypeName(gameType uint32) string {
 		return "CANNON_KONA"
 	case opcm.GameTypeSuperCannonKona:
 		return "SUPER_CANNON_KONA"
+	case opcm.GameTypeZKDisputeGame:
+		return "ZK_DISPUTE_GAME"
 	default:
 		return "UNKNOWN"
 	}
@@ -200,8 +203,12 @@ type InitialDeployRequirements struct {
 
 // IsSuperGameType reports whether the initial game uses a super root.
 func IsSuperGameType(gameType uint32) bool {
-	return opcm.GameType(gameType) == opcm.GameTypeSuperCannonKona ||
-		opcm.GameType(gameType) == opcm.GameTypeSuperPermissioned
+	switch opcm.GameType(gameType) {
+	case opcm.GameTypeSuperCannonKona, opcm.GameTypeSuperPermissioned, opcm.GameTypeZKDisputeGame:
+		return true
+	default:
+		return false
+	}
 }
 
 // DeploymentUsesSuperRoots reports whether the starting anchors are SuperV1 roots over the
@@ -223,22 +230,22 @@ func DeploymentUsesSuperRoots(intent *state.Intent, st *state.State) (bool, erro
 	return false, nil
 }
 
-// ValidateInitialGameTypeSet rejects a mix of CANNON_KONA and
-// SUPER_CANNON_KONA initial games.
+// ValidateInitialGameTypeSet rejects a mix of CANNON_KONA and a permissionless super game
+// (SUPER_CANNON_KONA, ZK_DISPUTE_GAME) as initial games: a deployment has one anchor format.
 func ValidateInitialGameTypeSet(gameTypes []uint32) error {
 	hasCannonKona := false
-	hasSuperCannonKona := false
+	hasPermissionlessSuperGame := false
 	for _, gameType := range gameTypes {
 		switch opcm.GameType(gameType) {
 		case opcm.GameTypeCannonKona:
 			hasCannonKona = true
-		case opcm.GameTypeSuperCannonKona:
-			hasSuperCannonKona = true
+		case opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
+			hasPermissionlessSuperGame = true
 		}
 	}
 
-	if hasCannonKona && hasSuperCannonKona {
-		return fmt.Errorf("an intent cannot mix CANNON_KONA and SUPER_CANNON_KONA initial games")
+	if hasCannonKona && hasPermissionlessSuperGame {
+		return fmt.Errorf("an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games")
 	}
 	return nil
 }
@@ -247,7 +254,7 @@ func ValidateInitialGameTypeForOPCM(gameType uint32, requireSuperGame bool, opcm
 	var isSuperGame bool
 	switch opcm.GameType(gameType) {
 	case opcm.GameTypePermissionedCannon, opcm.GameTypeCannonKona:
-	case opcm.GameTypeSuperPermissioned, opcm.GameTypeSuperCannonKona:
+	case opcm.GameTypeSuperPermissioned, opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
 		isSuperGame = true
 	default:
 		return fmt.Errorf("unsupported initial dispute game type %d", gameType)
@@ -256,22 +263,23 @@ func ValidateInitialGameTypeForOPCM(gameType uint32, requireSuperGame bool, opcm
 		return nil
 	}
 
-	permissionless, permissioned := opcm.GameTypeCannonKona, opcm.GameTypePermissionedCannon
+	accepted := []opcm.GameType{opcm.GameTypeCannonKona, opcm.GameTypePermissionedCannon}
 	enabled := "disabled"
 	if requireSuperGame {
-		permissionless, permissioned = opcm.GameTypeSuperCannonKona, opcm.GameTypeSuperPermissioned
+		accepted = []opcm.GameType{opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame, opcm.GameTypeSuperPermissioned}
 		enabled = "enabled"
 	}
+	acceptedNames := make([]string, len(accepted))
+	for i, acceptedType := range accepted {
+		acceptedNames[i] = fmt.Sprintf("%s (%d)", initialGameTypeName(uint32(acceptedType)), acceptedType)
+	}
 	return fmt.Errorf(
-		"initial dispute game type %s (%d) is not deployable by the OPCM at %s: it has SUPER_ROOT_GAMES_MIGRATION %s, which accepts only %s (%d) or %s (%d)",
+		"initial dispute game type %s (%d) is not deployable by the OPCM at %s: it has SUPER_ROOT_GAMES_MIGRATION %s, which accepts only %s",
 		initialGameTypeName(gameType),
 		gameType,
 		opcmAddr,
 		enabled,
-		initialGameTypeName(uint32(permissionless)),
-		permissionless,
-		initialGameTypeName(uint32(permissioned)),
-		permissioned,
+		strings.Join(acceptedNames, " or "),
 	)
 }
 
@@ -280,7 +288,7 @@ func ResolveInitialDeployRequirements(gameType uint32) (InitialDeployRequirement
 	switch opcm.GameType(gameType) {
 	case opcm.GameTypePermissionedCannon, opcm.GameTypeSuperPermissioned:
 		return InitialDeployRequirements{}, nil
-	case opcm.GameTypeCannonKona, opcm.GameTypeSuperCannonKona:
+	case opcm.GameTypeCannonKona, opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
 		return InitialDeployRequirements{
 			Permissionless:   true,
 			RequiresPrestate: true,
@@ -457,7 +465,7 @@ func BuildDeployOPChainInput(
 	switch opcm.GameType(proofParams.DisputeGameType) {
 	case opcm.GameTypeCannonKona:
 		cannonAbsolutePrestate = opcm.PermissionedCannonFallbackPrestatePlaceholder
-	case opcm.GameTypeSuperCannonKona, opcm.GameTypeSuperPermissioned:
+	case opcm.GameTypeSuperCannonKona, opcm.GameTypeSuperPermissioned, opcm.GameTypeZKDisputeGame:
 		cannonAbsolutePrestate = common.Hash{}
 	case opcm.GameTypePermissionedCannon:
 		cannonAbsolutePrestate = proofParams.DisputeAbsolutePrestate
@@ -485,6 +493,9 @@ func BuildDeployOPChainInput(
 		DisputeClockExtension:           proofParams.DisputeClockExtension,   // 3 hours (input in seconds)
 		DisputeMaxClockDuration:         proofParams.DisputeMaxClockDuration, // 3.5 days (input in seconds)
 		AllowCustomDisputeParameters:    proofParams.DangerouslyAllowCustomDisputeParameters,
+		ZkMaxChallengeDuration:          standard.ZKGameMaxChallengeDuration,
+		ZkMaxProveDuration:              standard.ZKGameMaxProveDuration,
+		ZkChallengerBond:                proofParams.ZKChallengerBond(),
 		OperatorFeeScalar:               chain.OperatorFeeScalar,
 		OperatorFeeConstant:             chain.OperatorFeeConstant,
 		SuperchainConfig:                superchainConfig,

@@ -244,6 +244,17 @@ func (v *continuationVerifier) resolveGameMode() (continuationGameMode, error) {
 		mode.fallbackGameType = &fallback
 		mode.fallbackImplementation = v.expected.PermissionedDisputeGameImpl
 		mode.permissionless = true
+	case opcm.GameTypeZKDisputeGame:
+		// The ZK implementation is shared by every chain of the OPCM and has no ChainState field.
+		implementations, err := readContinuationOPCMImplementations(v.ctx, v.backend, v.dci.Opcm)
+		if err != nil {
+			return continuationGameMode{}, fmt.Errorf("failed to read pinned OPCM implementations: %w", err)
+		}
+		fallback := uint32(opcm.GameTypeSuperPermissioned)
+		mode.respectedImplementation = implementations.ZkDisputeGameImpl
+		mode.fallbackGameType = &fallback
+		mode.fallbackImplementation = v.expected.PermissionedDisputeGameImpl
+		mode.permissionless = true
 	default:
 		return continuationGameMode{}, fmt.Errorf(
 			"initial game type mismatch: expected a supported value from frozen DeployOPChainInput, observed %d",
@@ -836,19 +847,25 @@ func standardValidatorInput(
 	contracts addresses.OpChainContracts,
 ) opcm.StandardValidatorInput {
 	gameType := opcm.GameType(dci.DisputeGameType)
-	useDevInput := gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona
-	// ZKPrestate stays zero: deploy() never registers ZK_DISPUTE_GAME, so a fresh chain has none.
+	isZK := gameType == opcm.GameTypeZKDisputeGame
+	// The selected prestate of a ZK deployment is the verification key, not a Kona prestate.
+	var cannonKonaPrestate, zkPrestate common.Hash
+	if isZK {
+		zkPrestate = dci.DisputeAbsolutePrestate
+	} else {
+		cannonKonaPrestate = dci.DisputeAbsolutePrestate
+	}
 	return opcm.StandardValidatorInput{
 		SystemConfig:        contracts.SystemConfigProxy,
 		AbsolutePrestate:    dci.DisputeAbsolutePrestate,
 		CannonPrestate:      dci.CannonAbsolutePrestate,
-		CannonKonaPrestate:  dci.DisputeAbsolutePrestate,
-		ZKPrestate:          common.Hash{},
+		CannonKonaPrestate:  cannonKonaPrestate,
+		ZKPrestate:          zkPrestate,
 		L2ChainID:           dci.L2ChainId,
 		Proposer:            dci.Proposer,
 		L1PAOMultisig:       dci.OpChainProxyAdminOwner,
 		Challenger:          dci.Challenger,
-		UseDevFeaturesInput: useDevInput,
+		UseDevFeaturesInput: isZK || gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona,
 		// CHECK-OP2-125 verifies the hook address.
 		BridgeHookConfigured: dci.BridgeHook != (common.Address{}),
 	}

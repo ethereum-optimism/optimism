@@ -171,6 +171,7 @@ func Test_makeDCI_RejectsPermissionlessGameType(t *testing.T) {
 	}{
 		{name: "CANNON_KONA", gameType: opcm.GameTypeCannonKona},
 		{name: "SUPER_CANNON_KONA", gameType: opcm.GameTypeSuperCannonKona},
+		{name: "ZK_DISPUTE_GAME", gameType: opcm.GameTypeZKDisputeGame},
 	}
 
 	for _, tt := range tests {
@@ -264,11 +265,6 @@ func Test_makeDCI_RejectsInvalidInitialGameTypeBeforePermissionlessHandling(t *t
 			name:     "CANNON",
 			gameType: uint32(opcm.GameTypeCannon),
 			wantErr:  "unsupported initial dispute game type 0",
-		},
-		{
-			name:     "ZK_DISPUTE_GAME",
-			gameType: uint32(opcm.GameTypeZKDisputeGame),
-			wantErr:  "unsupported initial dispute game type 10",
 		},
 		{
 			name:     "unknown",
@@ -387,6 +383,11 @@ func TestBuildContinuationDCI_PermissionlessInputs(t *testing.T) {
 			gameType:         opcm.GameTypeSuperCannonKona,
 			expectedFallback: common.Hash{},
 		},
+		{
+			name:             "ZK_DISPUTE_GAME",
+			gameType:         opcm.GameTypeZKDisputeGame,
+			expectedFallback: common.Hash{},
+		},
 	}
 
 	for _, tt := range tests {
@@ -414,6 +415,18 @@ func TestBuildContinuationDCI_PermissionlessInputs(t *testing.T) {
 			require.Nil(t, st.SuperchainDeployment)
 		})
 	}
+}
+
+func TestBuildContinuationDCI_ZKGameParams(t *testing.T) {
+	chainID := common.HexToHash("0x0300")
+	_, chain, st := continuationDCITestInputs(chainID, opcm.GameTypeZKDisputeGame)
+	chain.DeployOverrides["zkGameChallengerBond"] = "0xde0b6b3a7640000"
+
+	got, err := BuildContinuationDCI(chainID, st)
+	require.NoError(t, err)
+	require.Equal(t, standard.ZKGameMaxChallengeDuration, got.ZkMaxChallengeDuration)
+	require.Equal(t, standard.ZKGameMaxProveDuration, got.ZkMaxProveDuration)
+	require.Equal(t, big.NewInt(1e18), got.ZkChallengerBond)
 }
 
 func TestBuildContinuationDCI_PermissionedInputs(t *testing.T) {
@@ -890,7 +903,10 @@ func TestResolveInitialDeployRequirements(t *testing.T) {
 		{
 			name:     "ZK_DISPUTE_GAME",
 			gameType: uint32(opcm.GameTypeZKDisputeGame),
-			wantErr:  "unsupported initial dispute game type 10",
+			want: InitialDeployRequirements{
+				Permissionless:   true,
+				RequiresPrestate: true,
+			},
 		},
 		{
 			name:     "unknown",
@@ -928,6 +944,7 @@ func TestValidateInitialGameTypeForOPCM(t *testing.T) {
 		{opcm.GameTypeCannonKona, false},
 		{opcm.GameTypeSuperPermissioned, true},
 		{opcm.GameTypeSuperCannonKona, true},
+		{opcm.GameTypeZKDisputeGame, true},
 	}
 	for _, tt := range tests {
 		t.Run(initialGameTypeName(uint32(tt.gameType)), func(t *testing.T) {
@@ -942,7 +959,7 @@ func TestValidateInitialGameTypeForOPCM(t *testing.T) {
 				require.ErrorContains(t, err, "CANNON_KONA (8) or PERMISSIONED_CANNON (1)")
 			} else {
 				require.ErrorContains(t, err, "SUPER_ROOT_GAMES_MIGRATION enabled")
-				require.ErrorContains(t, err, "SUPER_CANNON_KONA (9) or SUPER_PERMISSIONED (5)")
+				require.ErrorContains(t, err, "SUPER_CANNON_KONA (9) or ZK_DISPUTE_GAME (10) or SUPER_PERMISSIONED (5)")
 			}
 		})
 	}
@@ -981,7 +998,23 @@ func TestValidateInitialGameTypeSet(t *testing.T) {
 				uint32(opcm.GameTypeCannonKona),
 				uint32(opcm.GameTypeSuperCannonKona),
 			},
-			wantErr: "an intent cannot mix CANNON_KONA and SUPER_CANNON_KONA initial games",
+			wantErr: "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games",
+		},
+		{
+			name: "CANNON_KONA alongside ZK_DISPUTE_GAME",
+			gameTypes: []uint32{
+				uint32(opcm.GameTypeCannonKona),
+				uint32(opcm.GameTypeZKDisputeGame),
+			},
+			wantErr: "an intent cannot mix CANNON_KONA with SUPER_CANNON_KONA or ZK_DISPUTE_GAME initial games",
+		},
+		{
+			// Both use SuperV1 anchors.
+			name: "SUPER_CANNON_KONA alongside ZK_DISPUTE_GAME",
+			gameTypes: []uint32{
+				uint32(opcm.GameTypeSuperCannonKona),
+				uint32(opcm.GameTypeZKDisputeGame),
+			},
 		},
 		{
 			// Allowed: the OPCM bit promotes the permissioned chain to SUPER_PERMISSIONED.
@@ -1015,6 +1048,7 @@ func TestIsSuperGameType(t *testing.T) {
 		{name: "CANNON_KONA", gameType: opcm.GameTypeCannonKona, expected: false},
 		{name: "PERMISSIONED_CANNON", gameType: opcm.GameTypePermissionedCannon, expected: false},
 		{name: "SUPER_PERMISSIONED", gameType: opcm.GameTypeSuperPermissioned, expected: true},
+		{name: "ZK_DISPUTE_GAME", gameType: opcm.GameTypeZKDisputeGame, expected: true},
 	}
 
 	for _, tt := range tests {
@@ -1049,6 +1083,11 @@ func TestBuildDeployOPChainInputCannonAbsolutePrestate(t *testing.T) {
 		{
 			name:     "SUPER_PERMISSIONED leaves unread field zero",
 			gameType: opcm.GameTypeSuperPermissioned,
+			want:     common.Hash{},
+		},
+		{
+			name:     "ZK_DISPUTE_GAME leaves unread field zero",
+			gameType: opcm.GameTypeZKDisputeGame,
 			want:     common.Hash{},
 		},
 	}
@@ -1232,6 +1271,9 @@ func TestDeployOPChain_WithForge(t *testing.T) {
 		DisputeClockExtension:           standard.DisputeClockExtension,
 		DisputeMaxClockDuration:         standard.DisputeMaxClockDuration,
 		AllowCustomDisputeParameters:    false,
+		ZkMaxChallengeDuration:          0,
+		ZkMaxProveDuration:              0,
+		ZkChallengerBond:                new(big.Int),
 		OperatorFeeScalar:               0,
 		OperatorFeeConstant:             0,
 		SuperchainConfig:                st.SuperchainDeployment.SuperchainConfigProxy,

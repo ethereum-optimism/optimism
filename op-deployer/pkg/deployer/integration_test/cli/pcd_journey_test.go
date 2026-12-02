@@ -40,6 +40,15 @@ func TestCLIPCDJourney(t *testing.T) {
 			fallbackGameType:           opcm.GameTypeSuperPermissioned,
 			expectedContinueNonceDelta: 2,
 		},
+		{
+			// The prestate of a ZK game is a verification key, which this test never checks a
+			// proof against, so the row commits the same hash as the Kona rows.
+			name:                       "singleton-zk",
+			chainIDs:                   []common.Hash{uint256.NewInt(1).Bytes32()},
+			respectedGameType:          opcm.GameTypeZKDisputeGame,
+			fallbackGameType:           opcm.GameTypeSuperPermissioned,
+			expectedContinueNonceDelta: 1,
+		},
 	}
 
 	for _, row := range rows {
@@ -104,6 +113,11 @@ func TestCLIPCDJourney(t *testing.T) {
 			for _, chainID := range row.chainIDs {
 				preparedChain, err := prepared.PreparedDeployment.Chain(chainID)
 				require.NoError(t, err)
+				// The ZK implementation is shared by every chain of the OPCM and has no per-chain field.
+				respectedGameImplementation := preparedChain.FaultDisputeGameImpl
+				if row.respectedGameType == opcm.GameTypeZKDisputeGame {
+					respectedGameImplementation = prepared.ImplementationsDeployment.ZkDisputeGameImpl
+				}
 				liveChains = append(liveChains, pcdLiveChainExpectation{
 					chainID:                       chainID,
 					portal:                        preparedChain.OptimismPortalProxy,
@@ -111,7 +125,7 @@ func TestCLIPCDJourney(t *testing.T) {
 					anchorStateRegistry:           preparedChain.AnchorStateRegistryProxy,
 					respectedGameType:             row.respectedGameType,
 					fallbackGameType:              row.fallbackGameType,
-					respectedGameImplementation:   preparedChain.FaultDisputeGameImpl,
+					respectedGameImplementation:   respectedGameImplementation,
 					fallbackGameImplementation:    preparedChain.PermissionedDisputeGameImpl,
 					respectedGameAbsolutePrestate: prestate,
 					startingProposalRoot:          expectedProposal,
