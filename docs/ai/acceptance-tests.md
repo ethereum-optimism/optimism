@@ -34,12 +34,17 @@ The `just test` target builds deps, then runs `go test -count=1 -timeout 30m` wi
 cd op-acceptance-tests && RUST_JIT_BUILD=1 mise exec -- just acceptance-test
 ```
 
-Runs all test packages with gotestsum, structured logging, and bounded parallelism.
+Runs all test packages with gotestsum, structured logging, and bounded parallelism. To run only
+some packages the same way, name them in `ACCEPTANCE_TEST_PACKAGES` (space-separated, relative to
+the repo root):
+
+```bash
+cd op-acceptance-tests && ACCEPTANCE_TEST_PACKAGES="./op-acceptance-tests/tests/lokahi/..." RUST_JIT_BUILD=1 mise exec -- just acceptance-test
+```
 
 ### Selecting the L2 Clients
 
-Every run covers the whole `./op-acceptance-tests/tests/...` tree; there is no per-package
-subset target. The L2 EL is always op-reth. The L2 CL is chosen by `DEVSTACK_L2CL_KIND`, read
+The L2 EL is always op-reth. The L2 CL is chosen by `DEVSTACK_L2CL_KIND`, read
 in `op-devstack/sysgo/mixed_runtime.go`: `op-node` (the default), `kona-node`, or `op-reth` (kona
 running inside the op-reth EL process).
 
