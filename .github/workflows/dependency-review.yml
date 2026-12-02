@@ -6,7 +6,7 @@ on:
 
 jobs:
   dependency-review:
-    uses: ethereum-optimism/factory/.github/workflows/dependency-review.yaml@ed703fcc960cbe3f16c3844db11143a33b01b33b
+    uses: ethereum-optimism/factory/.github/workflows/dependency-review.yaml@00f27a02f5112da201a1ad4491f3d7379fb0bbc5
     with:
       config-file: .github/dependency-review-config.yml
     permissions:

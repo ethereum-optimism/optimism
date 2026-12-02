@@ -413,8 +413,8 @@ func startConductorNode(
 		ExecutionRPC:            l2EL.UserRPC(),
 		Paused:                  paused,
 		HealthCheck:             healthCheck,
-		RollupCfg:               *l2Net.rollupCfg,
 		RPCEnableProxy:          true,
+		HTTPBodyLimitMB:         5,
 		LogConfig: logcli.CLIConfig{
 			Level:  log.LevelInfo,
 			Format: log.FormatText,

@@ -1,49 +1,37 @@
-use super::{DelegateDerivationActor, SyncStatusSource, actor::DERIVATION_DELEGATE_POLL_INTERVAL};
+use super::{
+    DelegateDerivationActor,
+    actor::DERIVATION_DELEGATE_POLL_INTERVAL,
+    test_utils::{ScriptedDelegate, SyncStatusReply, sync_status},
+};
 use crate::{DerivationActorRequest, EngineActorRequest, NodeActor, QueuedDerivationEngineClient};
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
-use async_trait::async_trait;
 use kona_derive::test_utils::TestChainProvider;
 use kona_engine::{
-    ConsolidateInput, DelegatedHeads, EngineState, EngineSyncState, EngineSyncStateUpdate,
-    FinalizeBlockId,
+    ConsolidateInput, EngineState, EngineSyncState, EngineSyncStateUpdate, FinalizeBlockId,
+    SourceSafeHeads,
 };
 use kona_protocol::{BlockInfo, L2BlockInfo, SyncStatus};
 use rstest::rstest;
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
     time::{self, Instant},
 };
 
+type HarnessActor =
+    DelegateDerivationActor<QueuedDerivationEngineClient, ScriptedDelegate, TestChainProvider>;
+
 const SAFE_ORIGIN: u64 = 1;
 const FINALIZED_ORIGIN: u64 = 2;
 const CURRENT_L1: u64 = 3;
 
-type SyncStatusReply = Result<SyncStatus, &'static str>;
-
-/// Answers each sync status poll with the next scripted reply, after its delay.
-#[derive(Debug)]
-struct ScriptedDelegate(Mutex<VecDeque<(Duration, SyncStatusReply)>>);
-
-#[async_trait]
-impl SyncStatusSource for ScriptedDelegate {
-    type Error = &'static str;
-
-    async fn sync_status(&self) -> SyncStatusReply {
-        let (delay, reply) =
-            self.0.lock().unwrap().pop_front().expect("unexpected sync status poll");
-        time::sleep(delay).await;
-        reply
-    }
-}
-
 /// A delegate actor over a canonical L1 chain, with the engine requests it sends and the
 /// `current_l1` it publishes.
 struct Harness {
-    actor:
-        DelegateDerivationActor<QueuedDerivationEngineClient, ScriptedDelegate, TestChainProvider>,
+    actor: HarnessActor,
     current_l1: watch::Receiver<Option<BlockInfo>>,
+    delegate: ScriptedDelegate,
     derivation_requests: mpsc::Sender<DerivationActorRequest>,
     engine_requests: mpsc::Receiver<EngineActorRequest>,
     engine_state: watch::Sender<EngineState>,
@@ -51,13 +39,17 @@ struct Harness {
 
 impl Harness {
     fn new(replies: impl IntoIterator<Item = SyncStatusReply>) -> Self {
-        Self::with_delayed_replies(replies.into_iter().map(|reply| (Duration::ZERO, reply)))
+        Self::with_delegate(ScriptedDelegate::strict(replies))
     }
 
     /// A harness whose delegate answers each poll with its reply after the reply's delay.
     fn with_delayed_replies(
         replies: impl IntoIterator<Item = (Duration, SyncStatusReply)>,
     ) -> Self {
+        Self::with_delegate(ScriptedDelegate::strict_delayed(replies))
+    }
+
+    fn with_delegate(delegate: ScriptedDelegate) -> Self {
         let mut l1 = TestChainProvider::default();
         for number in [SAFE_ORIGIN, FINALIZED_ORIGIN, CURRENT_L1] {
             l1.insert_block(number, canonical_l1_block(number));
@@ -66,15 +58,15 @@ impl Harness {
         let (engine_request_tx, engine_requests) = mpsc::channel(8);
         let (current_l1_tx, current_l1) = watch::channel(None);
         let (engine_state, engine_state_rx) = watch::channel(EngineState::default());
-        let actor = DelegateDerivationActor::new(
+        let actor = HarnessActor::new(
             QueuedDerivationEngineClient::new(engine_request_tx),
             derivation_request_rx,
-            ScriptedDelegate(Mutex::new(replies.into_iter().collect())),
+            delegate.clone(),
             l1,
             current_l1_tx,
             engine_state_rx,
         );
-        Self { actor, current_l1, derivation_requests, engine_requests, engine_state }
+        Self { actor, current_l1, delegate, derivation_requests, engine_requests, engine_state }
     }
 
     async fn complete_engine_sync(&mut self) {
@@ -114,37 +106,40 @@ impl Harness {
     }
 }
 
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.delegate.assert_finished();
+        }
+    }
+}
+
 /// The parts of an engine request that the delegate actor decides.
 #[derive(Debug, PartialEq, Eq)]
 enum Forwarded {
     Finalized(FinalizeBlockId),
-    Heads(Box<DelegatedHeads>),
     Other(String),
+    Safe(Box<SourceSafeHeads>),
 }
 
 impl From<EngineActorRequest> for Forwarded {
     fn from(request: EngineActorRequest) -> Self {
         match request {
             EngineActorRequest::ProcessFinalizedL2Block(finalized) => Self::Finalized(*finalized),
-            EngineActorRequest::ProcessSafeL2Signal(ConsolidateInput::Delegated(heads)) => {
-                Self::Heads(heads)
+            EngineActorRequest::ProcessSafeL2Signal(ConsolidateInput::Followed(heads)) => {
+                Self::Safe(heads)
             }
             other => Self::Other(format!("{other:?}")),
         }
     }
 }
 
-/// What one poll of `status` forwards: its local-safe and safe heads, with the safe head standing
-/// in for both where the delegate reports no local-safe head, then the finalized block pinned by
-/// hash.
+/// What one poll of `status` forwards: the safe heads, then the finalized block pinned by hash.
 fn forwarded_for(status: &SyncStatus) -> Vec<Forwarded> {
-    let local_safe = if status.local_safe_l2 == L2BlockInfo::default() {
-        status.safe_l2
-    } else {
-        status.local_safe_l2
-    };
     vec![
-        Forwarded::Heads(Box::new(DelegatedHeads { local_safe, safe: status.safe_l2 })),
+        Forwarded::Safe(Box::new(
+            SourceSafeHeads::new(status.local_safe_l2, status.safe_l2).unwrap(),
+        )),
         Forwarded::Finalized(FinalizeBlockId::ByHash(status.finalized_l2.block_info.id())),
     ]
 }
@@ -170,18 +165,17 @@ fn l2_block(number: u64, l1_origin: u64) -> L2BlockInfo {
     }
 }
 
-/// A sync status whose safe origin, finalized origin and `current_l1` are all canonical.
+/// A sync status whose safe origin, finalized origin and `current_l1` are all canonical, with an
+/// unsafe head above its safe heads.
 fn delegate_status() -> SyncStatus {
     SyncStatus {
-        current_l1: canonical_l1_block(CURRENT_L1),
-        current_l1_finalized: BlockInfo::default(),
-        finalized_l1: BlockInfo::default(),
-        finalized_l2: l2_block(15, FINALIZED_ORIGIN),
-        head_l1: BlockInfo::default(),
-        local_safe_l2: l2_block(20, SAFE_ORIGIN),
-        safe_l1: BlockInfo::default(),
-        safe_l2: l2_block(20, SAFE_ORIGIN),
         unsafe_l2: l2_block(25, SAFE_ORIGIN),
+        ..sync_status(
+            canonical_l1_block(CURRENT_L1),
+            l2_block(20, SAFE_ORIGIN),
+            l2_block(20, SAFE_ORIGIN),
+            l2_block(15, FINALIZED_ORIGIN),
+        )
     }
 }
 
@@ -232,6 +226,9 @@ async fn first_poll_rejects_status_behind_engine_finality(
 
     assert_eq!(harness.forwarded(), forwarded_if(accepted, &status));
     assert_eq!(harness.current_l1.borrow().is_some(), accepted);
+    // Only a finalized block above the engine's needs the delegate's block at that height.
+    let expected_lookups = u32::from(finalized_l2.block_info.number > 15);
+    assert_eq!(harness.delegate.block_lookups(), expected_lookups);
 }
 
 /// Once the engine applies a forwarded finalized block, a status whose finalized block is behind
@@ -283,11 +280,133 @@ async fn poll_accepts_status_after_engine_skipped_forwarded_finality(
     assert_eq!(harness.forwarded(), forwarded_for(&canonical_status));
 }
 
+/// A delegate whose finalized block is above the engine's is asked for its block at the engine's
+/// finalized height. With the engine's finalized block there, its status is forwarded. With
+/// another block there, its chain forked below the engine's finality, and its status is rejected
+/// whole before the execution layer can make its head canonical. When it cannot serve the block,
+/// its status is forwarded for the execution layer to judge.
+#[rstest]
+#[case::on_the_engine_chain(Some(l2_block(15, FINALIZED_ORIGIN)), true)]
+#[case::forked_below_engine_finality(Some(conflicting(l2_block(15, FINALIZED_ORIGIN))), false)]
+#[case::lookup_failed(None, true)]
+#[tokio::test(start_paused = true)]
+async fn poll_checks_the_delegate_chain_at_the_engine_finalized_height(
+    #[case] delegate_block_at_engine_finality: Option<L2BlockInfo>,
+    #[case] accepted: bool,
+) {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone())]);
+    if let Some(block) = delegate_block_at_engine_finality {
+        harness.delegate.has_block(block.block_info.id());
+    }
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_if(accepted, &status));
+    assert_eq!(harness.current_l1.borrow().is_some(), accepted);
+    assert_eq!(harness.delegate.block_lookups(), 1);
+}
+
+/// A block's ancestors never change, so a delegate is asked once for each finalized block it
+/// reports above the engine's finalized head, not on every poll.
+#[tokio::test(start_paused = true)]
+async fn delegate_is_asked_once_for_each_finalized_block() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let next_status = with_finalized_l2(l2_block(17, FINALIZED_ORIGIN));
+    let mut harness =
+        Harness::new([Ok(status.clone()), Ok(status.clone()), Ok(next_status.clone())]);
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    for _ in 0..2 {
+        harness.actor.step().await.unwrap();
+        assert_eq!(harness.forwarded(), forwarded_for(&status));
+        assert_eq!(harness.delegate.block_lookups(), 1);
+    }
+
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&next_status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// A proof covers the engine's finalized block it was made for. After a reset lowers that block
+/// from 15 to 14, as when the execution layer's finalized label lags the engine's, the same
+/// delegate finalized block is looked up again, at the new height.
+#[tokio::test(start_paused = true)]
+async fn lowered_engine_finality_is_checked_again() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone()), Ok(status.clone())]);
+    harness.delegate.has_block(l2_block(14, FINALIZED_ORIGIN).block_info.id());
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 1);
+
+    harness.publish_engine_sync_state(engine_finalized_at(l2_block(14, FINALIZED_ORIGIN)));
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// A delegate on a chain without the engine's finalized block is asked again on every poll, so
+/// its status is forwarded as soon as it is back on the engine's chain.
+#[tokio::test(start_paused = true)]
+async fn delegate_back_on_the_engine_chain_is_forwarded_again() {
+    let status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(status.clone()), Ok(status.clone())]);
+    harness.delegate.has_block(conflicting(l2_block(15, FINALIZED_ORIGIN)).block_info.id());
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), Vec::new());
+
+    harness.delegate.has_block(l2_block(15, FINALIZED_ORIGIN).block_info.id());
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&status));
+    assert_eq!(harness.delegate.block_lookups(), 2);
+}
+
+/// Behind a load balancer, backend A, on a chain forked below the engine's finalized block 15,
+/// answers the status polls, while backend B, on the engine's chain, answers the lookups at 15.
+/// A lookup that B answers proves nothing about A's chain, so A's status is never forwarded, and
+/// no poll skips the lookup on the strength of an earlier one. B's own status, which comes with
+/// its answer, is forwarded instead.
+#[tokio::test(start_paused = true)]
+async fn status_from_a_backend_off_the_engine_chain_is_never_forwarded() {
+    let forked_status = SyncStatus {
+        unsafe_l2: conflicting(l2_block(25, SAFE_ORIGIN)),
+        ..sync_status(
+            canonical_l1_block(CURRENT_L1),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(20, SAFE_ORIGIN)),
+            conflicting(l2_block(16, FINALIZED_ORIGIN)),
+        )
+    };
+    let healthy_status = with_finalized_l2(l2_block(16, FINALIZED_ORIGIN));
+    let mut harness = Harness::new([Ok(forked_status.clone()), Ok(forked_status)]);
+    harness.delegate.has_block_reporting(
+        l2_block(15, FINALIZED_ORIGIN).block_info.id(),
+        healthy_status.clone(),
+    );
+    harness.complete_engine_sync_with(engine_finalized_at(l2_block(15, FINALIZED_ORIGIN))).await;
+
+    for lookups in 1..=2 {
+        harness.actor.step().await.unwrap();
+
+        assert_eq!(harness.forwarded(), forwarded_for(&healthy_status));
+        assert_eq!(harness.delegate.block_lookups(), lookups);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DelegateReply {
     CurrentL1NotCanonical,
     FetchFailed,
     FinalizedOriginNotCanonical,
+    LocalSafeOriginNotCanonical,
     SafeOriginNotCanonical,
     Valid,
 }
@@ -304,6 +423,9 @@ impl DelegateReply {
             }
             Self::FinalizedOriginNotCanonical => {
                 status.finalized_l2.l1_origin = non_canonical(status.finalized_l2.l1_origin)
+            }
+            Self::LocalSafeOriginNotCanonical => {
+                status.local_safe_l2.l1_origin = non_canonical(status.local_safe_l2.l1_origin)
             }
             Self::SafeOriginNotCanonical => {
                 status.safe_l2.l1_origin = non_canonical(status.safe_l2.l1_origin)
@@ -333,6 +455,7 @@ async fn polls_wait_for_engine_sync_completion() {
 #[rstest]
 #[case::valid(DelegateReply::Valid, true)]
 #[case::fetch_failed(DelegateReply::FetchFailed, false)]
+#[case::local_safe_origin_not_canonical(DelegateReply::LocalSafeOriginNotCanonical, false)]
 #[case::safe_origin_not_canonical(DelegateReply::SafeOriginNotCanonical, false)]
 #[case::finalized_origin_not_canonical(DelegateReply::FinalizedOriginNotCanonical, false)]
 #[case::current_l1_not_canonical(DelegateReply::CurrentL1NotCanonical, false)]
@@ -426,8 +549,35 @@ async fn poll_rejects_status_with_labels_out_of_order(
     assert_eq!(harness.current_l1.borrow().is_some(), accepted);
 }
 
+/// The delegate's local-safe and cross-safe heads are forwarded as separate labels, so a cross-safe
+/// head that lags the local-safe head under interop is not raised to it, and before interop both
+/// carry the same block.
+#[rstest]
+#[case::pre_interop(20, 20)]
+#[case::cross_safe_lags_local_safe(18, 20)]
+#[tokio::test(start_paused = true)]
+async fn poll_forwards_local_safe_and_cross_safe_heads_separately(
+    #[case] safe: u64,
+    #[case] local_safe: u64,
+) {
+    let status = SyncStatus {
+        local_safe_l2: l2_block(local_safe, SAFE_ORIGIN),
+        safe_l2: l2_block(safe, SAFE_ORIGIN),
+        ..delegate_status()
+    };
+    let mut harness = Harness::new([Ok(status.clone())]);
+    harness.complete_engine_sync().await;
+
+    harness.actor.step().await.unwrap();
+
+    let expected_heads =
+        SourceSafeHeads::new(l2_block(local_safe, SAFE_ORIGIN), l2_block(safe, SAFE_ORIGIN))
+            .unwrap();
+    assert_eq!(harness.forwarded()[0], Forwarded::Safe(Box::new(expected_heads)));
+}
+
 /// A zero local safe head is a label the delegate has not derived or does not report, so it does
-/// not put the safe head out of order, and the safe head stands in for it.
+/// not put the safe head out of order and the status is forwarded.
 #[tokio::test(start_paused = true)]
 async fn unreported_local_safe_head_does_not_order_the_labels() {
     let status = SyncStatus { local_safe_l2: L2BlockInfo::default(), ..delegate_status() };
@@ -436,15 +586,8 @@ async fn unreported_local_safe_head_does_not_order_the_labels() {
 
     harness.actor.step().await.unwrap();
 
-    let forwarded = harness.forwarded();
-    assert_eq!(
-        forwarded[0],
-        Forwarded::Heads(Box::new(DelegatedHeads {
-            local_safe: status.safe_l2,
-            safe: status.safe_l2
-        }))
-    );
-    assert_eq!(forwarded, forwarded_for(&status));
+    let reported_as_safe = SyncStatus { local_safe_l2: status.safe_l2, ..status };
+    assert_eq!(harness.forwarded(), forwarded_for(&reported_as_safe));
 }
 
 /// An engine sync state with consistent labels: unsafe at 30, safe at `safe`, finalized at 15.
@@ -462,7 +605,7 @@ fn finalized_only(status: &SyncStatus) -> Vec<Forwarded> {
     vec![Forwarded::Finalized(FinalizeBlockId::ByHash(status.finalized_l2.block_info.id()))]
 }
 
-/// A safe head behind the engine's is forwarded once while the execution layer applied the
+/// Safe heads behind the engine's are forwarded once while the execution layer applied the
 /// engine's forkchoice, since the engine's answer to it cannot change; finalized still goes out
 /// on every poll. A moved engine safe head, or an execution layer that did not apply the last
 /// forkchoice, sends it again.
@@ -471,7 +614,7 @@ fn finalized_only(status: &SyncStatus) -> Vec<Forwarded> {
 #[case::el_not_applied(false, 25, forwarded_for)]
 #[case::engine_safe_moved(true, 26, forwarded_for)]
 #[tokio::test(start_paused = true)]
-async fn lagging_safe_head_is_forwarded_once_per_engine_view(
+async fn lagging_safe_heads_are_forwarded_once_per_engine_view(
     #[case] el_applied_last_forkchoice: bool,
     #[case] engine_safe_on_second_poll: u64,
     #[case] second_poll_forwards: fn(&SyncStatus) -> Vec<Forwarded>,

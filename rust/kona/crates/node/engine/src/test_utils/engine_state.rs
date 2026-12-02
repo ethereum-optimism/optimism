@@ -3,7 +3,10 @@ use alloy_eips::BlockNumHash;
 use alloy_primitives::{B256, b256};
 use kona_protocol::{BlockInfo, L2BlockInfo};
 
-/// Builder for creating test `EngineState` instances with sensible defaults
+/// Builder for creating test `EngineState` instances with sensible defaults.
+///
+/// An unset local-safe head equals the safe head, as on every chain before interop; tests of the
+/// local-safe and safe labels apart set it with [`Self::with_local_safe_head`].
 #[derive(Debug)]
 pub struct TestEngineStateBuilder {
     unsafe_head: L2BlockInfo,
@@ -81,7 +84,6 @@ impl TestEngineStateBuilder {
     }
 
     /// Sets whether the execution layer applied the last forkchoice update.
-    #[allow(dead_code)]
     pub const fn with_el_applied_last_forkchoice(mut self, applied: bool) -> Self {
         self.el_applied_last_forkchoice = applied;
         self

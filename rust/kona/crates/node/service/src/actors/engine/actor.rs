@@ -22,6 +22,13 @@ use tokio::{
 #[path = "queue_tests.rs"]
 mod queue_tests;
 
+/// The delay before the first retry after a dependency failure; a clean drain resets the backoff
+/// to it.
+pub(crate) const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// The cap on the doubling retry delay, keeping recovery responsive.
+pub(crate) const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
+
 /// A finality input of the [`EngineActor`].
 #[derive(Debug)]
 enum FinalityUpdate {
@@ -110,7 +117,7 @@ where
             reset_pending: false,
             reset_waiters: Vec::new(),
             retry_at: Instant::now(),
-            retry_delay: Duration::from_millis(100),
+            retry_delay: INITIAL_RETRY_DELAY,
             denied: DeniedBlocks::none(),
             denied_sender: None,
             verifier_finality: None,
@@ -181,7 +188,7 @@ where
 
     fn defer_retry(&mut self) {
         self.retry_at = Instant::now() + self.retry_delay;
-        self.retry_delay = (self.retry_delay * 2).min(Duration::from_secs(5));
+        self.retry_delay = (self.retry_delay * 2).min(MAX_RETRY_DELAY);
     }
 
     fn begin_reset(&mut self) {
@@ -197,7 +204,7 @@ where
         match self.reset().await {
             Ok(()) => {
                 self.reset_pending = false;
-                self.retry_delay = Duration::from_millis(100);
+                self.retry_delay = INITIAL_RETRY_DELAY;
                 if !self.el_sync_complete && self.engine.state().el_sync_finished {
                     self.mark_el_sync_complete_and_notify_derivation_actor().await?;
                 }
@@ -263,7 +270,7 @@ where
         match self.engine.drain().await {
             Ok(_) => {
                 trace!(target: "engine", "[ENGINE] tasks drained");
-                self.retry_delay = Duration::from_millis(100);
+                self.retry_delay = INITIAL_RETRY_DELAY;
             }
             Err(err) => {
                 match err.severity() {

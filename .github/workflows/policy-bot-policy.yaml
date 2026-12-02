@@ -1,0 +1,17 @@
+name: policy-bot-policy
+
+on:
+  pull_request:
+    paths:
+      - .policy.yml
+      - .github/policy-bot-values.yml
+      - .github/workflows/policy-bot-policy.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ethereum-optimism/factory/.github/workflows/policy-bot-policy.yaml@00f27a02f5112da201a1ad4491f3d7379fb0bbc5
+    with:
+      values: .github/policy-bot-values.yml

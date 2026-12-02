@@ -132,7 +132,7 @@ fn open_error(parent: BlockNumHash, err: OpenBlockError) -> ErrorObjectOwned {
             (code::TEMPORARY, "temporarily cannot insert new safe block")
         }
         // op-node has no such check before a build.
-        EngineBuildError::FinalizedAheadOfUnsafe(..) => (code::OTHER, "unknown error type"),
+        EngineBuildError::FinalizedAheadOfUnsafe { .. } => (code::OTHER, "unknown error type"),
     };
     error(code, format!("{message}: {build}"))
 }

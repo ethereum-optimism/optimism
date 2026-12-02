@@ -10,7 +10,7 @@ import { SuperchainOpsPrereqs } from "/snippets/superchain-ops-prereqs.mdx"
 
 # Merging Two Chains Into a Shared Dispute Game
 
-<Warning>This guide depends on the interop feature, which is still in development. Do not follow it on production chains.</Warning>
+<Note>This guide depends on interop, which is under active development and will be ready for production chains with [Upgrade 22](/notices/upgrade-22).</Note>
 
 This runbook walks you through merging two existing OP Stack chains into a shared dispute game by calling `OPContractsManagerV2.migrate` (`opcm.migrate`). `OPContractsManagerV2.migrate` checks each chain's release and then delegates to `OPContractsManagerMigrator`, so most of the reverts listed below carry the `OPContractsManagerMigrator_` prefix. After migration, both chains share a newly deployed `DisputeGameFactory`, `AnchorStateRegistry`, and `ETHLockbox`. New proposals are super-root claims defended on the shared factory; the per-chain dispute game factories are emptied of implementations and exist only to let still-in-flight games resolve so their bonds can be reclaimed.
 
@@ -546,7 +546,7 @@ Nothing on-chain retires the old contracts. Each chain's old `ETHLockbox` still 
 
 ### Upgrade Both Chains Together
 
-Both chains run on the same shared contracts, so they upgrade as a pair. Once the shared contracts are on a newer release, running an older OPCM on either chain fails with `OPContractsManagerUtils_DowngradeNotAllowed`.
+Both chains run on the same shared contracts, so they upgrade as a pair. Running an older OPCM on either chain fails with `OPContractsManagerUtils_DowngradeNotAllowed` for any proxy a newer OPCM upgraded, but the dispute game implementations are not version-checked, so always upgrade both chains with the same OPCM.
 
 Upgrading one chain also reconfigures the other. `upgrade` registers every game type on the shared `DisputeGameFactory` again from that upgrade's `disputeGameConfigs`. So a task scoped to one chain sets the implementations, prestates, bonds, and respected game type for the whole set. Follow three rules when authoring an upgrade task:
 

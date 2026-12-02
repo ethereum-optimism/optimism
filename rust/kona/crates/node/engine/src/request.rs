@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 pub enum EngineActorRequest {
     /// Request to start building a block.
     Build(Box<BuildRequest>),
-    /// Request to process derived attributes or delegated safe block information.
+    /// Request to process derived attributes or a source's safe heads.
     ProcessSafeL2Signal(ConsolidateInput),
     /// Request to process the finalized L2 block. A node following a cross-chain verifier takes
     /// it as its own L1 finality, which bounds the verifier's finalized head.

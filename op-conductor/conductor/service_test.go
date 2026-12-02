@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,19 +19,18 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	clientmocks "github.com/ethereum-optimism/optimism/op-conductor/client/mocks"
+	"github.com/ethereum-optimism/optimism/op-conductor/consensus"
 	consensusmocks "github.com/ethereum-optimism/optimism/op-conductor/consensus/mocks"
 	"github.com/ethereum-optimism/optimism/op-conductor/health"
 	healthmocks "github.com/ethereum-optimism/optimism/op-conductor/health/mocks"
 	"github.com/ethereum-optimism/optimism/op-conductor/metrics"
-	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum-optimism/optimism/op-service/testutils"
 )
 
-func mockConfig(t *testing.T) Config {
-	now := uint64(time.Now().Unix())
+func mockConfig() Config {
 	return Config{
 		ConsensusAddr:  "127.0.0.1",
 		ConsensusPort:  0,
@@ -48,37 +46,8 @@ func mockConfig(t *testing.T) Config {
 			SafeInterval:   5,
 			MinPeerCount:   1,
 		},
-		RollupCfg: rollup.Config{
-			Genesis: rollup.Genesis{
-				L1: eth.BlockID{
-					Hash:   [32]byte{1, 2},
-					Number: 100,
-				},
-				L2: eth.BlockID{
-					Hash:   [32]byte{2, 3},
-					Number: 0,
-				},
-				L2Time: now,
-				SystemConfig: eth.SystemConfig{
-					BatcherAddr: [20]byte{1},
-					Overhead:    [32]byte{1},
-					Scalar:      [32]byte{1},
-					GasLimit:    30000000,
-				},
-			},
-			BlockTime:              2,
-			MaxSequencerDrift:      600,
-			SeqWindowSize:          3600,
-			ChannelTimeoutBedrock:  300,
-			L1ChainID:              big.NewInt(1),
-			L2ChainID:              big.NewInt(2),
-			RegolithTime:           &now,
-			CanyonTime:             &now,
-			BatchInboxAddress:      [20]byte{1, 2},
-			DepositContractAddress: [20]byte{2, 3},
-			L1SystemConfigAddress:  [20]byte{3, 4},
-		},
-		RPCEnableProxy: false,
+		RPCEnableProxy:  false,
+		HTTPBodyLimitMB: 5,
 	}
 }
 
@@ -108,7 +77,7 @@ func (s *OpConductorTestSuite) SetupSuite() {
 	s.ctx = context.Background()
 	s.log = testlog.Logger(s.T(), log.LevelDebug)
 	s.metrics = &metrics.NoopMetricsImpl{}
-	s.cfg = mockConfig(s.T())
+	s.cfg = mockConfig()
 	s.version = "v0.0.1"
 	s.next = make(chan struct{})
 }
@@ -1220,4 +1189,117 @@ func TestHandleHealthUpdateRecordsRaftUnsafeHead(t *testing.T) {
 			require.Equal(t, tc.want, m.raftUnsafeHead)
 		})
 	}
+}
+
+type transferStrategyFunc func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error)
+
+func (f transferStrategyFunc) SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error) {
+	return f(ctx, self, membership)
+}
+
+func TestTransferLeaderStrategy(t *testing.T) {
+	newConductor := func(t *testing.T, membership *consensus.ClusterMembership, strategy TransferStrategy) (*OpConductor, *consensusmocks.Consensus) {
+		t.Helper()
+		cons := consensusmocks.NewConsensus(t)
+		cons.EXPECT().ServerID().Return("seq1")
+		cons.EXPECT().ClusterMembership().Return(membership, nil).Once()
+		oc := &OpConductor{
+			log:              testlog.Logger(t, log.LevelDebug),
+			metrics:          &metrics.NoopMetricsImpl{},
+			cons:             cons,
+			transferStrategy: strategy,
+			shutdownCtx:      context.Background(),
+		}
+		oc.leader.Store(true)
+		return oc, cons
+	}
+
+	t.Run("single voter skips transfer", func(t *testing.T) {
+		oc, _ := newConductor(t, voters("seq1"), RoundRobinTransferStrategy{})
+		require.NoError(t, oc.transferLeader())
+		require.True(t, oc.leader.Load())
+	})
+
+	t.Run("manual transfer with no eligible targets returns an error", func(t *testing.T) {
+		oc, _ := newConductor(t, voters("seq1"), RoundRobinTransferStrategy{})
+		require.ErrorIs(t, oc.TransferLeader(t.Context()), errNoTransferTargets)
+	})
+
+	t.Run("round robin falls back after targets fail", func(t *testing.T) {
+		oc, cons := newConductor(t, voters("seq1", "seq2"), RoundRobinTransferStrategy{})
+		mock.InOrder(
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(errors.New("target unavailable")).Once(),
+			cons.EXPECT().TransferLeader().Return(nil).Once(),
+		)
+		require.NoError(t, oc.transferLeader())
+		require.False(t, oc.leader.Load())
+	})
+
+	for _, tc := range []struct {
+		name     string
+		transfer func(*OpConductor) error
+	}{
+		{name: "automatic transfer", transfer: (*OpConductor).transferLeader},
+		{name: "manual transfer", transfer: func(oc *OpConductor) error { return oc.TransferLeader(t.Context()) }},
+	} {
+		t.Run(tc.name+" respects excluded targets", func(t *testing.T) {
+			targetErr := errors.New("target unavailable")
+			oc, cons := newConductor(t, voters("seq1", "seq2", "excluded-seq"), transferStrategyFunc(func(_ context.Context, _ string, membership *consensus.ClusterMembership) (TransferTargets, error) {
+				return TransferTargets{Targets: membership.Servers[1:2]}, nil
+			}))
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(targetErr).Once()
+			require.ErrorIs(t, tc.transfer(oc), targetErr)
+			require.True(t, oc.leader.Load())
+		})
+	}
+
+	t.Run("empty targets can opt into raft fallback", func(t *testing.T) {
+		oc, cons := newConductor(t, voters("seq1", "seq2"), transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return TransferTargets{AllowRaftFallback: true}, nil
+		}))
+		logger, captured := testlog.CaptureLogger(t, log.LevelInfo)
+		oc.log = logger
+		cons.EXPECT().TransferLeader().Return(nil).Once()
+		require.NoError(t, oc.TransferLeader(t.Context()))
+		require.NotNil(t, captured.FindLog(
+			testlog.NewMessageFilter("no strategy target accepted, falling back to default leader transfer"),
+			testlog.NewAttributesFilter("targetCount", "0"),
+		))
+	})
+
+	t.Run("explicit target bypasses strategy", func(t *testing.T) {
+		cons := consensusmocks.NewConsensus(t)
+		oc := &OpConductor{cons: cons, transferStrategy: RoundRobinTransferStrategy{}}
+		cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(nil).Once()
+		require.NoError(t, oc.TransferLeaderToServer(t.Context(), "seq2", "seq2:50050"))
+	})
+
+	t.Run("manual transfer without a strategy delegates directly to raft", func(t *testing.T) {
+		cons := consensusmocks.NewConsensus(t)
+		oc := &OpConductor{cons: cons}
+		raftErr := errors.New("cannot find peer")
+		cons.EXPECT().TransferLeader().Return(raftErr).Once()
+		require.ErrorIs(t, oc.TransferLeader(t.Context()), raftErr)
+	})
+
+	t.Run("manual selection uses the request context", func(t *testing.T) {
+		oc, _ := newConductor(t, voters("seq1", "seq2"), transferStrategyFunc(func(ctx context.Context, _ string, _ *consensus.ClusterMembership) (TransferTargets, error) {
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			return TransferTargets{AllowRaftFallback: true}, nil
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, oc.TransferLeader(ctx), context.Canceled)
+	})
+
+	t.Run("selection deadline aborts transfer", func(t *testing.T) {
+		oc, _ := newConductor(t, voters("seq1", "seq2"), transferStrategyFunc(func(ctx context.Context, _ string, _ *consensus.ClusterMembership) (TransferTargets, error) {
+			_, ok := ctx.Deadline()
+			require.True(t, ok)
+			<-ctx.Done()
+			return TransferTargets{AllowRaftFallback: true}, ctx.Err()
+		}))
+		require.ErrorIs(t, oc.transferLeader(), context.DeadlineExceeded)
+		require.True(t, oc.leader.Load())
+	})
 }

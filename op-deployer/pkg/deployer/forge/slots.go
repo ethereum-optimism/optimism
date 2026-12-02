@@ -44,7 +44,7 @@ func slotDir() string {
 // without the AST, as the artifacts package packs every bundle, with room for the contracts to grow.
 // TestForgeRunMemory fails when a run nears it. A run on a build with the AST, which op-deployer
 // uses only when it cannot copy the build, takes about three times this.
-const RunMemory = 512 << 20
+const RunMemory = 640 << 20
 
 // peakRunMemory is the largest peak memory of a forge script run in this process.
 var peakRunMemory atomic.Uint64

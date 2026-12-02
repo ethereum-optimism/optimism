@@ -18,9 +18,6 @@ func NewForked(lgr log.Logger, rpcURL string, anvilOpts ...AnvilOption) (*Anvil,
 	defaultOpts := []AnvilOption{
 		WithForkURL(retryProxy.Endpoint()),
 		WithBlockTime(3),
-		// TODO(#23640): Remove once the repo supports Amsterdam. Anvil forks Sepolia under its live
-		// Amsterdam hardfork, where op-deployer's broadcasts run out of gas on anvil's own estimates.
-		WithHardfork("bpo2"),
 	}
 	anvil, err := NewAnvil(lgr, append(defaultOpts, anvilOpts...)...)
 	if err != nil {

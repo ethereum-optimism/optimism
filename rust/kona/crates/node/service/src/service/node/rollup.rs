@@ -50,7 +50,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const DERIVATION_PROVIDER_CACHE_SIZE: usize = 1024;
-/// Timeout for each `optimism_syncStatus` request to the derivation delegate.
+/// Timeout for each request to the derivation delegate.
 const DERIVATION_DELEGATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Timeout for each request to the interop authority.
 const INTEROP_AUTHORITY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -95,7 +95,8 @@ pub struct RollupNode {
     pub(crate) p2p_config: NetworkConfig,
     /// The [`SequencerConfig`] for the node.
     pub(crate) sequencer_config: SequencerConfig,
-    /// The L2 CL RPC to delegate derivation to. It must expose `optimism_syncStatus`.
+    /// The L2 CL RPC to delegate derivation to. It must expose `optimism_syncStatus` and
+    /// `optimism_outputAtBlock`.
     pub(crate) derivation_delegate_url: Option<Url>,
     /// Blocks the engine has imported, shared with the derivation providers so they can be read
     /// locally instead of fetched back from the execution layer.
@@ -766,7 +767,7 @@ fn build_derivation_delegate_client(url: &Url) -> Result<HttpClient, String> {
     HttpClientBuilder::default()
         .request_timeout(DERIVATION_DELEGATE_REQUEST_TIMEOUT)
         .build(url)
-        .map_err(|e| format!("Failed to build derivation delegate client: {e}"))
+        .map_err(|e| format!("Failed to build the follow source client: {e}"))
 }
 
 #[cfg(test)]
@@ -788,7 +789,7 @@ mod tests {
             assert!(result.is_ok(), "{url}: {:?}", result.err());
         } else {
             let err = result.expect_err(url);
-            assert!(err.contains("Failed to build derivation delegate client"), "{url}: {err}");
+            assert!(err.contains("Failed to build the follow source client"), "{url}: {err}");
         }
     }
 }

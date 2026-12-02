@@ -7,7 +7,7 @@ pub use task::{
 
 mod synchronize;
 pub use synchronize::SynchronizeTaskError;
-pub(super) use synchronize::{synchronize, synchronize_unconditionally};
+pub(super) use synchronize::{restore_forkchoice, synchronize, synchronize_unconditionally};
 
 mod insert;
 pub use insert::{InsertTask, InsertTaskError};
@@ -28,7 +28,10 @@ mod opstack;
 pub use opstack::{OpStackTask, OpenBlockError};
 
 mod consolidate;
-pub use consolidate::{ConsolidateInput, ConsolidateTask, ConsolidateTaskError, DelegatedHeads};
+pub use consolidate::{
+    ConsolidateInput, ConsolidateTask, ConsolidateTaskError, InconsistentSafeHeadsError,
+    SourceSafeHeads,
+};
 
 mod finalize;
 pub use finalize::{FinalizeBlockId, FinalizeTask, FinalizeTaskError};

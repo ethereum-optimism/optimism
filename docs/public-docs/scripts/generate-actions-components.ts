@@ -15,6 +15,8 @@ const ACTIONS_COMPONENTS: Record<string, string> = {
   Wallet: "src/wallet/core/wallets/abstract/Wallet.ts",
   WalletLendNamespace: "src/actions/lend/namespaces/WalletLendNamespace.ts",
   WalletSwapNamespace: "src/actions/swap/namespaces/WalletSwapNamespace.ts",
+  WalletBorrowNamespace:
+    "src/actions/borrow/namespaces/WalletBorrowNamespace.ts",
 };
 
 // SDK metadata

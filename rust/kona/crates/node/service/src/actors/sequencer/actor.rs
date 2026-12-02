@@ -349,7 +349,9 @@ where
                 debug!(target: "sequencer", %err, "Build parent changed; rebuilding immediately");
                 self.build_ticker.reset_immediately();
             }
-            BuildTaskError::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe(_, _)) => {
+            BuildTaskError::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe {
+                ..
+            }) => {
                 error!(target: "sequencer", %err, "Critical build task error occurred");
                 return Err(EngineClientError::StartBuildError(err).into());
             }
@@ -860,7 +862,8 @@ where
 const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
     match err {
         InsertTaskError::ForkchoiceUpdateFailed(synchronize_error) => match synchronize_error {
-            SynchronizeTaskError::FinalizedAheadOfUnsafe(_, _) => true,
+            SynchronizeTaskError::FinalizedAheadOfUnsafe { .. } => true,
+            SynchronizeTaskError::FinalizedAheadOfSafe { .. } |
             SynchronizeTaskError::ForkchoiceUpdateFailed(_) |
             SynchronizeTaskError::InvalidForkchoiceState |
             SynchronizeTaskError::UnexpectedPayloadStatus(_) => false,
