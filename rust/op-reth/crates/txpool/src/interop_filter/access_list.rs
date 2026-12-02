@@ -84,6 +84,7 @@ pub(crate) fn dedup_inbox_entries(entries: &[B256]) -> Option<Vec<B256>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_primitives::b256;
 
     fn entry(prefix: u8, tag: u8) -> B256 {
         let mut b = B256::ZERO;
@@ -124,6 +125,25 @@ mod tests {
             dedup_inbox_entries(&entries),
             Some([access(1).as_slice(), &[entry(1, 2)]].concat())
         );
+    }
+
+    /// Shared with `TestAccessListGroupingGoldenVector` in op-core/interop/messages, which checks
+    /// that Go's `ParseAccess` ends each access at the same entries this module splits on.
+    #[test]
+    fn dedup_matches_go_parse_access_golden_vector() {
+        let a = [
+            b256!("0x010000000000000000000384000000000000000a000000000000006400000001"),
+            b256!("0x03a418307418e6e69c1dc27733da847421e82ab751a94fa56c2abb38f7e8a929"),
+        ];
+        let b = [
+            b256!("0x0100000023e20ce5d3c83df8000000000000000b000000000000006500000002"),
+            b256!("0x0200000000000000000000000000000000000000000000000000000087bf8321"),
+            b256!("0x03611ccd97dc8ea691bf70776249814631a07051d7c6a069f0462c4248bbc066"),
+        ];
+        let partial = [a[0]];
+        let entries = [a.as_slice(), &b, &a, &b, &partial].concat();
+
+        assert_eq!(dedup_inbox_entries(&entries), Some([a.as_slice(), &b, &partial].concat()));
     }
 
     #[test]
