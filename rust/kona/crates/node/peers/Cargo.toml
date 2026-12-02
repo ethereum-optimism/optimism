@@ -52,14 +52,12 @@ arbitrary = { workspace = true, features = ["derive"], optional = true }
 discv5 = { workspace = true, features = ["libp2p"] }
 arbtest.workspace = true
 rstest.workspace = true
-multihash.workspace = true
 serde_json.workspace = true
 
 kona-genesis.workspace = true
 
 arbitrary = { workspace = true, features = ["derive"] }
 alloy-primitives = { workspace = true, features = ["arbitrary"] }
-alloy-consensus = { workspace = true, features = ["arbitrary", "k256"] }
 
 [features]
 default = []

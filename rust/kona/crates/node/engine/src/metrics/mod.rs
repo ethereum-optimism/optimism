@@ -48,8 +48,6 @@ impl Metrics {
     pub const INSERT_TASK_LABEL: &str = "insert";
     /// Consolidate task label.
     pub const CONSOLIDATE_TASK_LABEL: &str = "consolidate";
-    /// Forkchoice task label.
-    pub const FORKCHOICE_TASK_LABEL: &str = "forkchoice-update";
     /// Build task label.
     pub const BUILD_TASK_LABEL: &str = "build";
     /// Seal task label.
@@ -59,6 +57,10 @@ impl Metrics {
 
     /// Identifier for the counter that tracks the number of times the engine has been reset.
     pub const ENGINE_RESET_COUNT: &str = "kona_node_engine_reset_count";
+
+    /// Identifier for the counter of engine resets that failed. The engine actor retries a
+    /// temporary failure, so a reset that keeps failing raises this counter on every attempt.
+    pub const ENGINE_RESET_FAILURE_COUNT: &str = "kona_node_engine_reset_failure_count";
 
     /// Initializes metrics for the engine.
     ///
@@ -85,6 +87,13 @@ impl Metrics {
             metrics::Unit::Count,
             "Engine reset count"
         );
+
+        // Engine reset failure counter
+        metrics::describe_counter!(
+            Self::ENGINE_RESET_FAILURE_COUNT,
+            metrics::Unit::Count,
+            "Failed engine reset count"
+        );
     }
 
     /// Initializes metrics to `0` so they can be queried immediately by consumers of prometheus
@@ -107,5 +116,8 @@ impl Metrics {
 
         // Engine reset count
         metrics::counter!(Self::ENGINE_RESET_COUNT).absolute(0);
+
+        // Engine reset failure count
+        metrics::counter!(Self::ENGINE_RESET_FAILURE_COUNT).absolute(0);
     }
 }

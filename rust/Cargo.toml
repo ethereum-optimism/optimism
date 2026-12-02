@@ -127,7 +127,6 @@ equatable_if_let = "warn"
 explicit_into_iter_loop = "warn"
 explicit_iter_loop = "warn"
 flat_map_option = "warn"
-from_iter_instead_of_collect = "warn"
 if_not_else = "warn"
 if_then_some_else_none = "warn"
 implicit_clone = "warn"
@@ -221,10 +220,6 @@ codegen-units = 256
 [profile.bench]
 debug = true
 
-[profile.dev-client]
-inherits = "dev"
-panic = "abort"
-
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -245,26 +240,10 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-[profile.hivetests]
-inherits = "test"
-opt-level = 3
-lto = "thin"
-
-[profile.profiling]
-inherits = "release"
-debug = "full"
-strip = "none"
-
 [profile.maxperf]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
-
-[profile.reproducible]
-inherits = "release"
-panic = "abort"
-codegen-units = 1
-incremental = false
 
 # ==================== WORKSPACE DEPENDENCIES ====================
 [workspace.dependencies]
@@ -277,7 +256,6 @@ kona-host = { path = "kona/bin/host", version = "1.0.2", default-features = fals
 kona-client = { path = "kona/bin/client", version = "1.0.2", default-features = false }
 
 # Protocol
-kona-comp = { path = "kona/crates/batcher/comp", version = "0.4.5", default-features = false }
 kona-derive = { path = "kona/crates/protocol/derive", version = "0.4.5", default-features = false }
 kona-interop = { path = "kona/crates/protocol/interop", version = "0.4.5", default-features = false }
 kona-genesis = { path = "kona/crates/protocol/genesis", version = "0.4.5", default-features = false }
@@ -311,7 +289,6 @@ kona-proof-interop = { path = "kona/crates/proof/proof-interop", version = "0.2.
 
 # Utilities
 kona-cli = { path = "kona/crates/utilities/cli", version = "0.3.2", default-features = false }
-kona-serde = { path = "kona/crates/utilities/serde", version = "0.2.2", default-features = false }
 kona-macros = { path = "kona/crates/utilities/macros", version = "0.1.2", default-features = false }
 
 # ==================== KONA SP1 INTERNAL CRATES ====================
@@ -320,11 +297,8 @@ kona-sp1-elfs = { path = "kona/sp1/crates/elfs" }
 kona-sp1-ethereum-client-utils = { path = "kona/sp1/crates/ethereum/client" }
 kona-sp1-host-utils = { path = "kona/sp1/crates/host" }
 kona-sp1-super-range-executor = { path = "kona/sp1/crates/super-range-executor" }
-op-zk-proposer = { path = "kona/sp1/crates/proposer" }
-kona-zkvm-canary = { path = "kona/sp1/crates/zkvm-canary" }
 
 # ==================== OP-RETH INTERNAL CRATES ====================
-op-reth = { path = "op-reth/bin/" }
 reth-optimism-chainspec = { path = "op-reth/crates/chainspec/", default-features = false }
 reth-optimism-cli = { path = "op-reth/crates/cli/", default-features = false }
 reth-optimism-consensus = { path = "op-reth/crates/consensus/", default-features = false }
@@ -355,105 +329,90 @@ alloy-op-evm = { version = "0.32.0", path = "alloy-op-evm/", default-features = 
 alloy-op-hardforks = { version = "0.5.0", path = "alloy-op-hardforks/", default-features = false }
 
 # ==================== RETH CRATES (crates.io) ====================
-reth-codecs = { version = "0.8.1", default-features = false, features = [
+reth-codecs = { version = "0.8.2", default-features = false, features = [
     "alloy",
 ] }
-reth-codecs-derive = "0.8.1"
-reth-primitives-traits = { version = "0.8.1", default-features = false }
-reth-rpc-traits = { version = "0.8.1", default-features = false }
-reth-zstd-compressors = { version = "0.8.1", default-features = false }
+reth-codecs-derive = "0.8.2"
+reth-primitives-traits = { version = "0.8.2", default-features = false }
+reth-rpc-traits = { version = "0.8.2", default-features = false }
+reth-zstd-compressors = { version = "0.8.2", default-features = false }
 
 # ==================== RETH CRATES (git) ====================
-reth = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-basic-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-chain-state = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-chainspec = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-cli = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-cli-commands = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-cli-runner = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-cli-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-consensus-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-db-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-db-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-downloaders = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-e2e-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-engine-local = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-engine-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-engine-tree = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-eth-wire = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-eth-wire-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-ethereum-cli = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-ethereum-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-ethereum-forks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-evm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-evm-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-exex = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-exex-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-execution-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-execution-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-fs-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-ipc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-network = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-network-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-network-peers = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-node-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-node-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-node-core = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-node-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-node-events = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-node-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-payload-builder-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-payload-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-payload-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-payload-validator = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-provider = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-prune = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-prune-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-revm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-rpc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-rpc-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-rpc-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-rpc-engine-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-rpc-eth-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-rpc-eth-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-rpc-server-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-stages = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-stages-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-static-file = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-static-file-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-storage-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-storage-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-storage-overlay = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-tasks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-tracing = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-transaction-pool = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-trie = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
-reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2", default-features = false }
-reth-trie-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-2" }
+reth = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-basic-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-chain-state = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-chainspec = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-cli = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-cli-commands = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-cli-runner = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-cli-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-consensus-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-db-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-db-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-e2e-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-engine-local = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-engine-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-engine-tree = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-eth-wire = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-eth-wire-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-ethereum-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-ethereum-forks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-evm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-evm-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-exex = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-exex-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-execution-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-execution-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-fs-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-ipc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-network = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-network-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-network-peers = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-node-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-node-core = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-node-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-payload-builder-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-payload-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-payload-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-payload-validator = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-provider = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-prune-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-revm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-rpc-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-rpc-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-rpc-engine-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-rpc-eth-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-rpc-eth-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-server-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-stages = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-stages-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-storage-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-storage-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-storage-overlay = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-tasks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-tracing = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-transaction-pool = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-trie = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
+reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-trie-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1" }
 
 # ==================== REVM (latest: op-reth versions) ====================
 revm = { version = "43.0.3", default-features = false }
-revm-bytecode = { version = "43.0.0", default-features = false }
-revm-database = { version = "43.0.1", default-features = false }
-revm-state = { version = "43.0.1", default-features = false }
 revm-primitives = { version = "43.0.0", default-features = false }
-revm-interpreter = { version = "43.0.2", default-features = false }
-revm-database-interface = { version = "43.0.1", default-features = false }
 op-revm = { version = "20.0.0", path = "op-revm/", default-features = false }
-revm-inspectors = "0.44.0"
+revm-inspectors = "0.44.3"
 
 # ==================== ALLOY ====================
 alloy-chains = { version = "0.2.33", default-features = false }
-alloy-dyn-abi = "1.6.1"
-alloy-eip2124 = { version = "0.2.0", default-features = false }
-alloy-eip7928 = { version = "0.4.10", default-features = false }
 alloy-evm = { version = "0.39.0", default-features = false }
 alloy-primitives = { version = "1.6.1", default-features = false, features = [
     "map-foldhash",
@@ -461,11 +420,10 @@ alloy-primitives = { version = "1.6.1", default-features = false, features = [
 alloy-rlp = { version = "0.3.16", default-features = false, features = [
     "core-net",
 ] }
-alloy-sol-macro = "1.6.1"
 alloy-sol-types = { version = "1.6.1", default-features = false }
-alloy-trie = { version = "0.9.4", default-features = false }
+alloy-trie = { version = "0.9.8", default-features = false }
 
-alloy-hardforks = { version = "0.4.9", default-features = false }
+alloy-hardforks = { version = "0.4.11", default-features = false }
 
 alloy-consensus = { version = "2.5.0", default-features = false }
 alloy-contract = { version = "2.5.0", default-features = false }
@@ -474,25 +432,19 @@ alloy-genesis = { version = "2.5.0", default-features = false }
 alloy-json-rpc = { version = "2.5.0", default-features = false }
 alloy-network = { version = "2.5.0", default-features = false }
 alloy-network-primitives = { version = "2.5.0", default-features = false }
-alloy-node-bindings = { version = "2.5.0", default-features = false }
 alloy-provider = { version = "2.5.0", features = [
     "reqwest",
     "debug-api",
 ], default-features = false }
-alloy-pubsub = { version = "2.5.0", default-features = false }
 alloy-rpc-client = { version = "2.5.0", default-features = false }
 alloy-rpc-types = { version = "2.5.0", features = [
     "eth",
 ], default-features = false }
 alloy-rpc-types-admin = { version = "2.5.0", default-features = false }
-alloy-rpc-types-anvil = { version = "2.5.0", default-features = false }
-alloy-rpc-types-beacon = { version = "2.5.0", default-features = false }
 alloy-rpc-types-debug = { version = "2.5.0", default-features = false }
 alloy-rpc-types-engine = { version = "2.5.0", default-features = false }
 alloy-rpc-types-eth = { version = "2.5.0", default-features = false }
-alloy-rpc-types-mev = { version = "2.5.0", default-features = false }
 alloy-rpc-types-trace = { version = "2.5.0", default-features = false }
-alloy-rpc-types-txpool = { version = "2.5.0", default-features = false }
 alloy-serde = { version = "2.5.0", default-features = false }
 alloy-signer = { version = "2.5.0", default-features = false }
 # sp1-sdk's dynamic_signer builder method uses alloy-signer 1.x, distinct from the workspace's 2.x.
@@ -503,8 +455,6 @@ alloy-transport = { version = "2.5.0" }
 alloy-transport-http = { version = "2.5.0", features = [
     "reqwest-rustls-tls",
 ], default-features = false }
-alloy-transport-ipc = { version = "2.5.0", default-features = false }
-alloy-transport-ws = { version = "2.5.0", default-features = false }
 
 # ==================== OP-ALLOY (from crates.io) ====================
 op-alloy = { version = "2.0.0", path = "op-alloy/crates/op-alloy", default-features = false }
@@ -528,18 +478,13 @@ prost = { version = "0.14", default-features = false }
 
 # ==================== ASYNC ====================
 async-channel = "2.5"
-async-compression = { version = "0.4", default-features = false }
 async-stream = "0.3.6"
 async-trait = "0.1.89"
 futures = "0.3.31"
-futures-core = "0.3"
 futures-util = { version = "0.3.31", default-features = false }
 hyper = "1.8"
 hyper-util = "0.1.20"
-pin-project = "1.1.10"
-tracing-futures = "0.2"
 tower = "0.5.3"
-tower-http = "0.6"
 
 # ==================== TOKIO ====================
 tokio = { version = "1.49.0", default-features = false }
@@ -613,16 +558,13 @@ serde_json = { version = "1.0.149", default-features = false, features = [
 
 # ==================== METRICS ====================
 metrics = { version = "0.24.3", default-features = false }
-metrics-derive = "0.1"
 metrics-exporter-prometheus = { version = "0.18.1", default-features = false }
 metrics-process = "2.4.3"
 metrics-util = { default-features = false, version = "0.20.1" }
-prometheus = { version = "0.14.0", default-features = false }
 
 # ==================== TRACING ====================
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = "0.2.4"
-tracing-loki = "0.2.6"
 tracing-subscriber = { version = "0.3.22", default-features = false }
 
 # ==================== OPENTELEMETRY ====================
@@ -640,18 +582,14 @@ arbitrary = { version = "1.4.2", features = ["derive"] }
 arbtest = "0.3.2"
 criterion = { package = "codspeed-criterion-compat", version = "2.10" }
 httpmock = "0.8.3"
-insta = "1.46"
 mockall = "0.14.0"
-pprof = "0.15.0"
 proptest = "1.10.0"
-proptest-derive = "0.7"
 proptest-arbitrary-interop = "0.1.0"
 rstest = "0.26.1"
 similar-asserts = { version = "1.7.0", features = ["serde"] }
 tempfile = "3.24.0"
 serial_test = "3"
 test-case = "3"
-test-fuzz = "7.2.5"
 
 # ==================== COMPRESSION ====================
 alloc-no-stdlib = "2.0.4"
@@ -661,8 +599,6 @@ brotli = { version = "8.0.2", default-features = false }
 brotli-decompressor = { version = "5.0.1", default-features = false }
 flate2 = "1.1.9"
 getrandom = "0.3.4"
-lz4 = "1.28.1"
-lz4_flex = { version = "0.12", default-features = false }
 miniz_oxide = "0.9.0"
 snap = "1.1.2"
 tar-no-std = { version = "0.4.2", default-features = false }
@@ -679,77 +615,46 @@ openssl = "0.10.75"
 # ==================== MISC ====================
 ambassador = "0.5.0"
 anyhow = { version = "1.0.101", default-features = false }
-aquamarine = "0.6"
-arrayvec = { version = "0.7.6", default-features = false }
 auto_impl = "1.3.0"
 base64 = "0.22.1"
 backon = { version = "1.6.0", default-features = false, features = [
     "std-blocking-sleep",
     "tokio-sleep",
 ] }
-bitflags = "2.10"
-boyer-moore-magiclen = "0.2.22"
 buddy_system_allocator = "0.12.0"
 bytes = { version = "1.11.1", default-features = false }
 cfg-if = "1.0.4"
-chrono = "0.4.43"
 clap = "4.5.58"
-color-eyre = "0.6.5"
 crossbeam-channel = "0.5.13"
-crossterm = "0.29.0"
-dashmap = "6.1"
 derive_more = { version = "2.1.1", default-features = false, features = [
     "full",
 ] }
 dirs = "6.0.0"
 dirs-next = "2.0.0"
-dyn-clone = "1.0.20"
-either = { version = "1.15.0", default-features = false }
 eyre = "0.6.12"
-fdlimit = "0.3.0"
-fixed-map = { version = "0.9", default-features = false }
-glob = "0.3.3"
-http = "1.4.0"
-http-body = "1.0"
 http-body-util = "0.1.3"
 humantime = "2.3"
-humantime-serde = "1.1"
-itertools = { version = "0.14", default-features = false }
-jsonwebtoken = "10"
 lazy_static = { version = "1.5.0", default-features = false }
 libc = "0.2"
-linked_hash_set = "0.1"
 lru = "0.18.2"
-mini-moka = "0.10"
 modular-bitfield = "0.13.1"
-moka = "0.12"
 multihash = "0.19.3"
 notify = { version = "8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
-nybbles = { version = "0.4.8", default-features = false }
 once_cell = { version = "1.21", default-features = false, features = [
     "critical-section",
 ] }
 parking_lot = "0.12.5"
 paste = "1.0"
-proc-macro2 = "1.0"
 quote = "1.0"
 rand = { version = "0.9.2", default-features = false }
-page_size = "0.6.0"
 rand_08 = { package = "rand", version = "0.8" }
-ratatui = "0.30.0"
 rayon = "1.11.0"
 reqwest = { version = "0.13.2", default-features = false, features = ["query"] }
 ringbuffer = "0.16.0"
-rustc-hash = { version = "2.1", default-features = false }
 rustls = { version = "0.23", default-features = false }
 rustls-platform-verifier = { version = "0.6.2", default-features = false }
-rustls-pemfile = { version = "2.2", default-features = false }
-schnellru = "0.2"
-shellexpand = "3.1.1"
-shlex = "1.3"
-smallvec = "1"
 socket2 = "0.6.5"
 spin = "0.10.0"
 strum = { version = "0.27", default-features = false }
@@ -759,16 +664,6 @@ tar = "0.4.44"
 thiserror = { version = "2.0.18", default-features = false }
 unsigned-varint = "0.8.0"
 url = { version = "2.5.8", default-features = false }
-vergen = "9.1.0"
-vergen-git2 = "9.1.0"
-byteorder = "1"
-
-# allocators
-jemalloc_pprof = { version = "0.8", default-features = false }
-tikv-jemalloc-ctl = "0.6"
-tikv-jemallocator = "0.6"
-tracy-client = "0.18.4"
-snmalloc-rs = { version = "0.3.8", features = ["build_cc"] }
 
 # K/V database
 rocksdb = { version = "0.24.0", default-features = false }

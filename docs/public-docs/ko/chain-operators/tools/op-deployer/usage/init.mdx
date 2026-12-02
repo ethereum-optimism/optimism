@@ -42,10 +42,6 @@ useInterop = false
 l1ContractsLocator = "embedded"
 l2ContractsLocator = "embedded"
 
-[superchainRoles]
-  proxyAdminOwner = "0xeAAA3fd0358F476c86C26AE77B7b89a069730570"
-  guardian = "0xeAAA3fd0358F476c86C26AE77B7b89a069730570"
-
 [[chains]]
   id = "0x0000000000000000000000000000000000000000000000000000000000002390"
   baseFeeVaultRecipient = "0x0000000000000000000000000000000000000000"
@@ -70,6 +66,9 @@ l2ContractsLocator = "embedded"
 intent 파일을 배포에 사용하기 전에 모든 0 값을 체인에 적합한 값으로 업데이트해야 합니다. 개발 환경에서는
 모두 EOA/hot wallet을 사용해도 괜찮습니다.
 </Warning>
+
+OP Deployer는 알 수 없는 키가 포함된 intent 파일을 거부하며, 오류 메시지에 해당 키 이름을 표시합니다. 유일한
+예외는 자유 형식인 `globalDeployOverrides` 및 `deployOverrides` 테이블입니다.
 
 ## 프로덕션 설정 {#production-setup}
 

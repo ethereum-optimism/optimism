@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::actors::{
-    generator::{block_builder::PayloadVersion, seed::SEED_GENERATOR_BUILDER},
+    generator::seed::SEED_GENERATOR_BUILDER,
     network::mocks::builder::{TestNetworkBuilder, signer_address},
 };
 use kona_gossip::PeerAddr;
@@ -23,7 +23,7 @@ async fn test_sequencer_network_conn() -> anyhow::Result<()> {
 
     let mut seed_generator = SEED_GENERATOR_BUILDER.next_generator();
 
-    let envelope = seed_generator.random_valid_payload(PayloadVersion::V1)?;
+    let envelope = seed_generator.random_valid_payload()?;
 
     sequencer.gossip_payload_tx.send(envelope.clone()).await?;
 
@@ -51,7 +51,7 @@ async fn test_sequencer_memory_network_conn() -> anyhow::Result<()> {
 
     let mut seed_generator = SEED_GENERATOR_BUILDER.next_generator();
 
-    let envelope = seed_generator.random_valid_payload(PayloadVersion::V1)?;
+    let envelope = seed_generator.random_valid_payload()?;
 
     sequencer.gossip_payload_tx.send(envelope.clone()).await?;
 
@@ -96,7 +96,7 @@ async fn test_sequencer_network_propagation() -> anyhow::Result<()> {
     // Send a block to the sequencer.
     let mut seed_generator = SEED_GENERATOR_BUILDER.next_generator();
 
-    let envelope = seed_generator.random_valid_payload(PayloadVersion::V1)?;
+    let envelope = seed_generator.random_valid_payload()?;
 
     sequencer.gossip_payload_tx.send(envelope.clone()).await?;
 
@@ -140,8 +140,7 @@ async fn test_hub_relays_blocks_between_spokes() -> anyhow::Result<()> {
     spoke_a.gossips_blocks_with_retries(&hub).await?;
     hub.gossips_blocks_with_retries(&spoke_b).await?;
 
-    let envelope =
-        SEED_GENERATOR_BUILDER.next_generator().random_valid_payload(PayloadVersion::V1)?;
+    let envelope = SEED_GENERATOR_BUILDER.next_generator().random_valid_payload()?;
     spoke_a.gossip_payload_tx.send(envelope.clone()).await?;
 
     let block = tokio::time::timeout(Duration::from_secs(10), spoke_b.blocks_rx.recv())
@@ -169,8 +168,7 @@ async fn admin_payload_is_forwarded_to_engine() -> anyhow::Result<()> {
 
     let mut network = TestNetworkBuilder::new().build(vec![]).await;
     let rpc = AdminRpc::new(None, tokio::sync::mpsc::channel(1).0, network.admin_rpc_tx.clone());
-    let envelope =
-        SEED_GENERATOR_BUILDER.next_generator().random_valid_payload(PayloadVersion::V1)?;
+    let envelope = SEED_GENERATOR_BUILDER.next_generator().random_valid_payload()?;
     rpc.admin_post_unsafe_payload(envelope.clone()).await?;
     let forwarded = tokio::time::timeout(Duration::from_secs(10), network.blocks_rx.recv())
         .await?

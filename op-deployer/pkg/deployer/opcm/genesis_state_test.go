@@ -113,8 +113,8 @@ func newGenesisTestClient(ctx context.Context, t *testing.T, config string) *for
 func genesisTestCaller(contract string) newScriptCaller[byte, forge.None] {
 	return func(c *forge.Client) forge.ScriptCaller[byte, forge.None] {
 		return func(ctx context.Context, input byte, opts ...string) (forge.None, []forge.Transaction, error) {
-			_, txs, err := c.RunScript(ctx, "script/Genesis.s.sol:"+contract, "runWithBytes(bytes)", []byte{input}, opts...)
-			return forge.None{}, txs, err
+			run, err := c.RunScript(ctx, "script/Genesis.s.sol:"+contract, "runWithBytes(bytes)", []byte{input}, opts...)
+			return forge.None{}, run.Transactions, err
 		}
 	}
 }

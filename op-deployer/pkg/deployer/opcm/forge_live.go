@@ -38,7 +38,7 @@ const maxSimulations = 3
 
 // forkAttempts bounds the runs of a script on a fork, before anything is sent: a backend of a
 // load-balanced RPC that has not seen the fork block fails the run, and a later run can reach another
-// backend. A compile or a revert is not run again: it fails the same way.
+// backend. Only a failed RPC request is run again: any other failure fails the same way.
 const forkAttempts = 3
 
 // broadcastLiveScript runs a script with forge on a fork of the L1 head, without a key, and sends
@@ -113,11 +113,11 @@ func dialDeployer(ctx context.Context, env *ForgeEnv) (*ecdsa.PrivateKey, *ethcl
 	return key, client, chainID, nil
 }
 
-// runOnFork calls run up to forkAttempts times, until it succeeds, compiles or reverts.
+// runOnFork calls run up to forkAttempts times, while it fails with forge.ErrRPC.
 func runOnFork[O any](ctx context.Context, logger log.Logger, run func() (O, []forge.Transaction, error)) (O, []forge.Transaction, error) {
 	for attempt := 1; ; attempt++ {
 		out, transactions, err := run()
-		if err == nil || attempt == forkAttempts || ctx.Err() != nil || errors.Is(err, forge.ErrCompiled) || errors.Is(err, forge.ErrScriptReverted) {
+		if !errors.Is(err, forge.ErrRPC) || attempt == forkAttempts || ctx.Err() != nil {
 			return out, transactions, err
 		}
 		logger.Warn("forge run on the L1 fork failed; running it again", "attempt", attempt, "err", err)

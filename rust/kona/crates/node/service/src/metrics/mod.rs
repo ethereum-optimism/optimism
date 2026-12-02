@@ -27,6 +27,12 @@ impl Metrics {
     pub const DERIVATION_PENDING_RESET_ATTEMPTS: &str =
         "kona_node_derivation_pending_reset_attempts";
 
+    /// Failed lookups of the follow source's output at the engine's finalized height, after which
+    /// its status is forwarded without checking that its chain contains the engine's finalized
+    /// block.
+    pub const FOLLOW_SOURCE_FINALITY_LOOKUP_FAILURES: &str =
+        "kona_node_follow_source_finality_lookup_failures_total";
+
     /// Identifier for the counter that tracks sequencer state flags.
     pub const SEQUENCER_STATE: &str = "kona_node_sequencer_state";
 
@@ -93,6 +99,11 @@ impl Metrics {
         );
 
         // Sequencer state
+        metrics::describe_counter!(
+            Self::FOLLOW_SOURCE_FINALITY_LOOKUP_FAILURES,
+            metrics::Unit::Count,
+            "Failed lookups of the follow source's output at the finalized height, whose status was forwarded unchecked"
+        );
         metrics::describe_counter!(Self::SEQUENCER_STATE, "Tracks sequencer state flags");
 
         metrics::describe_counter!(
@@ -144,6 +155,9 @@ impl Metrics {
 
         // Derivation pending reset attempts
         metrics::gauge!(Self::DERIVATION_PENDING_RESET_ATTEMPTS).set(0.0);
+
+        // Follow source finality lookup failures
+        metrics::counter!(Self::FOLLOW_SOURCE_FINALITY_LOOKUP_FAILURES).absolute(0);
 
         // Sequencer: reset total transactions sequenced
         metrics::counter!(Self::SEQUENCER_TOTAL_TRANSACTIONS_SEQUENCED).absolute(0);

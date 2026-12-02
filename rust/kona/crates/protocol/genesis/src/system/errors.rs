@@ -251,7 +251,4 @@ pub enum OperatorFeeUpdateError {
     /// Failed to decode the scalar argument from the update log.
     #[error("Failed to decode operator fee parameter update log: scalar")]
     ScalarDecodingError,
-    /// Failed to decode the constant argument from the update log.
-    #[error("Failed to decode operator fee parameter update log: constant")]
-    ConstantDecodingError,
 }

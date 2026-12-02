@@ -49,7 +49,6 @@ rand.workspace = true
 rstest.workspace = true
 bincode = { workspace = true }
 serde_json.workspace = true
-alloy-signer.workspace = true
 arbitrary = { workspace = true, features = ["derive"] }
 alloy-primitives = { workspace = true, features = ["rand", "arbitrary"] }
 

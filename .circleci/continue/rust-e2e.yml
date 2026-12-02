@@ -681,8 +681,8 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
       # No kona-build-sp1-elfs here on purpose: main runs the identical job
       # (same template, features, and contexts) and gates it through
-      # ci-gate, and main runs in every case rust-e2e-ci does, so a copy in
-      # this workflow is duplicated work.
+      # ci-gate, and main (or develop-rust-cache on develop) runs in every
+      # case rust-e2e-ci does, so a copy in this workflow is duplicated work.
       # -----------------------------------------------------------------------
       # Required gate — fans in on all E2E test jobs
       # -----------------------------------------------------------------------

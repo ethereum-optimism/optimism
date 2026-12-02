@@ -2,19 +2,30 @@ package sysgo
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/ethereum-optimism/optimism/op-core/forks"
 	coredepset "github.com/ethereum-optimism/optimism/op-core/interop/depset"
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
+	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	nodeSync "github.com/ethereum-optimism/optimism/op-node/rollup/sync"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 )
 
 type konaNodeStartConfig struct {
-	DependencySet    coredepset.DependencySet
-	L2CLConfig       *L2CLConfig
+	DependencySet coredepset.DependencySet
+	L2CLConfig    *L2CLConfig
+	// SequencerStopped boots a sequencer stopped, for the test or a conductor
+	// to start through admin_startSequencer. Otherwise the sequencer boots
+	// active, as an op-node sequencer does. See konaL2CLEnv.
 	SequencerStopped bool
+	// ForkOverrides are mainline forks, from Canyon on, left out of the rollup
+	// config file the node reads and scheduled through its override flags
+	// instead, at the same activation time. See konaForkOverrides.
+	ForkOverrides []forks.Name
 }
 
 func resolveKonaL2CLConfig(t devtest.T, key string, chainID eth.ChainID, isSequencer bool, followSource string, opts []L2CLOption) *L2CLConfig {
@@ -64,6 +75,10 @@ func resolveKonaL2CLConfig(t devtest.T, key string, chainID eth.ChainID, isSeque
 	return cfg
 }
 
+// konaL2CLEnv returns the kona-node environment for cfg. kona-node boots its
+// sequencer stopped unless KONA_NODE_SEQUENCER_START is set, so it is set for a
+// sequencer unless sequencerStopped is. It is never set with a conductor, which
+// starts the sequencer itself and with which kona-node rejects the flag.
 func konaL2CLEnv(cfg *L2CLConfig, sequencerStopped bool) []string {
 	extraEnv := []string{
 		fmt.Sprintf("KONA_NODE_P2P_NO_DISCOVERY=%t", cfg.NoDiscovery),
@@ -80,9 +95,31 @@ func konaL2CLEnv(cfg *L2CLConfig, sequencerStopped bool) []string {
 			"KONA_NODE_CONDUCTOR_RPC="+cfg.ConductorRPC,
 			fmt.Sprintf("KONA_NODE_CONDUCTOR_RPC_TIMEOUT=%d", cfg.ConductorRPCTimeout/time.Second),
 		)
-	}
-	if sequencerStopped {
-		extraEnv = append(extraEnv, "KONA_NODE_SEQUENCER_STOPPED=true")
+	} else if cfg.IsSequencer && !sequencerStopped {
+		extraEnv = append(extraEnv, "KONA_NODE_SEQUENCER_START=true")
 	}
 	return extraEnv
+}
+
+// konaForkOverrides returns a copy of cfg without the forks in overrides, and the
+// KONA_NODE_OVERRIDE_<FORK> environment that schedules them again at their
+// activation times in cfg. A node given both runs cfg's schedule, but learns of
+// the overridden forks only through its override flags, as when an operator
+// schedules a fork that their rollup config predates.
+func konaForkOverrides(cfg *rollup.Config, overrides []forks.Name) (*rollup.Config, []string, error) {
+	stripped := *cfg
+	env := make([]string, 0, len(overrides))
+	for _, fork := range overrides {
+		// Only mainline forks from Canyon on have an override named KONA_NODE_OVERRIDE_<FORK>.
+		if !slices.Contains(forks.From(forks.Canyon), fork) {
+			return nil, nil, fmt.Errorf("fork %q is not a mainline fork kona-node can override", fork)
+		}
+		activation := cfg.ActivationTime(fork)
+		if activation == nil {
+			return nil, nil, fmt.Errorf("fork %s is not scheduled, so there is nothing to override", fork)
+		}
+		stripped.SetActivationTime(fork, nil)
+		env = append(env, fmt.Sprintf("KONA_NODE_OVERRIDE_%s=%d", strings.ToUpper(string(fork)), *activation))
+	}
+	return &stripped, env, nil
 }

@@ -56,7 +56,6 @@ func runL1LookbackTest_ReopenChannel(gt *testing.T, testCfg *helpers.TestCfg[any
 	// Create an L2 block with 1 transaction.
 	env.Sequencer.ActL2StartBlock(t)
 	env.Alice.L2.ActResetTxOpts(t)
-	env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 	env.Alice.L2.ActMakeTx(t)
 	env.Engine.ActL2IncludeTx(env.Alice.Address())(t)
 	env.Sequencer.ActL2EndBlock(t)
@@ -75,7 +74,6 @@ func runL1LookbackTest_ReopenChannel(gt *testing.T, testCfg *helpers.TestCfg[any
 	// Re-submit the first L2 block frame w/ different transaction data.
 	err := env.Batcher.Buffer(t, actionsHelpers.WithBlockModifier(func(payload *eth.ExecutionPayload) *eth.ExecutionPayload {
 		env.Bob.L2.ActResetTxOpts(t)
-		env.Bob.L2.ActSetTxToAddr(&env.Dp.Addresses.Mallory)
 		tx := env.Bob.L2.MakeTransaction(t)
 		payload.Transactions[actionsHelpers.PayloadUserTxIndexes(payload)[0]] = actionsHelpers.EncodeTx(t, tx)
 		return payload
@@ -130,14 +128,14 @@ func TestL1Lookback(gt *testing.T) {
 	matrix.AddTestCase(
 		"HonestClaim",
 		nil,
-		helpers.LatestForkOnly,
+		helpers.LatestTwoForks,
 		runL1LookbackTest,
 		helpers.ExpectNoError(),
 	)
 	matrix.AddTestCase(
 		"JunkClaim",
 		nil,
-		helpers.LatestForkOnly,
+		helpers.LatestTwoForks,
 		runL1LookbackTest,
 		helpers.ExpectError(helpers.ErrClaimNotValid),
 		helpers.WithL2Claim(common.HexToHash("0xdeadbeef")),
@@ -145,14 +143,14 @@ func TestL1Lookback(gt *testing.T) {
 	matrix.AddTestCase(
 		"HonestClaim-ReopenChannel",
 		nil,
-		helpers.LatestForkOnly,
+		helpers.LatestTwoForks,
 		runL1LookbackTest_ReopenChannel,
 		helpers.ExpectNoError(),
 	)
 	matrix.AddTestCase(
 		"JunkClaim-ReopenChannel",
 		nil,
-		helpers.LatestForkOnly,
+		helpers.LatestTwoForks,
 		runL1LookbackTest_ReopenChannel,
 		helpers.ExpectError(helpers.ErrClaimNotValid),
 		helpers.WithL2Claim(common.HexToHash("0xdeadbeef")),

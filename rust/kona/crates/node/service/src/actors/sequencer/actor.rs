@@ -39,6 +39,11 @@ use tokio::{
     time::{Instant, Interval},
 };
 
+/// The labels of the sequencer state gauge.
+fn state_labels(state: &SequencerState) -> [(&'static str, String); 2] {
+    [("active", state.active.to_string()), ("recovery", state.recovery_mode.to_string())]
+}
+
 /// The handle to a block that has been started but not sealed.
 #[derive(Debug)]
 struct UnsealedPayloadHandle {
@@ -161,7 +166,8 @@ where
     SequencerEngineClient_: SequencerEngineClient,
     UnsafePayloadGossipClient_: UnsafePayloadGossipClient,
 {
-    /// Instantiate a new [`SequencerActor`].
+    /// Instantiate a new [`SequencerActor`]. It boots active only if `is_active` is set, and
+    /// otherwise builds blocks only after an `admin_startSequencer` command.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         admin_command_rx: mpsc::Receiver<SequencerAdminCommand>,
@@ -208,15 +214,17 @@ where
         *self.state_tx.borrow()
     }
 
-    /// Update and publish sequencer state together with its metrics.
+    /// Update and publish sequencer state together with its metrics. The state gauge is 1 for the
+    /// current label set and 0 for the one it replaces.
     fn update_state(&self, update: impl FnOnce(&mut SequencerState)) {
         self.state_tx.send_modify(|state| {
+            let previous = state_labels(state);
             update(state);
-            let state_flags = [
-                ("active", state.active.to_string()),
-                ("recovery", state.recovery_mode.to_string()),
-            ];
-            metrics::gauge!(crate::Metrics::SEQUENCER_STATE, &state_flags).set(1);
+            let current = state_labels(state);
+            if previous != current {
+                metrics::gauge!(crate::Metrics::SEQUENCER_STATE, &previous).set(0);
+            }
+            metrics::gauge!(crate::Metrics::SEQUENCER_STATE, &current).set(1);
         });
     }
 
@@ -341,7 +349,9 @@ where
                 debug!(target: "sequencer", %err, "Build parent changed; rebuilding immediately");
                 self.build_ticker.reset_immediately();
             }
-            BuildTaskError::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe(_, _)) => {
+            BuildTaskError::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe {
+                ..
+            }) => {
                 error!(target: "sequencer", %err, "Critical build task error occurred");
                 return Err(EngineClientError::StartBuildError(err).into());
             }
@@ -843,7 +853,8 @@ where
 const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
     match err {
         InsertTaskError::ForkchoiceUpdateFailed(synchronize_error) => match synchronize_error {
-            SynchronizeTaskError::FinalizedAheadOfUnsafe(_, _) => true,
+            SynchronizeTaskError::FinalizedAheadOfUnsafe { .. } => true,
+            SynchronizeTaskError::FinalizedAheadOfSafe { .. } |
             SynchronizeTaskError::ForkchoiceUpdateFailed(_) |
             SynchronizeTaskError::InvalidForkchoiceState |
             SynchronizeTaskError::UnexpectedPayloadStatus(_) => false,

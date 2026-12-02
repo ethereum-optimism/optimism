@@ -7,7 +7,7 @@ pub use task::{
 
 mod synchronize;
 pub use synchronize::SynchronizeTaskError;
-pub(super) use synchronize::{synchronize, synchronize_unconditionally};
+pub(super) use synchronize::{restore_forkchoice, synchronize, synchronize_unconditionally};
 
 mod insert;
 pub(super) use insert::insert_payload;
@@ -25,7 +25,10 @@ mod canonicalize;
 pub use canonicalize::{CanonicalizeTask, CanonicalizeTaskError};
 
 mod consolidate;
-pub use consolidate::{ConsolidateInput, ConsolidateTask, ConsolidateTaskError};
+pub use consolidate::{
+    ConsolidateInput, ConsolidateTask, ConsolidateTaskError, InconsistentSafeHeadsError,
+    SourceSafeHeads,
+};
 
 mod finalize;
 pub use finalize::{FinalizeBlockId, FinalizeTask, FinalizeTaskError};

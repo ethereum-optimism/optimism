@@ -41,9 +41,6 @@ pub enum L1BlockInfoError {
     /// DA foootprint gas scalar constant conversion error
     #[error("could not convert DA footprint gas scalar constant")]
     DaFootprintGasScalarConversion,
-    /// Optimism hardforks not active
-    #[error("Optimism hardforks are not active")]
-    HardforksNotActive,
 }
 
 /// Optimism Block Executor Errors

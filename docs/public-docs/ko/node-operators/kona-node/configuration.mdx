@@ -27,6 +27,7 @@ import { Unreleased } from "/ko/snippets/unreleased.mdx"
 | `--l1-beacon <URL>` | `KONA_NODE_L1_BEACON` | L1 beacon API의 URL | 예 | - |
 | `--l2-engine-rpc <URL>` | `KONA_NODE_L2_ENGINE_RPC` | L2 실행 클라이언트의 engine API 엔드포인트 URL | 예 | - |
 | `--l2-engine-jwt-secret <PATH>` | `KONA_NODE_L2_ENGINE_AUTH` | 실행 클라이언트용 16진수 인코딩 JWT 시크릿이 담긴 파일의 경로 | 아니요 | - |
+| `--l2-engine-timeout <MILLISECONDS>` | `KONA_NODE_L2_ENGINE_TIMEOUT` | L2 실행 클라이언트로 보내는 각 요청의 제한 시간(밀리초)으로, Engine API 호출과 노드의 L2 읽기에 적용됩니다. 별칭: `--l2.timeout` | 아니요 | `10000` |
 | `--l2-config-file <PATH>` | `KONA_NODE_ROLLUP_CONFIG` | 사용자 지정 L2 rollup 구성 파일의 경로 | 아니요 | - |
 
 ## 전역 인수 {#global-arguments}
@@ -224,20 +225,22 @@ RPC 서버는 한 번 시작됩니다. 예기치 않게 중지되면 노드는 �
 | 플래그 | 환경 변수 | 설명 | 기본값 |
 |------|-----|-------------|---------|
 | `--rpc.disabled` | `KONA_NODE_RPC_DISABLED` | RPC 서버 비활성화 | `false` |
-| `--rpc.addr <IP>` | `KONA_NODE_RPC_ADDR` | RPC 수신 주소 | `0.0.0.0` |
+| `--rpc.addr <IP>` | `KONA_NODE_RPC_ADDR` | RPC 수신 주소 | `127.0.0.1` |
 | `--port <PORT>` | `KONA_NODE_RPC_PORT` | RPC 수신 포트 | `9545` |
-| `--rpc.enable-admin` | `KONA_NODE_RPC_ENABLE_ADMIN` | admin API 활성화 | `false` |
-| `--rpc.admin-state <PATH>` | `KONA_NODE_RPC_ADMIN_STATE` | admin 상태를 영구 저장할 파일 경로 | - |
+
+[admin API](/ko/node-operators/kona-node/rpc/admin)는 항상 RPC 포트에서 인증 없이 제공됩니다. admin API는 sequencer를 시작하고 중지할 수 있으며 unsafe 블록을 주입할 수 있습니다. `admin_postUnsafePayload`는 서명이 아니라 블록 해시만 확인합니다. Docker 컨테이너에서 포트를 게시하기 위한 `--rpc.addr 0.0.0.0`처럼 loopback이 아닌 주소에 바인딩하면 admin API가 노출되므로, 신뢰할 수 있는 호출자만 접근할 수 있도록 포트에 방화벽을 설정하십시오.
 
 ## Sequencer 인수 {#sequencer-arguments}
 
 | 플래그 | 환경 변수 | 설명 | 기본값 |
 |------|-----|-------------|---------|
-| `--sequencer.stopped` | `KONA_NODE_SEQUENCER_STOPPED` | sequencer를 중지된 상태로 시작 | `false` |
+| `--sequencer.start` | `KONA_NODE_SEQUENCER_START` | sequencer를 활성 상태로 시작합니다. standby가 없는 단일 sequencer 전용입니다. `--conductor.rpc`와 함께 사용할 수 없습니다. | `false` |
 | `--sequencer.l1-confs <N>` | `KONA_NODE_SEQUENCER_L1_CONFS` | sequencer의 L1 블록 확인(confirmation) 수 | `4` |
 | `--sequencer.recover` | `KONA_NODE_SEQUENCER_RECOVER` | 다음 L1 origin을 엄격하게 준비하고 빈 L2 블록을 생성 | `false` |
 | `--conductor.rpc <URL>` | `KONA_NODE_CONDUCTOR_RPC` | 외부 conductor 서비스의 RPC 엔드포인트 URL입니다. 이 값을 지정하면 sequencer 모드에서 conductor 연동이 활성화되며, validator 모드에서는 효과가 없습니다. | - |
 | `--conductor.rpc.timeout <SECONDS>` | `KONA_NODE_CONDUCTOR_RPC_TIMEOUT` | conductor 서비스 RPC 타임아웃 | `1` |
+
+`--sequencer.start`를 설정하지 않으면 sequencer는 재시작할 때마다 중지된 상태로 시작합니다. [`admin_startSequencer`](/ko/node-operators/kona-node/rpc/admin#admin_startsequencer)로 시작하십시오. conductor를 사용하는 경우 op-conductor가 leader를 시작합니다. [Sequencer 시작하기](/ko/node-operators/kona-node/run/sequencer#starting-the-sequencer)를 참조하십시오.
 
 ## Interop 인수 {#interop-arguments}
 
@@ -260,7 +263,7 @@ RPC 서버는 한 번 시작됩니다. 예기치 않게 중지되면 노드는 �
 - P2P 스택이 시작됩니다. libp2p swarm은 블록 gossip을 수신하기 위해
   TCP `9222`에서 수신 대기합니다. `discv5` 탐색 서비스는
   UDP 포트 `9223`에서 실행됩니다. 피어 점수 산정이 활성화됩니다.
-- RPC 서버가 `0.0.0.0:9545`에서 노출됩니다. HTTP와 WebSocket
+- admin API를 포함한 RPC 서버가 `127.0.0.1:9545`에서 노출됩니다. HTTP와 WebSocket
   연결을 모두 허용합니다.
 - Prometheus 메트릭은 비활성화되어 있습니다.
   `--metrics.enabled` 플래그로 활성화할 수 있으며, 그러면 메트릭이 `0.0.0.0:9090`에서 제공되고,
@@ -274,11 +277,25 @@ RPC 서버는 한 번 시작됩니다. 예기치 않게 중지되면 노드는 �
 
 사용자 지정 rollup 구성은 `--l2-config-file` 플래그로
 지정하거나, `kona-node`가 제공하는 재정의(override) 플래그를 사용해
-특정 값만 재정의할 수 있습니다.
+하드포크 일정을 재정의할 수 있습니다.
 
-재정의 플래그(예: `--canyon-override`)는 `kona-node node --help`를 실행해
-도움말 메뉴에서 확인할 수 있습니다. 현재 지원되는 재정의는
-초 단위의 하드포크 타임스탬프뿐입니다.
+각 포크 재정의 플래그는 로드된 rollup 구성 위에 포크 하나의 활성화
+타임스탬프(초 단위)를 설정합니다. 예를 들어 `--karst-override` 플래그나
+`KONA_NODE_OVERRIDE_KARST` 환경 변수를 사용합니다. op-node의 플래그 이름도
+별칭으로 받으며(예: `--override.karst`), 플래그는 `node` 서브커맨드의
+앞이나 뒤에 둘 수 있습니다. 전체 목록은 `kona-node node --help`를 실행해
+확인할 수 있습니다. Pectra blob schedule의 환경 변수는 op-node의
+`PECTRABLOBSCHEDULE` 표기가 아니라 `KONA_NODE_OVERRIDE_PECTRA_BLOB_SCHEDULE`입니다.
+
+`--keep-karst-upgrade-gas-override`(별칭
+`--override.keep-karst-upgrade-gas`)는 rollup 구성의
+`keep_karst_upgrade_gas`를 재정의합니다. op-node와 마찬가지로 값은 `=`로
+붙여 써야 하며, 값 없이 플래그만 주면 `true`를 뜻합니다.
+
+재정의를 적용한 뒤 `kona-node`는 op-node와 같은 방식으로 하드포크 일정을
+검사하며, 어떤 포크가 이전 포크 없이 또는 이전 포크보다 먼저 예약되었거나,
+Jovian부터는 제네시스 이후에 이전 포크와 같은 시각에 예약되었으면 시작을
+거부합니다.
 
 [scr]: https://github.com/ethereum-optimism/superchain-registry/tree/main
 
