@@ -52,9 +52,11 @@ running inside the op-reth EL process).
 cd op-acceptance-tests && DEVSTACK_L2CL_KIND=kona-node RUST_JIT_BUILD=1 mise exec -- just acceptance-test
 ```
 
-CI runs two variants of the `op-acceptance-tests` job: `memory-all-opn-op-reth-<l1_fork>`
-(op-node + op-reth, supernode presets on op-supernode) and `memory-all-kona-op-reth-<l1_fork>`
-(kona-node + op-reth, supernode presets on lokahi).
+CI runs three variants of the `op-acceptance-tests` job: `memory-all-opn-op-reth-<l1_fork>`
+(op-node + op-reth, supernode presets on op-supernode), `memory-all-kona-op-reth-<l1_fork>`
+(kona-node + op-reth, supernode presets on lokahi) and `memory-lokahi-unified-<l1_fork>`
+(kona inside op-reth, supernode presets on lokahi; only `tests/lokahi` and
+`tests/supernode/interop`).
 
 A test that cannot run under kona-node skips itself in code with `sysgo.SkipOnKonaNode` rather
 than being left out of a list. A test that stops or starts the EL and CL independently uses
