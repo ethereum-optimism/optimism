@@ -3,15 +3,21 @@ package forge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +25,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ethereum-optimism/optimism/op-service/testlog"
+	"github.com/ethereum-optimism/optimism/op-service/testutils/devnet"
 )
 
 type ioStruct struct {
@@ -173,14 +182,29 @@ func stubBinary(t *testing.T, script string) Binary {
 	return StaticBinary(p)
 }
 
-// scriptRan is what forge prints after a script that ran.
-const scriptRan = "Script ran successfully.\n"
-
-// stubScript returns a stub forge that runs script, then prints what forge prints after a script
-// run that sends nothing.
+// stubScript returns a stub forge that runs script, then prints the result of a script run that
+// logged the value of the shell variable log and sends nothing. The value goes into the JSON as it
+// is, so it must hold no quote or backslash.
 func stubScript(t *testing.T, script string) Binary {
 	t.Helper()
-	return stubBinary(t, script+"\nprintf '"+scriptRan+"'")
+	return stubBinary(t, script+"\n"+`printf '{"success":true,"logs":["%s"],"returned":"0x","broadcastable_transactions":[]}\n' "$log"`)
+}
+
+// stubLines returns a stub forge that prints lines to stdout and exits with code.
+func stubLines(t *testing.T, code int, lines ...string) Binary {
+	t.Helper()
+	return stubBinary(t, "printf '%s\\n' '"+strings.Join(lines, "' '")+"'\nexit "+strconv.Itoa(code))
+}
+
+// failureLine is the last line that forge script --json prints for a run that failed with one error.
+func failureLine(code string, message string) string {
+	return `{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"` + code + `","message":"` + message + `","details":{}}],"warnings":[]}`
+}
+
+// stubFailure returns a stub forge that fails before the script executes, with one error.
+func stubFailure(t *testing.T, code string, message string) Binary {
+	t.Helper()
+	return stubLines(t, 1, failureLine(code, message))
 }
 
 // TestClient_TimeoutUnblocksHungCommand reproduces the CI hang shape: a forge
@@ -204,9 +228,9 @@ func TestClient_TimeoutUnblocksHungCommand(t *testing.T) {
 	require.Less(t, time.Since(start), 10*time.Second)
 }
 
-// TestClient_SlowBroadcast checks the flags of a forge broadcast, and that it returns no transactions
-// to send: forge sent them.
-func TestClient_SlowBroadcast(t *testing.T) {
+// TestClient_RunScriptFlags checks the flags of a script run and of a forge broadcast, and that a
+// broadcast returns no transactions to send: forge sent them.
+func TestClient_RunScriptFlags(t *testing.T) {
 	tests := []struct {
 		name     string
 		opts     []string
@@ -218,35 +242,61 @@ func TestClient_SlowBroadcast(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cl := NewClient(stubScript(t, `echo "$@"`))
+			cl := NewClient(stubScript(t, `log="$*"`))
 			cl.Wd = stubProject(t)
 			cl.Stdout = io.Discard
 
-			out, transactions, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil, tt.opts...)
+			run, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil, tt.opts...)
 			require.NoError(t, err)
-			require.Equal(t, tt.wantSlow, strings.Contains(out, "--slow"))
-			require.Equal(t, tt.wantSlow, strings.Contains(out, "--skip-simulation --gas-estimate-multiplier 100"),
+			require.Len(t, run.Logs, 1)
+			args := run.Logs[0]
+			require.Contains(t, args, "--json --trace-depth 0 --no-compile", "the JSON result must not hold the full traces")
+			require.Equal(t, tt.wantSlow, strings.Contains(args, "--slow"))
+			require.Equal(t, tt.wantSlow, strings.Contains(args, "--skip-simulation --gas-estimate-multiplier 100"),
 				"a broadcast uses the node's gas estimate of each transaction, as txmgr does")
 			if tt.wantSlow {
-				require.Nil(t, transactions)
+				require.Nil(t, run.Transactions)
 			} else {
-				require.Empty(t, transactions)
-				require.NotNil(t, transactions)
+				require.Empty(t, run.Transactions)
+				require.NotNil(t, run.Transactions)
 			}
 		})
 	}
 }
 
-// TestClient_RunScriptRevertIsNotCompile checks that a revert reason that reads like forge's
-// --no-compile error is not taken for it.
-func TestClient_RunScriptRevertIsNotCompile(t *testing.T) {
-	cl := NewClient(stubBinary(t, "echo 'Error: script failed: compilation disabled by --no-compile; sources need compiling:' >&2; exit 1"))
-	cl.Wd = stubProject(t)
-	cl.Stdout = io.Discard
+// TestClient_RunScriptOutput checks what a script run writes to Stdout: the script's console logs,
+// also of a script that reverted, and what forge reports after the result about the transactions
+// that it sent.
+func TestClient_RunScriptOutput(t *testing.T) {
+	const (
+		logged     = `{"success":true,"logs":["sending"],"returned":"0x","broadcastable_transactions":[]}`
+		reverted   = `{"success":false,"logs":["before the revert"],"returned":"0x"}`
+		sendReport = `{"tx_hash":"0x01"}`
+	)
+	for _, tc := range []struct {
+		name    string
+		bin     Binary
+		opts    []string
+		wantErr error
+		want    string
+	}{
+		{name: "logs", bin: stubLines(t, 0, logged), want: "sending\n"},
+		{name: "logs of a revert", bin: stubLines(t, 1, reverted, failureLine("script.revert", "script failed: boom")), wantErr: ErrScriptReverted, want: "before the revert\n"},
+		{name: "dry run", bin: stubLines(t, 0, logged, sendReport), want: "sending\n"},
+		{name: "broadcast", bin: stubLines(t, 0, logged, sendReport), opts: []string{"--broadcast"}, want: "sending\n" + sendReport + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := new(bytes.Buffer)
+			cl := NewClient(tc.bin)
+			cl.Wd = stubProject(t)
+			cl.Stdout = out
+			cl.Stderr = io.Discard
 
-	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrCompiled)
+			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil, tc.opts...)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.want, out.String())
+		})
+	}
 }
 
 // TestClient_LimitsConcurrentRuns checks that forge runs wait for a free slot.
@@ -265,7 +315,7 @@ func TestClient_LimitsConcurrentRuns(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 			assert.NoError(t, err)
 		}()
 	}
@@ -273,34 +323,100 @@ func TestClient_LimitsConcurrentRuns(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(start), 1200*time.Millisecond, "one slot runs the scripts one at a time")
 }
 
-func TestClient_RunScriptErrorHasReason(t *testing.T) {
-	cl := NewClient(stubBinary(t, `echo "Error: script failed: boom" >&2; exit 1`))
-	cl.Wd = stubProject(t)
-	cl.Stderr = io.Discard
+// TestClient_RunScriptFailures checks which error RunScript returns for each kind of failure that
+// forge reports, and for a forge that fails without reporting one.
+func TestClient_RunScriptFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bin    Binary
+		want   string
+		wantIs error
+	}{
+		{name: "revert", bin: stubFailure(t, "script.revert", "script failed: boom"), want: "script failed: boom (script.revert)", wantIs: ErrScriptReverted},
+		{name: "stale", bin: stubFailure(t, "compiler.stale", "sources need compiling"), want: "(sources need compiling)", wantIs: ErrCompiled},
+		{name: "rpc error", bin: stubFailure(t, "rpc.error", "block not found"), want: "block not found (rpc.error)"},
+		{name: "rpc transport", bin: stubFailure(t, "rpc.transport", "connection refused"), want: "connection refused (rpc.transport)"},
+		{name: "script error", bin: stubFailure(t, "script.error", "vm.ffi: disabled"), want: "vm.ffi: disabled (script.error)"},
+		{name: "not reported", bin: stubBinary(t, `echo "Error: crashed" >&2; exit 1`), want: "Error: crashed"},
+		{name: "not reported after the script", bin: stubBinary(t, `echo '{"success":false,"logs":[],"returned":"0x"}'; echo "Error: crashed" >&2; exit 1`), want: "Error: crashed"},
+		{name: "usage", bin: stubBinary(t, `echo "error: unexpected argument" >&2; exit 2`), want: "error: unexpected argument"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cl := NewClient(tc.bin)
+			cl.Wd = stubProject(t)
+			cl.Stderr = io.Discard
 
-	_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
-	require.ErrorContains(t, err, "Error: script failed: boom")
-	require.ErrorIs(t, err, ErrScriptReverted)
+			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+			require.ErrorContains(t, err, tc.want)
+			for _, sentinel := range []error{ErrScriptReverted, ErrCompiled} {
+				if sentinel == tc.wantIs {
+					require.ErrorIs(t, err, sentinel)
+				} else {
+					require.NotErrorIs(t, err, sentinel)
+				}
+			}
+		})
+	}
 }
 
-// TestClient_RunScriptRPCErrorIsNotRevert checks that an RPC error is not reported as a revert: the
-// messages are those of forge 1.8.3 for a fork block that the RPC does not serve yet, and for a
-// backend that has not seen the fork block: before the run, in an opcode, and in a cheatcode, which
-// forge reports as a failed script.
-func TestClient_RunScriptRPCErrorIsNotRevert(t *testing.T) {
-	for _, msg := range []string{
-		"Error: failed to get block number: 500; latest block number: 5",
-		"Error: failed to get account for 0x01: server returned an error response: error code -32000: block not found: hash 0x02",
-		"Error: EVM error\n\nContext:\n- database error: failed to get account for 0x01: server returned an error response: error code -32000: block not found: hash 0x02",
-		"Error: script failed: vm.load: failed to get account for 0x01: server returned an error response: error code -32000: block not found: hash 0x02",
+// TestClient_RunScriptRefusesIncompleteResult checks that a run fails when forge exits with success
+// and prints no complete result, instead of passing for a script that returns or sends nothing.
+func TestClient_RunScriptRefusesIncompleteResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stdout string
+		want   string
+	}{
+		{name: "no output", stdout: ``, want: "invalid forge script result"},
+		{name: "text", stdout: `Script ran successfully.`, want: `invalid forge script result "Script ran successfully."`},
+		{name: "no transactions", stdout: `{"success":true,"logs":[],"returned":"0x"}`, want: "has no broadcastable_transactions"},
+		{name: "no return data", stdout: `{"success":true,"logs":[],"broadcastable_transactions":[]}`, want: "has no returned"},
+		{name: "not successful", stdout: `{"success":false,"logs":[],"returned":"0x","broadcastable_transactions":[]}`, want: "does not report success"},
+		{name: "bad transaction", stdout: `{"success":true,"logs":[],"returned":"0x","broadcastable_transactions":[{"from":"0x0000000000000000000000000000000000000046"}]}`, want: "invalid forge transaction 0: missing to"},
 	} {
-		cl := NewClient(stubBinary(t, "printf '%s\\n' '"+msg+"' >&2; exit 1"))
-		cl.Wd = stubProject(t)
-		cl.Stderr = io.Discard
+		t.Run(tc.name, func(t *testing.T) {
+			cl := NewClient(stubLines(t, 0, tc.stdout))
+			cl.Wd = stubProject(t)
+			cl.Stdout = io.Discard
 
-		_, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
-		require.ErrorContains(t, err, strings.SplitN(msg, "\n", 2)[0])
-		require.NotErrorIs(t, err, ErrScriptReverted)
+			_, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestParseScriptFailure(t *testing.T) {
+	const result = `{"success":false,"logs":[],"returned":"0x"}`
+	for _, tc := range []struct {
+		name   string
+		stdout string
+		want   scriptFailure
+		wantOK bool
+	}{
+		{name: "no output"},
+		{name: "text", stdout: "Error: crashed\n"},
+		{name: "result only", stdout: result + "\n"},
+		{name: "no code", stdout: `{"errors":[{"message":"boom"}]}` + "\n"},
+		{name: "failure only", stdout: failureLine("rpc.error", "boom") + "\n", want: scriptFailure{Code: "rpc.error", Message: "boom"}, wantOK: true},
+		{name: "after the result", stdout: result + "\n" + failureLine("script.revert", "boom") + "\n\n", want: scriptFailure{Code: "script.revert", Message: "boom"}, wantOK: true},
+		{
+			name:   "stale files",
+			stdout: `{"errors":[{"code":"compiler.stale","message":"stale","details":{"files":["a.sol","b.sol"]}}]}`,
+			want:   scriptFailure{Code: "compiler.stale", Message: "stale", StaleFiles: []string{"a.sol", "b.sol"}},
+			wantOK: true,
+		},
+		{
+			name:   "two errors",
+			stdout: `{"errors":[{"code":"rpc.error","message":"first"},{"code":"script.error","message":"second"}]}`,
+			want:   scriptFailure{Code: "rpc.error", Message: "first; second"},
+			wantOK: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseScriptFailure([]byte(tc.stdout))
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -340,13 +456,50 @@ contract Failures {
         vm.createSelectFork(string(url));
         return "";
     }
+
+    function balance(bytes memory) public view returns (bytes memory) {
+        return abi.encode(address(uint160(0xbeef01)).balance);
+    }
 }
 `
 
+// lagAccount is the account that the balance function of failureScript reads.
+const lagAccount = "0x0000000000000000000000000000000000beef01"
+
+// laggingRPC returns the URL of an RPC that serves node, and answers each request that names account
+// with an error: as a backend of a load-balanced RPC that has not seen the fork block, it serves the
+// fork's setup and fails a later read of the state.
+func laggingRPC(t *testing.T, node string, account string) string {
+	t.Helper()
+	nodeURL, err := url.Parse(node)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(nodeURL)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(body, &req) == nil && bytes.Contains(body, []byte(account)) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"state unavailable"}}`, req.ID)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
 // TestClient_RunScriptReportsOnlyScriptRevertsAsReverts checks with the pinned forge that RunScript
-// reports a revert of the script as ErrScriptReverted, and an RPC failure in a cheatcode, which
-// forge reports as a failed script too, as an error that the caller may retry. The forge messages
-// it relies on are pinned here, so a forge bump that changes them fails this test.
+// reports a revert of the script as ErrScriptReverted, and an RPC failure as an error that the
+// caller may retry: at the start of the run, in an opcode, and in a cheatcode, which forge reports
+// as a failed script too. The forge error codes it relies on are pinned here, so a forge bump that
+// changes them fails this test.
 func TestClient_RunScriptReportsOnlyScriptRevertsAsReverts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -378,24 +531,29 @@ func TestClient_RunScriptReportsOnlyScriptRevertsAsReverts(t *testing.T) {
 		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"method not allowed"}}`)
 	}))
 	t.Cleanup(rpcError.Close)
+	node, _ := devnet.DefaultAnvilRPC(t, testlog.Logger(t, slog.LevelInfo))
+	lagging := laggingRPC(t, node, lagAccount)
 
 	for _, tc := range []struct {
 		name    string
 		sig     string
 		args    string
+		opts    []string
 		want    string
 		reverts bool
 	}{
-		{name: "reason", sig: "revertReason(bytes)", want: "boom", reverts: true},
-		{name: "custom error", sig: "revertCustom(bytes)", want: "Boom(7)", reverts: true},
-		{name: "panic", sig: "revertPanic(bytes)", want: "panic: assertion failed", reverts: true},
-		{name: "no data", sig: "revertEmpty(bytes)", want: "EvmError: Revert", reverts: true},
-		{name: "connection dropped", sig: "fork(bytes)", args: "http://" + dropping.Addr().String(), want: "vm.createSelectFork"},
-		{name: "bad gateway", sig: "fork(bytes)", args: badGateway.URL, want: "vm.createSelectFork"},
-		{name: "rpc error", sig: "fork(bytes)", args: rpcError.URL, want: "vm.createSelectFork"},
+		{name: "reason", sig: "revertReason(bytes)", want: "boom (script.revert)", reverts: true},
+		{name: "custom error", sig: "revertCustom(bytes)", want: "Boom(7) (script.revert)", reverts: true},
+		{name: "panic", sig: "revertPanic(bytes)", want: "panic: assertion failed (0x01) (script.revert)", reverts: true},
+		{name: "no data", sig: "revertEmpty(bytes)", want: "EvmError: Revert (script.revert)", reverts: true},
+		{name: "connection dropped", sig: "fork(bytes)", args: "http://" + dropping.Addr().String(), want: "(rpc.transport)"},
+		{name: "bad gateway", sig: "fork(bytes)", args: badGateway.URL, want: "HTTP error 502 with body: bad gateway (rpc.transport)"},
+		{name: "rpc error", sig: "fork(bytes)", args: rpcError.URL, want: "method not allowed (rpc.error)"},
+		{name: "rpc error in an opcode", sig: "balance(bytes)", opts: []string{"--rpc-url", lagging}, want: "state unavailable (rpc.error)"},
+		{name: "fork block not served", sig: "balance(bytes)", opts: []string{"--rpc-url", node, "--fork-block-number", "500"}, want: "(rpc.error)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := cl.RunScript(ctx, "script/Failures.s.sol:Failures", tc.sig, []byte(tc.args))
+			_, err := cl.RunScript(ctx, "script/Failures.s.sol:Failures", tc.sig, []byte(tc.args), tc.opts...)
 			require.ErrorContains(t, err, tc.want)
 			require.NotErrorIs(t, err, ErrCompiled)
 			if tc.reverts {
@@ -487,7 +645,7 @@ func TestClient_SandboxIgnoresProjectConfig(t *testing.T) {
 		cl.Stdout = io.Discard
 		cl.Stderr = io.Discard
 		cl.FsPermissions = []FsPermission{}
-		_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", sig, nil)
+		_, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", sig, nil)
 		if err != nil {
 			require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 		}
@@ -611,7 +769,7 @@ contract DepScript {
 	cl.FsPermissions = []FsPermission{}
 	require.NoError(t, cl.Build(ctx))
 
-	_, _, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
+	_, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
 	require.NoError(t, err)
 }
 
@@ -646,13 +804,13 @@ fs_permissions = [{ access = "read", path = "/" }]
 	}
 	before := entries()
 
-	_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
+	_, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrCompiled, "the sandbox config must keep the compile cache valid")
 	require.Contains(t, strings.ToLower(err.Error()), "ffi")
 
 	cl.FsPermissions = []FsPermission{}
-	_, _, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readHosts(bytes)", nil)
+	_, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readHosts(bytes)", nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrCompiled)
 	require.Contains(t, err.Error(), "not allowed")
@@ -676,8 +834,8 @@ func TestClient_SandboxRefusesLinkedArtifacts(t *testing.T) {
 		cl.Stdout = io.Discard
 		cl.Stderr = io.Discard
 		cl.FsPermissions = []FsPermission{ArtifactsReadPermission}
-		out, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readArtifact(bytes)", nil)
-		return out, err
+		scriptRun, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "readArtifact(bytes)", nil)
+		return string(scriptRun.Returned), err
 	}
 
 	t.Run("directory", func(t *testing.T) {
@@ -725,13 +883,13 @@ func TestClient_ForgeEnvironment(t *testing.T) {
 	t.Setenv("DEPLOYER_PRIVATE_KEY", "secret")
 	t.Setenv("HTTPS_PROXY", "http://proxy")
 	// The stub prints only the variables under test, so that a failure does not log the environment.
-	cl := NewClient(stubScript(t, `echo "runs=$FOUNDRY_OPTIMIZER_RUNS libs=$DAPP_LIBRARIES rpc=$ETH_RPC_URL key=$DEPLOYER_PRIVATE_KEY proxy=$HTTPS_PROXY home=${HOME:+set} broadcast=${FOUNDRY_BROADCAST:+set}"`))
+	cl := NewClient(stubScript(t, `log="runs=$FOUNDRY_OPTIMIZER_RUNS libs=$DAPP_LIBRARIES rpc=$ETH_RPC_URL key=$DEPLOYER_PRIVATE_KEY proxy=$HTTPS_PROXY home=${HOME:+set} broadcast=${FOUNDRY_BROADCAST:+set}"`))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
 
-	out, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, "runs= libs= rpc= key= proxy=http://proxy home=set broadcast=set\n"+scriptRan, out, "the client's own variables reach forge")
+	require.Equal(t, []string{"runs= libs= rpc= key= proxy=http://proxy home=set broadcast=set"}, run.Logs, "the client's own variables reach forge")
 }
 
 // TestClient_BuildEnvironment checks that a build gets inheritedEnv too: a FOUNDRY_* setting would
@@ -762,39 +920,41 @@ func TestClient_VerifyContractEnvironment(t *testing.T) {
 
 // TestClient_CertDirs checks that forge trusts the certificates that Go trusts.
 func TestClient_CertDirs(t *testing.T) {
-	want := "dirs=\n"
+	want := "dirs="
 	if runtime.GOOS == "linux" {
-		want = "dirs=/etc/ssl/certs:/etc/pki/tls/certs\n"
+		want = "dirs=/etc/ssl/certs:/etc/pki/tls/certs"
 	}
 	t.Setenv("SSL_CERT_DIR", "")
 	require.NoError(t, os.Unsetenv("SSL_CERT_DIR"))
-	cl := NewClient(stubScript(t, `echo "dirs=$SSL_CERT_DIR"`))
+	cl := NewClient(stubScript(t, `log="dirs=$SSL_CERT_DIR"`))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
+	verify := NewClient(stubBinary(t, `echo "dirs=$SSL_CERT_DIR"`))
+	verify.Stdout = io.Discard
 
-	out, _, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err := cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, want+scriptRan, out, "script run")
-	out, err = cl.VerifyContract(context.Background())
+	require.Equal(t, []string{want}, run.Logs, "script run")
+	out, err := verify.VerifyContract(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, want+scriptRan, out, "verify-contract")
+	require.Equal(t, want+"\n", out, "verify-contract")
 
 	t.Setenv("SSL_CERT_DIR", "")
-	out, _, err = cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err = cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, want+scriptRan, out, "an empty SSL_CERT_DIR counts as unset, as in Go")
+	require.Equal(t, []string{want}, run.Logs, "an empty SSL_CERT_DIR counts as unset, as in Go")
 
 	t.Setenv("SSL_CERT_DIR", "/custom")
-	out, _, err = cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err = cl.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, "dirs=/custom\n"+scriptRan, out, "the user's SSL_CERT_DIR wins")
+	require.Equal(t, []string{"dirs=/custom"}, run.Logs, "the user's SSL_CERT_DIR wins")
 }
 
 // TestClient_ScriptTarget checks that a script path is made absolute in the project, since forge runs
 // in a scratch directory, and that a bare contract name is left for forge to look up.
 func TestClient_ScriptTarget(t *testing.T) {
 	// The target is the argument before the script's input.
-	cl := NewClient(stubScript(t, `prev=""; for arg in "$@"; do target="$prev"; prev="$arg"; done; echo "target=$target"`))
+	cl := NewClient(stubScript(t, `prev=""; for arg in "$@"; do target="$prev"; prev="$arg"; done; log="target=$target"`))
 	cl.Wd = stubProject(t)
 	cl.Stdout = io.Discard
 	root, err := filepath.Abs(cl.Wd)
@@ -805,9 +965,9 @@ func TestClient_ScriptTarget(t *testing.T) {
 		"script/Test.s.sol":            filepath.Join(root, "script/Test.s.sol"),
 		"TestScript":                   "TestScript",
 	} {
-		out, _, err := cl.RunScript(context.Background(), target, "run()", nil)
+		run, err := cl.RunScript(context.Background(), target, "run()", nil)
 		require.NoError(t, err)
-		require.Equal(t, "target="+want+"\n"+scriptRan, out, target)
+		require.Equal(t, []string{"target=" + want}, run.Logs, target)
 	}
 }
 
@@ -828,19 +988,19 @@ eth-rpc-url = "http://127.0.0.1:1"
 }
 
 func TestClient_WithEnv(t *testing.T) {
-	base := NewClient(stubScript(t, `echo "A=$OP_DEPLOYER_TEST_A B=$OP_DEPLOYER_TEST_B"`))
+	base := NewClient(stubScript(t, `log="A=$OP_DEPLOYER_TEST_A B=$OP_DEPLOYER_TEST_B"`))
 	base.Wd = stubProject(t)
 	base.Stdout = io.Discard
 	base = base.WithEnv("OP_DEPLOYER_TEST_A=1")
 	withB := base.WithEnv("OP_DEPLOYER_TEST_B=2")
 
-	out, _, err := withB.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err := withB.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, "A=1 B=2\n"+scriptRan, out)
+	require.Equal(t, []string{"A=1 B=2"}, run.Logs)
 
-	out, _, err = base.RunScript(context.Background(), "Script.s.sol", "run()", nil)
+	run, err = base.RunScript(context.Background(), "Script.s.sol", "run()", nil)
 	require.NoError(t, err)
-	require.Equal(t, "A=1 B=\n"+scriptRan, out, "WithEnv must not change the client it copies")
+	require.Equal(t, []string{"A=1 B="}, run.Logs, "WithEnv must not change the client it copies")
 }
 
 func copyDir(src, dst string) error {

@@ -244,14 +244,14 @@ ffi = true
 	cl.FsPermissions = []FsPermission{}
 	require.NoError(t, cl.WithEnv("FOUNDRY_PROFILE=lite").Build(ctx))
 
-	_, _, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "noop(bytes)", nil)
+	_, err := cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "noop(bytes)", nil)
 	require.ErrorIs(t, err, ErrCompiled, "only AnyCacheProfile runs a build of another profile")
 	require.ErrorContains(t, err, "(it matches the lite profile)")
 
 	cl.AnyCacheProfile = true
-	_, _, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "noop(bytes)", nil)
+	_, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "noop(bytes)", nil)
 	require.NoError(t, err)
-	_, _, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
+	_, err = cl.RunScript(ctx, "script/Sandbox.s.sol:Sandbox", "runFfi(bytes)", nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrCompiled)
 	require.Contains(t, strings.ToLower(err.Error()), "ffi")

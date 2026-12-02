@@ -541,8 +541,8 @@ func TestForgeLiveReplay(t *testing.T) {
 			require.NotContains(t, args, "--broadcast")
 			require.NotContains(t, args, "--unlocked")
 			require.Contains(t, args, "--rpc-url "+server.URL)
-			_, transactions, err := c.RunScript(ctx, "script/Replay.s.sol:Replay", "runWithBytes(bytes)", []byte{mode}, opts...)
-			return forge.None{}, transactions, err
+			run, err := c.RunScript(ctx, "script/Replay.s.sol:Replay", "runWithBytes(bytes)", []byte{mode}, opts...)
+			return forge.None{}, run.Transactions, err
 		}
 	}
 
