@@ -703,6 +703,68 @@ async fn a_view_that_keeps_changing_is_answered_with_an_error_to_retry() {
     assert_eq!(err.code(), -32000);
 }
 
+/// The record of block 3 in [`recorded`].
+fn record_of_block_3() -> SafeHeadRecord {
+    SafeHeadRecord { l1: l1_block(110).id(), safe_head: l2_block(3).block_info.id() }
+}
+
+/// A local-safe head that moves during the read under the same epoch, as derivation goes on, has
+/// the read done again against the new view: the block's output is read again, its logs come
+/// from the read before.
+#[tokio::test(start_paused = true)]
+async fn a_local_safe_head_moving_during_the_read_has_it_done_again() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+    let header = l2_header(3);
+    let hash = header.hash_slow();
+    expect_output_read(&node.transport, Some(output(3)), Some(record_of_block_3()));
+    node.transport.expect_params(
+        "eth_getBlockByHash",
+        json!([hash, false]),
+        rpc_block_with_hashes(header, vec![transaction(0)]),
+    );
+    node.transport.expect_with_delay(
+        "eth_getBlockReceipts",
+        vec![rpc_receipt(hash, transaction(0), vec![])],
+        Duration::from_secs(1),
+    );
+    expect_output_read(&node.transport, Some(output(3)), Some(record_of_block_3()));
+    let state = node.state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        state.send_modify(|state| {
+            state.sync_state = state.sync_state.apply_update(EngineSyncStateUpdate {
+                local_safe_head: Some(l2_block(LOCAL_SAFE + 1)),
+                ..Default::default()
+            });
+        });
+    });
+
+    let response = node.rpc.block_at_timestamp(timestamp_of(3)).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(response.applied_epoch, Some(EPOCH));
+    assert_eq!(response.block.unwrap().header, l2_header(3));
+}
+
+/// A local-safe block the execution layer no longer has, as after a reorg of its chain during
+/// the read, has the read done again.
+#[tokio::test]
+async fn a_local_safe_block_the_execution_layer_lost_is_read_again() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), Some(output(3)));
+    node.transport.expect_params(
+        "eth_getBlockByHash",
+        json!([l2_block(3).block_info.hash, false]),
+        None::<kona_engine::test_utils::TestRpcBlock>,
+    );
+    expect_output_read(&node.transport, Some(output(3)), Some(record_of_block_3()));
+    expect_logs(&node.transport, l2_header(3), vec![vec![]]);
+
+    let response = node.rpc.block_at_timestamp(timestamp_of(3)).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(response.block.unwrap().header, l2_header(3));
+}
+
 /// A timestamp before genesis names no block.
 #[tokio::test]
 async fn a_timestamp_before_genesis_is_refused() {

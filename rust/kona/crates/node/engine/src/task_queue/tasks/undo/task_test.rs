@@ -50,9 +50,8 @@ fn engine_state(chain: &[L2BlockInfo], finalized: Option<u64>) -> EngineState {
 
 /// The undo moves the local-safe head and the safe label back to the finalized head, keeps the
 /// unsafe head, takes the epoch on once the forkchoice update took effect, and restarts
-/// derivation. This is
-/// also the first answer after a start that left local-safe above the finalized head, as when
-/// finality stalled for longer than the sequencing window.
+/// derivation. This is also the first answer after a start that left local-safe above the
+/// finalized head, as when finality stalled for longer than the sequencing window.
 #[tokio::test]
 async fn undo_moves_local_safe_and_safe_back_to_the_finalized_head() {
     let chain = chain();
