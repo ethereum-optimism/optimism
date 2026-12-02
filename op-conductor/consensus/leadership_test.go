@@ -70,7 +70,9 @@ func TestRaftLeadershipStatus(t *testing.T) {
 	}
 
 	first := findLeader(nodes)
-	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 1}, first.LeadershipStatus())
+	firstTerm := first.r.CurrentTerm()
+	require.NotZero(t, firstTerm)
+	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 1, RaftTerm: firstTerm}, first.LeadershipStatus())
 	var otherNodes []*RaftConsensus
 	for _, node := range nodes {
 		if node != first {
@@ -81,13 +83,18 @@ func TestRaftLeadershipStatus(t *testing.T) {
 	second := otherNodes[0]
 	require.NoError(t, first.TransferLeaderTo(second.ServerID(), second.ServerID()))
 	require.Same(t, second, findLeader(otherNodes))
-	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 1, ViaTransfer: true}, second.LeadershipStatus())
+	secondTerm := second.r.CurrentTerm()
+	require.Greater(t, secondTerm, firstTerm)
+	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 1, ViaTransfer: true, RaftTerm: secondTerm}, second.LeadershipStatus())
 
 	require.NoError(t, second.TransferLeaderTo(first.ServerID(), first.ServerID()))
 	require.Same(t, first, findLeader([]*RaftConsensus{first}))
-	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 2, ViaTransfer: true}, first.LeadershipStatus())
+	handoffTerm := first.r.CurrentTerm()
+	require.Greater(t, handoffTerm, secondTerm)
+	require.Equal(t, LeadershipStatus{Leader: true, Epoch: 2, ViaTransfer: true, RaftTerm: handoffTerm}, first.LeadershipStatus())
 
 	require.NoError(t, first.Shutdown())
 	elected := findLeader(otherNodes)
 	require.False(t, elected.LeadershipStatus().ViaTransfer)
+	require.Greater(t, elected.LeadershipStatus().RaftTerm, handoffTerm)
 }

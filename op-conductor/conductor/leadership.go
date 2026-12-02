@@ -13,19 +13,26 @@ import (
 
 // LeadershipState is the local state of a conductor evaluating a handoff.
 type LeadershipState struct {
-	Self        string
-	Healthy     bool
-	Active      bool
+	Self    string
+	Healthy bool
+	Active  bool
+
+	// LeaderEpoch counts local leadership gains and resets on process restart.
 	LeaderEpoch uint64
+	// ViaTransfer is inferred from Raft heartbeat timing. A slow transfer can
+	// be classified as an election.
 	ViaTransfer bool
+	// RaftTerm is the Raft term of this leadership gain, or zero if unavailable.
+	RaftTerm uint64
 }
 
 // LeadershipPolicy can request a handoff before the leader acts on sequencer state.
 // An empty target list or a selection error lets the normal control loop proceed.
 // Raft fallback applies after trying a non-empty target list. If selection or
 // transfer fails, the policy is evaluated again after the control loop backoff.
-// HandoffTargets must respect the deadline and cancellation of ctx.
 type LeadershipPolicy interface {
+	// HandoffTargets runs inline on the conductor control loop. It must
+	// return promptly and respect the deadline and cancellation of ctx.
 	HandoffTargets(ctx context.Context, state LeadershipState, membership *consensus.ClusterMembership) (TransferTargets, error)
 
 	// ReevaluateInterval is the interval between checks while leading. Zero
@@ -55,6 +62,7 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (handled, retry bool
 		Active:      status.active,
 		LeaderEpoch: leadership.Epoch,
 		ViaTransfer: leadership.ViaTransfer,
+		RaftTerm:    leadership.RaftTerm,
 	})
 	if oc.shutdownCtx.Err() != nil || oc.leadershipStatus() != leadership {
 		return true, false, nil

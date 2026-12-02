@@ -15,18 +15,15 @@ type LeadershipStatus struct {
 	Leader      bool
 	Epoch       uint64
 	ViaTransfer bool
+	// RaftTerm is the term at the most recent leadership gain, or zero if unavailable.
+	RaftTerm uint64
 }
 
 type raftLeadership struct {
-	status  atomic.Pointer[raftLeadershipSnapshot]
+	status  atomic.Pointer[LeadershipStatus]
 	updates chan bool
 	cancel  context.CancelFunc
 	done    chan struct{}
-}
-
-type raftLeadershipSnapshot struct {
-	LeadershipStatus
-	term uint64
 }
 
 func observeRaftLeadership(r *raft.Raft, logger log.Logger, notifications <-chan bool, heartbeatTimeout time.Duration) *raftLeadership {
@@ -38,7 +35,7 @@ func observeRaftLeadership(r *raft.Raft, logger log.Logger, notifications <-chan
 	}
 	go func() {
 		defer close(leadership.done)
-		var status raftLeadershipSnapshot
+		var status LeadershipStatus
 		for {
 			select {
 			case <-ctx.Done():
@@ -46,7 +43,7 @@ func observeRaftLeadership(r *raft.Raft, logger log.Logger, notifications <-chan
 			case leader := <-notifications:
 				status.Leader = leader
 				if leader {
-					status.term = r.CurrentTerm()
+					status.RaftTerm = r.CurrentTerm()
 					now := time.Now()
 					lastContact := r.LastContact()
 					gap := now.Sub(lastContact)
@@ -54,7 +51,7 @@ func observeRaftLeadership(r *raft.Raft, logger log.Logger, notifications <-chan
 					// A timeout-driven campaign waits at least one heartbeat timeout.
 					// Slow transfers can also exceed that timeout.
 					status.ViaTransfer = !lastContact.IsZero() && gap < heartbeatTimeout
-					logger.Info("Raft leadership gained", "epoch", status.Epoch,
+					logger.Info("Raft leadership gained", "epoch", status.Epoch, "term", status.RaftTerm,
 						"last_contact_gap", gap, "via_transfer", status.ViaTransfer)
 				}
 
@@ -77,12 +74,12 @@ func (l *raftLeadership) stop() {
 	<-l.done
 }
 
-// LeadershipStatus returns the latest observed leadership state and epoch.
+// LeadershipStatus returns the latest observed leadership state.
 func (rc *RaftConsensus) LeadershipStatus() LeadershipStatus {
 	if status := rc.leadership.status.Load(); status != nil {
-		snapshot := status.LeadershipStatus
+		snapshot := *status
 		// An earlier gain can still be published while a new term is being observed.
-		snapshot.Leader = snapshot.Leader && rc.Leader() && status.term == rc.r.CurrentTerm()
+		snapshot.Leader = snapshot.Leader && rc.Leader() && snapshot.RaftTerm == rc.r.CurrentTerm()
 		return snapshot
 	}
 	return LeadershipStatus{}

@@ -209,6 +209,35 @@ func TestLeadershipPolicyReadsInitialActivityWithPositionalControl(t *testing.T)
 	require.NoError(t, oc.Stop(t.Context()))
 }
 
+type testConsensusWithLeadershipStatus struct {
+	consensus.Consensus
+	status consensus.LeadershipStatus
+}
+
+func (c testConsensusWithLeadershipStatus) LeadershipStatus() consensus.LeadershipStatus {
+	return c.status
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyReceivesRaftTerm() {
+	oc := s.conductor
+	oc.prevState = NewState(false, true, true)
+	oc.seqActive.Store(true)
+	oc.cons = testConsensusWithLeadershipStatus{
+		Consensus: s.cons,
+		status:    consensus.LeadershipStatus{Leader: true, Epoch: 2, ViaTransfer: true, RaftTerm: 42},
+	}
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Once()
+	var states []LeadershipState
+	oc.leadershipPolicy = testLeadershipPolicy{targets: func(state LeadershipState) TransferTargets {
+		states = append(states, state)
+		return TransferTargets{}
+	}}
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.Equal([]LeadershipState{{Self: "SequencerA", Healthy: true, Active: true, LeaderEpoch: 2, ViaTransfer: true, RaftTerm: 42}}, states)
+}
+
 func (s *OpConductorTestSuite) TestLeadershipPolicyBeforeSequencing() {
 	oc := s.conductor
 	oc.prevState = NewState(false, true, false)
