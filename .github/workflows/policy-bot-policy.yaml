@@ -12,6 +12,6 @@ permissions:
 
 jobs:
   check:
-    uses: ethereum-optimism/factory/.github/workflows/policy-bot-policy.yaml@5e451520a35ddcb8c34f2eba14ad29901613e944
+    uses: ethereum-optimism/factory/.github/workflows/policy-bot-policy.yaml@00f27a02f5112da201a1ad4491f3d7379fb0bbc5
     with:
       values: .github/policy-bot-values.yml
