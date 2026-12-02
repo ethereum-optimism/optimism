@@ -42,8 +42,8 @@ pub use task_queue::{
     BuildTask, BuildTaskError, CanonicalizeTask, CanonicalizeTaskError, ConsolidateInput,
     ConsolidateTask, ConsolidateTaskError, Engine, EngineBuildError, EngineResetError, EngineTask,
     EngineTaskError, EngineTaskErrorSeverity, EngineTaskErrors, ExecutableEngineTask,
-    FinalizeBlockId, FinalizeTask, FinalizeTaskError, InsertTask, InsertTaskError, SealTask,
-    SealTaskError, SynchronizeTaskError,
+    FinalizeBlockId, FinalizeTask, FinalizeTaskError, InconsistentSafeHeadsError, InsertTask,
+    InsertTaskError, SealTask, SealTaskError, SourceSafeHeads, SynchronizeTaskError,
 };
 
 mod attributes;

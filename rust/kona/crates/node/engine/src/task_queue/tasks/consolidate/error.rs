@@ -9,13 +9,12 @@ use thiserror::Error;
 /// An error that occurs when running the [`crate::ConsolidateTask`].
 #[derive(Debug, Error)]
 pub enum ConsolidateTaskError {
-    /// A delegated safe head would move the safe labels below finality.
-    #[error("Delegated safe head breaks finality: {0}")]
+    /// A source's safe head would move the safe labels below finality.
+    #[error("Source safe head breaks finality: {0}")]
     BreaksFinality(#[from] FinalityViolation),
-    /// Failed to fetch the execution layer's block at the height of a delegated safe head below the
-    /// safe head.
-    #[error("Failed to fetch the block at delegated safe head height {0}")]
-    FailedToFetchDelegatedSafeBlock(u64),
+    /// Failed to fetch the execution layer's block at the height of a source's safe head.
+    #[error("Failed to fetch the block at source safe head height {0}")]
+    FailedToFetchSourceSafeBlock(u64),
     /// The unsafe L2 block is missing.
     #[error("Unsafe L2 block is missing {0}")]
     MissingUnsafeL2Block(u64),
@@ -47,7 +46,7 @@ impl EngineTaskError for ConsolidateTaskError {
         match self {
             Self::BreaksFinality(_) => EngineTaskErrorSeverity::Skip,
             Self::MissingUnsafeL2Block(_) => EngineTaskErrorSeverity::Reset,
-            Self::FailedToFetchDelegatedSafeBlock(_) | Self::FailedToFetchUnsafeL2Block => {
+            Self::FailedToFetchSourceSafeBlock(_) | Self::FailedToFetchUnsafeL2Block => {
                 EngineTaskErrorSeverity::Temporary
             }
             Self::BuildTaskFailed(inner) => inner.severity(),

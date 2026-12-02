@@ -148,14 +148,14 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
 
   </Step>
   <Step title="지원 자산 설정">
-    모든 lend 제공업체에서 지원할 자산을 설정합니다.
+    모든 제공업체에서 지원할 자산을 설정합니다.
 
     ```typescript title="actions.ts"
     // Additional config from previous steps...
 
     // Import popular assets
-    import { USDC } from '@eth-optimism/actions-sdk/assets'
-    import type { Asset, AssetsConfig } from "@eth-optimism/actions-sdk";
+    import { USDC, WETH, OP } from '@eth-optimism/actions-sdk'
+    import type { Asset } from "@eth-optimism/actions-sdk";
 
     // Or define custom assets
     export const CustomToken: Asset = {
@@ -173,7 +173,7 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
     }
 
     // Configure allowed/blocked assets
-    const assetsConfig: AssetsConfig = {
+    const assetsConfig = {
       allow: [USDC, CustomToken],
       block: [],  // Optional
     }
@@ -217,6 +217,77 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
     ```
 
   </Step>
+  <Step title="Borrow 제공업체 설정">
+    지원할 borrow 마켓을 정의한 다음, 제공업체(Morpho 또는 Aave)별로 활성화합니다.
+
+    ```typescript title="actions.ts"
+    // Additional config from previous steps...
+
+    import { computeAaveBorrowMarketId, getAssetAddress } from "@eth-optimism/actions-sdk";
+    import type { BorrowConfig, BorrowMarketConfig } from "@eth-optimism/actions-sdk";
+
+    const WETH_ADDRESS = getAssetAddress(WETH, optimism.id);
+    const USDC_ADDRESS = getAssetAddress(USDC, optimism.id);
+
+    export const AaveWETHBorrowUSDC: BorrowMarketConfig = {
+      kind: 'aave-v3',
+      marketId: computeAaveBorrowMarketId({
+        chainId: optimism.id,
+        collateralAddress: WETH_ADDRESS,
+        debtAddress: USDC_ADDRESS,
+      }),
+      chainId: optimism.id,
+      name: 'Aave WETH / USDC',
+      collateralAsset: WETH,
+      borrowAsset: USDC,
+      aave: {
+        debtReserve: USDC_ADDRESS,
+        collateralReserve: WETH_ADDRESS,
+        collateralUsesWethGateway: false,
+      },
+    }
+
+    const borrowConfig: BorrowConfig = {
+      aave: {
+        marketAllowlist: [AaveWETHBorrowUSDC],
+        marketBlocklist: [],  // Optional
+      },
+      // morpho: { marketAllowlist: [...] },  // markets with kind: 'morpho-blue'
+      settings: {
+        approvalMode: 'exact',  // Optional
+        quoteExpirationSeconds: 60,  // Optional
+      },
+    };
+    ```
+
+  </Step>
+  <Step title="Swap 제공업체 설정">
+    지원할 swap 프로토콜(Uniswap 또는 Velodrome/Aerodrome)을 설정합니다.
+
+    ```typescript title="actions.ts"
+    // Additional config from previous steps...
+
+    import type { SwapConfig } from "@eth-optimism/actions-sdk";
+
+    const swapConfig: SwapConfig = {
+      uniswap: {
+        marketAllowlist: [
+          { assets: [USDC, OP], fee: 3000, tickSpacing: 60 },
+        ],
+      },
+      velodrome: {
+        marketAllowlist: [
+          { assets: [USDC, OP], stable: false },
+        ],
+      },
+      settings: {
+        defaultSlippage: 0.005,  // Optional
+        routing: 'price',  // Optional: quote all providers, use the best price
+      },
+    };
+    ```
+
+  </Step>
   <Step title="지원 체인 설정">
     지원할 체인을 설정합니다.
 
@@ -228,7 +299,7 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
     // Define any EVM chain
     const OPTIMISM = {
       chainId: optimism.id,
-      rpcUrls: env.OPTIMISM_RPC_URL,
+      rpcUrls: [env.OPTIMISM_RPC_URL],
       bundler: {
         // Bundle and sponsor txs with a gas paymaster
         type: "simple" as const,
@@ -238,7 +309,7 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
 
     const BASE = {
       chainId: base.id,
-      rpcUrls: env.BASE_RPC_URL,
+      rpcUrls: [env.BASE_RPC_URL],
       bundler: {
         // Bundle and sponsor txs with a gas paymaster
         type: "simple" as const,
@@ -256,10 +327,14 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
     ```typescript title="actions.ts"
     // Additional config from previous steps...
 
+    import { createActions } from "@eth-optimism/actions-sdk";
+
     export const actions = createActions({
       wallet: walletConfig,
       assets: assetsConfig,
       lend: lendConfig,
+      borrow: borrowConfig,
+      swap: swapConfig,
       chains,
     });
     ```
@@ -273,13 +348,17 @@ Actions SDK를 사용하면 설정 파일을 통해 애플리케이션에서 지
 
     // Use actions anywhere in your app
     const market = await actions.lend.getMarket({ ... });
+    const borrowMarkets = await actions.borrow.getMarkets();
+    const swapQuote = await actions.swap.getQuote({ ... });
     const wallet = await actions.wallet.createSmartWallet({ ... });
     const receipt = await wallet.lend.openPosition({ ... });
+    const borrowReceipt = await wallet.borrow.openPosition({ ... });
+    const swapReceipt = await wallet.swap.execute({ ... });
     ```
 
   </Step>
 </Steps>
 
-## 다음 단계
+## 다음 단계 {#next-steps}
 
 자세한 API 문서와 타입 정의는 [Actions SDK 레퍼런스](/ko/app-developers/reference/actions/integrating-wallets)를 참고하십시오.

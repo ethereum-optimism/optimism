@@ -7,14 +7,16 @@ import (
 	"github.com/urfave/cli/v2"
 
 	opservice "github.com/ethereum-optimism/optimism/op-service"
-	opflags "github.com/ethereum-optimism/optimism/op-service/flags"
 	"github.com/ethereum-optimism/optimism/op-service/log/logcli"
 	opmetrics "github.com/ethereum-optimism/optimism/op-service/metrics"
 	"github.com/ethereum-optimism/optimism/op-service/oppprof"
 	oprpc "github.com/ethereum-optimism/optimism/op-service/rpc"
 )
 
-const EnvVarPrefix = "OP_CONDUCTOR"
+const (
+	EnvVarPrefix                    = "OP_CONDUCTOR"
+	DefaultExecutionHeaderCacheSize = 1000
+)
 
 var (
 	ConsensusAddr = &cli.StringFlag{
@@ -90,6 +92,12 @@ var (
 		Name:    "execution.rpc",
 		Usage:   "HTTP provider URL for execution layer",
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "EXECUTION_RPC"),
+	}
+	ExecutionHeaderCacheSize = &cli.IntFlag{
+		Name:    "execution.header-cache-size",
+		Usage:   "Number of execution layer headers to cache. Zero uses the default.",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "EXECUTION_HEADER_CACHE_SIZE"),
+		Value:   DefaultExecutionHeaderCacheSize,
 	}
 	RollupBoostEnabled = &cli.BoolFlag{
 		Name:    "rollup-boost.enabled",
@@ -210,6 +218,12 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_ROUND_ROBIN_LEADER_TRANSFER"),
 		Value:   false,
 	}
+	HTTPBodyLimitMB = &cli.IntFlag{
+		Name:    "rpc.http-body-limit-mb",
+		Usage:   "HTTP request body size limit in MB for RPC server (default: 5MB, recommended: 64MB for high throughput)",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RPC_HTTP_BODY_LIMIT_MB"),
+		Value:   5,
+	}
 )
 
 var requiredFlags = []cli.Flag{
@@ -225,6 +239,7 @@ var requiredFlags = []cli.Flag{
 }
 
 var optionalFlags = []cli.Flag{
+	ExecutionHeaderCacheSize,
 	AdvertisedFullAddr,
 	Paused,
 	RPCEnableProxy,
@@ -247,6 +262,7 @@ var optionalFlags = []cli.Flag{
 	HealthCheckRollupBoostPartialHealthinessToleranceLimit,
 	HealthCheckRollupBoostPartialHealthinessToleranceIntervalSeconds,
 	RoundRobinLeaderTransfer,
+	HTTPBodyLimitMB,
 }
 
 func init() {
@@ -254,7 +270,7 @@ func init() {
 	optionalFlags = append(optionalFlags, logcli.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, opmetrics.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, oppprof.CLIFlags(EnvVarPrefix)...)
-	optionalFlags = append(optionalFlags, opflags.CLIFlags(EnvVarPrefix, "")...)
+	optionalFlags = append(optionalFlags, deprecatedFlags...)
 	optionalFlags = append(optionalFlags, RollupBoostWsURL)
 	optionalFlags = append(optionalFlags, WebsocketServerPort)
 	Flags = append(requiredFlags, optionalFlags...)
@@ -268,5 +284,5 @@ func CheckRequired(ctx *cli.Context) error {
 			return fmt.Errorf("flag %s is required", f.Names()[0])
 		}
 	}
-	return opflags.CheckRequiredXor(ctx)
+	return nil
 }

@@ -1,4 +1,8 @@
 #!/bin/sh
+# mise's standalone installer (https://mise.run) for v2025.3.2, with local changes to keep
+# when updating it: every download retries, the checksums download goes to a file so a retry can't
+# corrupt it, the default version is checked against the pinned checksums instead of a downloaded
+# SHASUMS256.txt, and warn is defined.
 set -eu
 
 if command -v mise; then
@@ -27,9 +31,23 @@ else
   }
 fi
 
+warn() {
+  echo "$@" >&2
+}
+
 error() {
   echo "$@" >&2
   exit 1
+}
+
+# BusyBox wget has none of GNU wget's retry flags, so retry it in a loop.
+wget_retry() {
+  wget_attempt=0
+  until wget "$@"; do
+    wget_attempt=$((wget_attempt + 1))
+    [ "$wget_attempt" -ge 5 ] && return 1
+    sleep 2
+  done
 }
 #endregion
 
@@ -110,7 +128,7 @@ get_checksum() {
 
   # For current version use static checksum otherwise
   # use checksum from releases
-  if [ "$version" = "v2025.3.2" ]; then
+  if [ "$version" = "2025.3.2" ]; then
     checksum_linux_x86_64="5d2e40270c32c906385c1b35c8dac0f995c4765b429aff5fe67e9efc9957aed5  ./mise-v2025.3.2-linux-x64.tar.gz"
     checksum_linux_x86_64_musl="d8312658bd020b717a90bc2c3729625656c97b37c70edda645ce8bcbd68edf56  ./mise-v2025.3.2-linux-x64-musl.tar.gz"
     checksum_linux_arm64="8dd66426b9f36f5c1bed161d3d79b2e12294c1c8a9801b1f654311e008787a5b  ./mise-v2025.3.2-linux-arm64.tar.gz"
@@ -187,18 +205,19 @@ get_checksum() {
       fi
     fi
   else
+    checksums_file="$(mktemp)"
     if command -v curl > /dev/null 2>&1; then
-      debug ">" curl -fsSL "$url"
-      checksums="$(curl --compressed -fsSL "$url")"
+      debug ">" curl --compressed -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$checksums_file" "$url"
+      curl --compressed -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$checksums_file" "$url"
     else
       if command -v wget > /dev/null 2>&1; then
-        debug ">" wget -qO - "$url"
-        stderr=$(mktemp)
-        checksums="$(wget -qO - "$url")"
+        debug ">" wget -qO "$checksums_file" "$url"
+        wget_retry -qO "$checksums_file" "$url"
       else
         error "mise standalone install specific version requires curl or wget but neither is installed. Aborting."
       fi
     fi
+    checksums="$(cat "$checksums_file")"
     # TODO: verify with minisign or gpg if available
 
     checksum="$(echo "$checksums" | grep "$os-$arch.$ext")"
@@ -221,13 +240,13 @@ download_file() {
   info "mise: installing mise..."
 
   if command -v curl > /dev/null 2>&1; then
-    debug ">" curl -#fLo "$file" "$url"
-    curl -#fLo "$file" "$url"
+    debug ">" curl -#fLo "$file" --retry 5 --retry-all-errors --retry-delay 2 "$url"
+    curl -#fLo "$file" --retry 5 --retry-all-errors --retry-delay 2 "$url"
   else
     if command -v wget > /dev/null 2>&1; then
       debug ">" wget -qO "$file" "$url"
       stderr=$(mktemp)
-      wget -O "$file" "$url" > "$stderr" 2>&1 || error "wget failed: $(cat "$stderr")"
+      wget_retry -O "$file" "$url" > "$stderr" 2>&1 || error "wget failed: $(cat "$stderr")"
     else
       error "mise standalone install requires curl or wget but neither is installed. Aborting."
     fi

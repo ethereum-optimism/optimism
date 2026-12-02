@@ -1,0 +1,434 @@
+//! Consolidation onto payload attributes kona derived from L1 itself.
+//!
+//! When the attributes match the block the execution layer already has at their height, usually
+//! from gossip, that block becomes safe without being executed again. A mismatch builds the block
+//! from the attributes, which reorgs the unsafe chain. Derived mode sets the local-safe and
+//! cross-safe heads to the same block, since kona verifies no cross-chain messages.
+
+use super::ConsolidateTask;
+use crate::{
+    ConsolidateTaskError, EngineState,
+    state::EngineSyncStateUpdate,
+    task_queue::{build_and_import, synchronize},
+};
+use kona_protocol::{L2BlockInfo, OpAttributesWithParent};
+
+impl ConsolidateTask {
+    /// Consolidates derived attributes as long as the unsafe head is ahead of the safe head, and
+    /// builds their block otherwise. The safe head is advanced through the normal derivation flow,
+    /// where the derivation actor and the engine actor coordinate both safe and unsafe heads.
+    pub(super) async fn execute_derived(
+        &self,
+        state: &mut EngineState,
+        attributes: &OpAttributesWithParent,
+    ) -> Result<(), ConsolidateTaskError> {
+        if state.sync_state.safe_head().block_info.number <
+            state.sync_state.unsafe_head().block_info.number
+        {
+            self.consolidate_derived(state, attributes).await
+        } else {
+            self.build_and_import_attributes(state, attributes).await
+        }
+    }
+
+    /// This is used when the [`ConsolidateTask`] fails to consolidate the engine state
+    async fn build_and_import_attributes(
+        &self,
+        state: &mut EngineState,
+        attributes: &OpAttributesWithParent,
+    ) -> Result<(), ConsolidateTaskError> {
+        build_and_import(
+            self.client.as_ref(),
+            &self.cfg,
+            state,
+            attributes.clone(),
+            self.block_sink.as_ref(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Consolidates the derived attributes against the execution layer's block at their height.
+    #[tracing::instrument(
+        name = "consolidate",
+        target = "engine",
+        level = "info",
+        skip_all,
+        fields(number = attributes.block_number())
+    )]
+    async fn consolidate_derived(
+        &self,
+        state: &mut EngineState,
+        attributes: &OpAttributesWithParent,
+    ) -> Result<(), ConsolidateTaskError> {
+        // Fetch the unsafe L2 block
+        let block_num = attributes.block_number();
+        let block = match self.client.l2_block_by_label(block_num.into()).await {
+            Ok(Some(block)) => block,
+            Ok(None) => {
+                warn!(target: "engine", "Received `None` block for {}", block_num);
+                return Err(ConsolidateTaskError::MissingUnsafeL2Block(block_num));
+            }
+            Err(_) => {
+                return Err(ConsolidateTaskError::FailedToFetchUnsafeL2Block);
+            }
+        };
+        let block_hash = block.header.hash;
+
+        if !crate::AttributesMatch::check(&self.cfg, attributes, &block).is_match() {
+            debug!(
+                target: "engine",
+                input = ?self.input,
+                block_hash = %block_hash,
+                "ConsolidateInput mismatch! Initiating reorg",
+            );
+            return self.build_and_import_attributes(state, attributes).await;
+        }
+
+        trace!(
+            target: "engine",
+            input = ?self.input,
+            block_hash = %block_hash,
+            "Consolidating engine state",
+        );
+        let consensus_block =
+            block.into_consensus().map_transactions(|t| t.inner.inner.into_inner());
+        let block_info = match L2BlockInfo::from_block_and_genesis(
+            &consensus_block,
+            &self.cfg.genesis,
+        ) {
+            Ok(block_info) => block_info,
+            Err(e) => {
+                // Continue on to build the block since we failed to construct the block info.
+                warn!(target: "engine", ?e, "Failed to construct L2BlockInfo, proceeding to build task");
+                return self.build_and_import_attributes(state, attributes).await;
+            }
+        };
+
+        // A span batch's blocks before its last one only move the safe label; the last block's
+        // forkchoice update delivers them all. This avoids sending a FCU call for every block in
+        // the span batch.
+        if !attributes.is_last_in_span {
+            // The next attributes built are this block's child, and ask for its config.
+            self.block_sink.block_imported(consensus_block, block_info);
+
+            // Apply a transient update to the safe head.
+            state.sync_state = state.sync_state.apply_update(EngineSyncStateUpdate {
+                local_safe_head: Some(block_info),
+                safe_head: Some(block_info),
+                ..Default::default()
+            });
+
+            info!(
+                target: "engine",
+                hash = %block_info.block_info.hash,
+                number = block_info.block_info.number,
+                "Updated safe head via L1 consolidation"
+            );
+
+            return Ok(());
+        }
+
+        // The next attributes built are this block's child, and ask for its config.
+        self.block_sink.block_imported(consensus_block, block_info);
+
+        // Derived attributes move the safe head on every consolidation, so an unchanged forkchoice
+        // was already sent.
+        let update = EngineSyncStateUpdate {
+            local_safe_head: Some(block_info),
+            safe_head: Some(block_info),
+            ..Default::default()
+        };
+        synchronize(self.client.as_ref(), state, update).await.map_err(|e| {
+            warn!(target: "engine", ?e, "Consolidation failed");
+            e
+        })?;
+
+        info!(
+            target: "engine",
+            hash = %block_info.block_info.hash,
+            number = block_info.block_info.number,
+            "Updated safe head via L1 consolidation"
+        );
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ConsolidateInput, EngineClient, EngineTaskError, ExecutableEngineTask, NoopBlockSink,
+        SealTaskError,
+        task_queue::tasks::consolidate::test_helpers::{
+            RecordingSink, block_info_of, engine_state_with_safe_head, with_safe_head,
+        },
+        test_utils::{TestAttributesBuilder, l1_info_deposit, test_block_info, test_engine_client},
+    };
+    use alloy_consensus::transaction::Recovered;
+    use alloy_eips::Encodable2718;
+    use alloy_primitives::Address;
+    use alloy_rpc_types_engine::PayloadStatusEnum;
+    use alloy_rpc_types_eth::{Block as RpcBlock, BlockTransactions, Header as RpcHeader};
+    use kona_genesis::RollupConfig;
+    use kona_protocol::OpAttributesWithParent;
+    use op_alloy_rpc_types::Transaction;
+    use std::sync::Arc;
+
+    const DEPOSIT: u8 = op_alloy_consensus::DEPOSIT_TX_TYPE_ID;
+
+    fn holocene_cfg() -> Arc<RollupConfig> {
+        let mut cfg = RollupConfig::default();
+        cfg.hardforks.ecotone_time = Some(0);
+        cfg.hardforks.holocene_time = Some(0);
+        Arc::new(cfg)
+    }
+
+    fn derived(transactions: Vec<alloy_primitives::Bytes>) -> OpAttributesWithParent {
+        crate::test_utils::TestAttributesBuilder::new()
+            .with_parent(crate::test_utils::test_block_info(10))
+            .with_transactions(transactions)
+            .build()
+    }
+
+    async fn build_derived(
+        client: Arc<EngineClient>,
+        cfg: Arc<RollupConfig>,
+        attributes: &OpAttributesWithParent,
+    ) -> ConsolidateTaskError {
+        let mut state = crate::test_utils::TestEngineStateBuilder::new()
+            .with_unsafe_head(attributes.parent)
+            .build();
+        let task = ConsolidateTask::new(
+            client,
+            cfg,
+            ConsolidateInput::Attributes(Box::new(attributes.clone())),
+            Arc::new(crate::NoopBlockSink),
+        );
+        task.build_and_import_attributes(&mut state, attributes)
+            .await
+            .expect_err("the mock never completes a seal")
+    }
+
+    // An FCU rejection with -38003 (invalid payload attributes) triggers deposits-only recovery.
+    #[tokio::test]
+    async fn attributes_rejected_at_fcu_are_replaced_with_deposits_only() {
+        let deposit = alloy_primitives::Bytes::from(vec![DEPOSIT, 0x01]);
+        let attributes = derived(vec![deposit.clone(), alloy_primitives::Bytes::from(vec![0x02])]);
+        let cfg = holocene_cfg();
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_error_code("engine_forkchoiceUpdatedV3", -38003);
+        let forkchoice = crate::test_utils::TestEngineStateBuilder::new()
+            .with_unsafe_head(attributes.parent)
+            .build()
+            .sync_state
+            .create_forkchoice_state();
+        l2.expect_params(
+            "engine_forkchoiceUpdatedV3",
+            serde_json::json!([forkchoice, attributes.as_deposits_only().attributes]),
+            alloy_rpc_types_engine::ForkchoiceUpdated {
+                payload_status: alloy_rpc_types_engine::PayloadStatus::from_status(
+                    alloy_rpc_types_engine::PayloadStatusEnum::Valid,
+                ),
+                payload_id: Some(alloy_rpc_types_engine::PayloadId::new([1; 8])),
+            },
+        );
+        l2.expect_error("engine_getPayloadV3");
+        let err = build_derived(Arc::new(client), cfg, &attributes).await;
+        l1.assert_finished();
+        l2.assert_finished();
+        // The mock fails the replacement's getPayload.
+        assert!(
+            matches!(
+                err,
+                ConsolidateTaskError::SealTaskFailed(
+                    SealTaskError::DepositOnlyPayloadReattemptFailed
+                )
+            ),
+            "got {err:?}",
+        );
+    }
+
+    // An internal error at FCU is a failure of the execution layer, not of the batch.
+    #[tokio::test]
+    async fn internal_error_at_fcu_is_retried_not_replaced() {
+        let attributes = derived(vec![
+            alloy_primitives::Bytes::from(vec![DEPOSIT, 0x01]),
+            alloy_primitives::Bytes::from(vec![0x02]),
+        ]);
+        let cfg = holocene_cfg();
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_error("engine_forkchoiceUpdatedV3");
+        let err = build_derived(Arc::new(client), cfg, &attributes).await;
+        l1.assert_finished();
+        l2.assert_finished();
+        assert!(matches!(err, ConsolidateTaskError::BuildTaskFailed(_)), "got {err:?}");
+        assert_eq!(err.severity(), crate::EngineTaskErrorSeverity::Temporary);
+    }
+
+    #[tokio::test]
+    async fn transport_failure_at_fcu_is_retried_not_replaced() {
+        let attributes = derived(vec![
+            alloy_primitives::Bytes::from(vec![DEPOSIT, 0x01]),
+            alloy_primitives::Bytes::from(vec![0x02]),
+        ]);
+        let cfg = holocene_cfg();
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_transport_error("engine_forkchoiceUpdatedV3");
+        let err = build_derived(Arc::new(client), cfg, &attributes).await;
+        l1.assert_finished();
+        l2.assert_finished();
+        assert!(matches!(err, ConsolidateTaskError::BuildTaskFailed(_)), "got {err:?}");
+        assert_eq!(err.severity(), crate::EngineTaskErrorSeverity::Temporary);
+    }
+
+    // Before Holocene, nothing replaces rejected attributes, so the task keeps the rejection.
+    #[tokio::test]
+    async fn attributes_rejected_at_fcu_before_holocene_are_not_replaced() {
+        let attributes = derived(vec![
+            alloy_primitives::Bytes::from(vec![DEPOSIT, 0x01]),
+            alloy_primitives::Bytes::from(vec![0x02]),
+        ]);
+        let mut cfg = RollupConfig::default();
+        cfg.hardforks.ecotone_time = Some(0);
+        let cfg = Arc::new(cfg);
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_error_code("engine_forkchoiceUpdatedV3", -38003);
+        let err = build_derived(Arc::new(client), cfg, &attributes).await;
+        l1.assert_finished();
+        l2.assert_finished();
+        assert!(
+            matches!(&err, ConsolidateTaskError::BuildTaskFailed(build) if build.is_invalid_attributes()),
+            "got {err:?}"
+        );
+    }
+
+    /// Unlike a source's safe head, derived attributes whose block is missing below the unsafe
+    /// head still reset the engine.
+    #[tokio::test]
+    async fn derived_attributes_missing_from_el_reset_the_engine() {
+        let cfg = Arc::new(RollupConfig::default());
+        let attributes = derived_attributes(true);
+        let mut state = engine_state_with_safe_head(attributes.parent);
+        let state_before = state;
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_params(
+            "eth_getBlockByNumber",
+            serde_json::json!(["0xa", true]),
+            None::<RpcBlock<Transaction>>,
+        );
+        let task = ConsolidateTask::new(
+            Arc::new(client),
+            cfg,
+            ConsolidateInput::Attributes(Box::new(attributes)),
+            Arc::new(NoopBlockSink),
+        );
+
+        let err = task.execute(&mut state).await.unwrap_err();
+
+        assert!(matches!(err, ConsolidateTaskError::MissingUnsafeL2Block(10)), "got {err:?}");
+        assert_eq!(err.severity(), crate::EngineTaskErrorSeverity::Reset);
+        assert_eq!(state, state_before);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    fn derived_attributes(is_last_in_span: bool) -> OpAttributesWithParent {
+        let mut attributes = TestAttributesBuilder::new()
+            .with_parent(test_block_info(9))
+            .with_transactions(vec![l1_info_deposit().encoded_2718().into()])
+            .build();
+        attributes.is_last_in_span = is_last_in_span;
+        attributes
+    }
+
+    /// The unsafe block that `attributes` derive, so consolidation finds it consistent.
+    fn unsafe_block_matching(attributes: &OpAttributesWithParent) -> RpcBlock<Transaction> {
+        let payload_attributes = &attributes.attributes.payload_attributes;
+        let header = alloy_consensus::Header {
+            beneficiary: payload_attributes.suggested_fee_recipient,
+            gas_limit: attributes.attributes.gas_limit.unwrap(),
+            mix_hash: payload_attributes.prev_randao,
+            number: attributes.block_number(),
+            parent_beacon_block_root: payload_attributes.parent_beacon_block_root,
+            parent_hash: attributes.parent.block_info.hash,
+            timestamp: payload_attributes.timestamp,
+            ..Default::default()
+        };
+        let deposit = Transaction::from_transaction(
+            Recovered::new_unchecked(l1_info_deposit(), Address::ZERO),
+            Default::default(),
+        );
+        RpcBlock::new(RpcHeader::new(header), BlockTransactions::Full(vec![deposit]))
+    }
+
+    /// Derived blocks inside a span batch only move the safe label; the span's last block sends
+    /// the forkchoice update that delivers it.
+    #[rstest::rstest]
+    #[case::intermediate_block_defers_forkchoice(false, 0)]
+    #[case::last_block_sends_forkchoice(true, 1)]
+    #[tokio::test]
+    async fn span_batch_sends_forkchoice_only_at_its_last_block(
+        #[case] is_last_in_span: bool,
+        #[case] forkchoice_updates: usize,
+    ) {
+        let cfg = Arc::new(RollupConfig::default());
+        let attributes = derived_attributes(is_last_in_span);
+        let block = unsafe_block_matching(&attributes);
+        let derived_safe_head = block_info_of(&cfg, &block);
+        let mut state = engine_state_with_safe_head(attributes.parent);
+        let expected_sync_state = with_safe_head(&state, derived_safe_head);
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_params("eth_getBlockByNumber", serde_json::json!(["0xa", true]), block);
+        for _ in 0..forkchoice_updates {
+            l2.expect_forkchoice_updated(
+                expected_sync_state.create_forkchoice_state(),
+                PayloadStatusEnum::Valid,
+            );
+        }
+        let task = ConsolidateTask::new(
+            Arc::new(client),
+            cfg,
+            ConsolidateInput::Attributes(Box::new(attributes)),
+            Arc::new(NoopBlockSink),
+        );
+
+        task.execute(&mut state).await.unwrap();
+
+        assert_eq!(state.sync_state, expected_sync_state);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A consolidated derived block reaches the block sink: the next attributes built are its
+    /// child, and ask for its system config.
+    #[tokio::test]
+    async fn consolidated_blocks_are_handed_to_the_block_sink() {
+        let cfg = Arc::new(RollupConfig::default());
+        let attributes = derived_attributes(true);
+        let block = unsafe_block_matching(&attributes);
+        let consolidated = block_info_of(&cfg, &block);
+        let mut state = engine_state_with_safe_head(attributes.parent);
+        let expected_sync_state = with_safe_head(&state, consolidated);
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect_params("eth_getBlockByNumber", serde_json::json!(["0xa", true]), block);
+        l2.expect_forkchoice_updated(
+            expected_sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Valid,
+        );
+        let sink = Arc::new(RecordingSink::default());
+        let task = ConsolidateTask::new(
+            Arc::new(client),
+            cfg,
+            ConsolidateInput::Attributes(Box::new(attributes)),
+            sink.clone(),
+        );
+
+        task.execute(&mut state).await.unwrap();
+
+        assert_eq!(sink.0.lock().unwrap().as_slice(), &[consolidated.block_info.hash]);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+}

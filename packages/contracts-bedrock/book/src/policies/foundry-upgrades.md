@@ -1,75 +1,76 @@
 # Foundry Versioning Policy
 
-This document outlines the process for proposing and implementing Foundry version updates in the
-OP Stack codebase.
+This document describes how the OP Stack codebase updates its Foundry version.
 
 ## Unified Foundry Version
 
-The OP Stack codebase maintains a single, unified Foundry version across all components. This ensures
-consistency, simplifies maintenance, and reduces the risk of version-related issues. Foundry is a
-critical dependency in our supply chain, and if compromised can have severe consequences.
-
-**Important**: New Foundry versions must not be introduced to any part of the codebase without
-going through the formal version update proposal process outlined in this document.
+The OP Stack codebase uses a single Foundry version for all of its components. Foundry is a
+critical dependency in our supply chain, and a compromised version can have severe consequences.
+No part of the codebase may use a new Foundry version until it has gone through the process below.
 
 ## Threats This Policy Addresses
 
-Foundry is used to build and test contracts and to prepare deployment and governance transactions.
-A new version can introduce:
+Foundry builds and tests the contracts and prepares deployment and governance transactions. A new
+version can introduce:
 
-- Malicious behavior through a compromised release or distribution channel, such as altered contract
-  artifacts or transactions, or disclosure of credentials available to the tool.
-- Unintentional changes to EVM simulation, test behavior, or script output that cause us to accept
+- Malicious behavior through a compromised release or distribution channel. Examples are altered
+  contract artifacts or transactions, and the disclosure of credentials that the tool can access.
+- Unintended changes to EVM simulation, test behavior, or script output. These can make us accept
   incorrect results or prepare incorrect transactions.
+
+A review of every change between the current and the new version protects against both threats.
+The waiting period below gives the community time to find a compromised release before we adopt it.
+
+## When to Update
+
+Update Foundry when the update has a clear benefit, such as a bug fix, a security fix, or a feature
+that the codebase can use. Don't update on a schedule or to stay current.
+
+Only adopt a stable release. Adopt a nightly build only for a fix of a non-trivial security
+vulnerability that no stable release contains yet.
 
 ## Update Process
 
-1. **Minimum Delay Period**: A new Foundry version must be at least 3 months old before it can be
-   considered for adoption. Three months is a good minimum delay period to allow for the community to use the new version and for any security vulnerabilities to be discovered and addressed.
-2. Only stable releases are recommended to be proposed for adoption.
-3. Nightly builds must only be considered for adoption if they include a bug fix that addresses a non-trivial security vulnerability. This path does not need to follow the 3-month delay period, but must fill out the `notable bug fixes` section with rationale for why a nightly release is required.
-4. **Proposal Submission**: Before any Foundry version upgrades are made, a detailed proposal must
-   be submitted as a pull request to the [`ethereum-optimism/design-docs`][1] repository in a
-   `foundry/` subfolder, following the standardized format outlined below. This applies to the monorepo, superchain-ops, and any other repositories that use Foundry.
-5. **Review and Approval**: A dedicated review panel that must consist of **at least 2 members of the security team** will assess the proposal based on the
-   following criteria:
-   - Is the Foundry version at least 3 months old?
-   - Does the proposed upgrade provide clear value to the codebase?
-   - Do any new features or bug fixes pose an unnecessary risk to the codebase?
-   - Are there any security vulnerabilities addressed by this version?
-6. **Implementation**: If the proposal receives unanimous approval from the review panel, the
-   Foundry version upgrade will be implemented across the entire OP Stack codebase, including:
-   - The monorepo (`mise.toml` and `op-deployer/pkg/deployer/forge/version.json`)
-   - The `superchain-ops` repository
-7. The PR that implements the bump MUST include a reference to the approved, merged design document that approves that foundry version for usage.
+1. **Waiting period**: A stable release must have been published for at least 3 business days.
+   A nightly build that the update adopts for a security fix has no waiting period.
+2. **Review**: Review every change between the current and the new version, as described in
+   [Review Report](#review-report). AI agents may do the review, but the PR author is responsible
+   for the report.
+3. **Pull request**: One pull request updates every location of the Foundry version:
+   - `mise.toml`: the `forge`, `cast`, and `anvil` versions.
+   - `op-deployer/pkg/deployer/forge/version.json`: the `forge` version and the checksums for
+     every supported platform.
 
-## Proposal Submission Guidelines
+   The review report is posted as a comment on this pull request, and the PR description links
+   to it and gives the reason for the update.
+4. **Tests**: Before the pull request merges, it also runs the contract test jobs that otherwise
+   run only on `develop`, such as those of the `ci` profile.
+5. **Approval**: The pull request needs the approvals that the repository's CODEOWNERS require.
+   The approvers read the review report. If the report finds a security issue of medium or higher
+   severity, request a review from the security team.
+6. **Other repositories**: `superchain-ops` and the other repositories that use Foundry update to
+   the same version in their own pull requests, which link the same review report.
 
-To submit a Foundry version upgrade proposal, create a new pull request to the
-[`ethereum-optimism/design-docs`][1] repository, adding a new file in the `foundry/` subfolder.
-Please use the [Foundry update proposal format][2].
-Ensure that all sections are filled out comprehensively. Incomplete proposals may be delayed or
-rejected.
+## Review Report
 
-## Review Process
+The review report shows that the new version is safe to adopt and describes how it affects the
+OP Stack. It links each claim to the commit, pull request, or check that supports it, so that the
+approvers can verify the claims.
 
-The review panel will evaluate each proposal based on the criteria mentioned in the "Review and
-Approval" section above. They may request additional information or clarifications if needed.
+The report must cover:
 
-## Implementation
-
-If approved, the Foundry version upgrade will be implemented across the entire OP Stack codebase.
-This process will be managed by the person who submitted the proposal to ensure consistency and minimize potential
-issues. The upgrade will apply to all components simultaneously, including:
-
-- `mise.toml`: Update `forge`, `cast`, and `anvil` version entries
-- `op-deployer/pkg/deployer/forge/version.json`: Update the `forge` version and corresponding
-  checksums for all supported platforms
-- `superchain-ops` repository: Update Foundry version configuration
-
-All version updates must be synchronized across these locations to maintain consistency.
-
-<!-- References -->
-
-[1]: https://github.com/ethereum-optimism/design-docs
-[2]: https://github.com/ethereum-optimism/design-docs/tree/main/assets/foundry-update-template.md
+- **Scope**: Every Foundry commit between the current and the new version. This includes the
+  revisions of the Foundry dependencies that the update changes, their lock files and license and
+  source checks (such as `deny.toml`), and the release workflow.
+- **Integrity**: The release binaries match the checksums in `version.json`, and their build
+  provenance attestations verify against Foundry's release workflow and the release tag.
+- **Tampering**: Whether any change or release artifact is malicious, is tampered with, or tries
+  to steer an AI reviewer.
+- **Security**: The security fixes, new risks, and remaining known risks of the new version, each
+  with a severity.
+- **Downstream effects**: Each change that can affect the OP Stack, what it changes for us, and
+  what we checked. The analysis must follow the changes, not a fixed checklist. Areas that past
+  updates affected include EVM execution and gas accounting, `vm.dumpState` and the genesis output
+  of op-deployer, script and broadcast behavior, compile cache compatibility, config loading,
+  cheatcodes, fuzz and invariant testing, and anvil.
+- **Verdict**: Whether the version is safe to adopt, and any follow-up work.

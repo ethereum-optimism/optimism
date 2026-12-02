@@ -151,7 +151,6 @@ func TestHoloceneInvalidPayload(gt *testing.T) {
 
 	// send and include a single transaction
 	env.Alice.L2.ActResetTxOpts(t)
-	env.Alice.L2.ActSetTxToAddr(&env.DeployParams.Addresses.Bob)
 	env.Alice.L2.ActMakeTx(t)
 
 	env.Seq.ActL2StartBlock(t)

@@ -15,17 +15,19 @@ import (
 )
 
 func TestFollowL2_Safe_Finalized_CurrentL1(gt *testing.T) {
-	t := devtest.ParallelT(gt)
-	sys := newSingleChainTwoVerifiersFollowL2(t)
+	forEachFollowSource(gt, followL2SafeFinalizedCurrentL1)
+}
+
+func followL2SafeFinalizedCurrentL1(t devtest.T, source followSource) {
+	sys := newSingleChainTwoVerifiersFollowL2(t, source)
 	logger := t.Logger()
 
 	// Takes about 2 minutes for L1 finalization
 	attempts := 70
 	target := uint64(3)
 
-	// L2CL is the sequencer and L2CLB the deriving verifier, both op-node by the preset.
-	// L2CLC follows L2CLB with derivation disabled and runs the CL kind DEVSTACK_L2CL_KIND selects.
-	// All verifiers must eventually advance unsafe, safe, finalized
+	// L2CL is the sequencer and L2CLB the deriving verifier. L2CLC follows L2CLB with derivation
+	// disabled. All verifiers must eventually advance unsafe, safe, finalized
 	checkMatchedAll := func(lvl safety.Level) {
 		dsl.CheckAll(t,
 			sys.L2CL.ReachedFn(lvl, target, attempts),
@@ -56,8 +58,11 @@ func TestFollowL2_Safe_Finalized_CurrentL1(gt *testing.T) {
 }
 
 func TestFollowL2_ReorgRecovery(gt *testing.T) {
-	t := devtest.ParallelT(gt)
-	sys := newSingleChainTwoVerifiersFollowL2(t)
+	forEachFollowSource(gt, followL2ReorgRecovery)
+}
+
+func followL2ReorgRecovery(t devtest.T, source followSource) {
+	sys := newSingleChainTwoVerifiersFollowL2(t, source)
 	require := t.Require()
 	logger := t.Logger()
 	ctx := t.Ctx()
@@ -87,8 +92,17 @@ func TestFollowL2_ReorgRecovery(gt *testing.T) {
 			logger.Warn("ts.Next failed, will retry", "err", err)
 			return false
 		}
-		l1head := sys.L1EL.BlockRefByLabel(eth.Unsafe)
-		l2Safe := sys.L2ELB.BlockRefByLabel(eth.Safe)
+		l1head, err := sys.L1EL.EthClient().BlockRefByLabel(ctx, eth.Unsafe)
+		if err != nil {
+			logger.Warn("L1 unsafe head lookup failed, will retry", "err", err)
+			return false
+		}
+		// The EL can transiently fail this lookup (op-reth has returned "safe ... not found" in CI).
+		l2Safe, err := sys.L2ELB.Escape().L2EthClient().L2BlockRefByLabel(ctx, eth.Safe)
+		if err != nil {
+			logger.Warn("L2 safe head lookup failed, will retry", "err", err)
+			return false
+		}
 
 		logger.Info("l1 info", "l1_head", l1head, "l1_origin", l2Safe.L1Origin, "l2Safe", l2Safe)
 		// Wait until safe L2 block has L1 origin point after the startL1Block
@@ -132,7 +146,12 @@ func TestFollowL2_ReorgRecovery(gt *testing.T) {
 	//  assert that the original block is replaced before checking convergence.
 	var l2BlockAfterReorg eth.L2BlockRef
 	require.Eventually(func() bool {
-		l2BlockAfterReorg = sys.L2ELB.BlockRefByNumber(l2BlockBeforeReorg.Number)
+		ref, err := sys.L2ELB.Escape().L2EthClient().L2BlockRefByNumber(ctx, l2BlockBeforeReorg.Number)
+		if err != nil {
+			logger.Warn("L2 block lookup failed during reorg, will retry", "err", err)
+			return false
+		}
+		l2BlockAfterReorg = ref
 		if l2BlockAfterReorg.Hash == l2BlockBeforeReorg.Hash {
 			logger.Info("Waiting for L2 reorg", "before", l2BlockBeforeReorg, "current", l2BlockAfterReorg)
 			return false
@@ -163,13 +182,16 @@ func TestFollowL2_ReorgRecovery(gt *testing.T) {
 }
 
 func TestFollowL2_WithoutCLP2P(gt *testing.T) {
-	t := devtest.ParallelT(gt)
+	forEachFollowSource(gt, followL2WithoutCLP2P)
+}
+
+func followL2WithoutCLP2P(t devtest.T, source followSource) {
 	// Without CL P2P, L2CLC learns of new blocks only from its follow source, polled every two
 	// L2 blocks. When the source's local-safe head is past L2CLC's unsafe head, op-node has its
 	// EL sync to it, gets SYNCING back and resets local-safe to the finalized head. It recovers
 	// at the next poll that finds the source's head unchanged. With L1 blocks of 4s or less the
 	// source's safe head moves at almost every poll, so L2CLC keeps resetting. Keep 6s L1 blocks.
-	sys := newSingleChainTwoVerifiersFollowL2(t, presets.WithL1BlockTime(6))
+	sys := newSingleChainTwoVerifiersFollowL2(t, source, presets.WithL1BlockTime(6))
 	require := t.Require()
 	logger := t.Logger()
 
