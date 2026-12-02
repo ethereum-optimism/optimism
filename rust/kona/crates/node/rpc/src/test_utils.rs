@@ -151,13 +151,20 @@ pub(crate) fn rpc_block(
 /// A query sender whose L1 watcher reports `current_l1` and nothing else, for as long as the
 /// test runtime lives.
 pub(crate) fn l1_watcher_at(current_l1: Option<BlockInfo>) -> L1WatcherQuerySender {
+    l1_watcher_answering(move || current_l1)
+}
+
+/// [`l1_watcher_at`] reporting what `current_l1` returns at each query.
+pub(crate) fn l1_watcher_answering(
+    mut current_l1: impl FnMut() -> Option<BlockInfo> + Send + 'static,
+) -> L1WatcherQuerySender {
     let (sender, mut receiver) = mpsc::channel(8);
     tokio::spawn(async move {
         while let Some(query) = receiver.recv().await {
             match query {
                 L1WatcherQueries::L1State(reply) => {
                     let _ = reply.send(L1State {
-                        current_l1,
+                        current_l1: current_l1(),
                         current_l1_finalized: None,
                         head_l1: None,
                         safe_l1: None,

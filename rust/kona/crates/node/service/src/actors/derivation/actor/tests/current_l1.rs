@@ -74,6 +74,45 @@ impl Pipeline for OneBatchPerL1Block {
     }
 }
 
+/// A reset to a head above the engine's local-safe head was sent before the engine moved
+/// local-safe back, as an undo does. That reset publishes no origin: derivation reached it on
+/// blocks the engine has since abandoned. The reset the engine sends after moving back does.
+#[tokio::test]
+async fn a_reset_the_engine_moved_back_past_publishes_no_origin() {
+    let (origin_tx, origin) = watch::channel(None);
+    let (request_tx, request_rx) = mpsc::channel(1);
+    let local_safe = |number| {
+        let sync_state = kona_engine::EngineState::default().sync_state.apply_update(
+            kona_engine::EngineSyncStateUpdate {
+                local_safe_head: Some(l2_block(number)),
+                ..Default::default()
+            },
+        );
+        kona_engine::EngineState { sync_state, ..Default::default() }
+    };
+    let (_engine_state_tx, engine_state) = watch::channel(local_safe(RESUME_HEAD - 1));
+    let mut actor = DerivationActor::new(
+        engine_client_accepting_attributes(),
+        request_rx,
+        OneBatchPerL1Block::at(l1_block(DERIVED_FROM_L1)),
+        None,
+        l1_block(0).id(),
+        origin_tx,
+    )
+    .with_engine_state(engine_state);
+    let mut reset_to = async |head| {
+        let reset = DerivationActorRequest::ProcessEngineSignalRequest(Box::new(Signal::Reset(
+            kona_derive::ResetSignal { l2_safe_head: l2_block(head) },
+        )));
+        request_tx.send(reset).await.unwrap();
+        actor.step().await.unwrap();
+        origin.borrow().map(|block| block.number)
+    };
+
+    assert_eq!(reset_to(RESUME_HEAD).await, None);
+    assert_eq!(reset_to(RESUME_HEAD - 1).await, Some(DERIVED_FROM_L1));
+}
+
 /// An interop verifier takes a node's `current_l1` to mean that every L1 block below it is
 /// derived into local-safe blocks. Derivation does not step while attributes await the engine's
 /// confirmation, so the origin stays at the L1 block they were derived from however far L1 moves,

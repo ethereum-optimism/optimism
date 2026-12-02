@@ -170,7 +170,11 @@ impl InteropNodeApiServer for InteropNodeRpc {
         let number = config.block_number_from_timestamp(timestamp);
         for attempt in 1..=MAX_READ_ATTEMPTS {
             // Derivation is at the L1 block before the view is taken, so a block not local-safe
-            // in the view was not derived from the L1 blocks below it.
+            // in the view was not derived from the L1 blocks below it, as long as derivation only
+            // moved forward since. An undo moves it back: the engine clears derivation's L1 block
+            // as it publishes the undone view, and derivation sets it again once reset to that
+            // view. So the L1 block is read again after the view, and an answer needs both reads
+            // to agree.
             let current_l1 = self.current_l1().await?;
             let view = *self.engine_state.borrow();
             let block = if number > view.sync_state.local_safe_head().block_info.number {
@@ -185,7 +189,8 @@ impl InteropNodeApiServer for InteropNodeRpc {
             // unchanged pair means the whole answer is of one view.
             let now = *self.engine_state.borrow();
             if now.applied_epoch == view.applied_epoch &&
-                now.sync_state.local_safe_head() == view.sync_state.local_safe_head()
+                now.sync_state.local_safe_head() == view.sync_state.local_safe_head() &&
+                self.current_l1().await? == current_l1
             {
                 return Ok(BlockAtTimestampResponse {
                     applied_epoch: view.applied_epoch,
@@ -195,7 +200,8 @@ impl InteropNodeApiServer for InteropNodeRpc {
             }
             warn!(
                 attempt,
-                timestamp, "The epoch or the local-safe head changed during the read; retrying"
+                timestamp,
+                "The epoch, the local-safe head or derivation's L1 block changed during the read; retrying"
             );
         }
         error!(
@@ -204,7 +210,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
         );
         Err(ErrorObject::owned(
             -32000,
-            "the node's local-safe head changed during the query; retry",
+            "the node's view changed during the query; retry",
             None::<()>,
         ))
     }

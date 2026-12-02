@@ -12,7 +12,7 @@ use alloy_primitives::B256;
 use alloy_rpc_types_engine::{ForkchoiceState, PayloadStatusEnum};
 use alloy_transport::{RpcError, TransportErrorKind};
 use kona_genesis::RollupConfig;
-use kona_protocol::L2BlockInfo;
+use kona_protocol::{BlockInfo, L2BlockInfo};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc};
 use thiserror::Error;
 use tokio::sync::watch::Sender;
@@ -76,6 +76,9 @@ pub struct Engine {
     active: Option<QueuedTask>,
     /// The tasks set aside until the verifier's denied blocks arrive.
     waiting: Vec<EngineTask>,
+    /// The L1 block derivation has reached, which the engine clears when it publishes a state
+    /// that moves the local-safe head back.
+    derivation_origin: Option<Sender<Option<BlockInfo>>>,
 }
 
 impl Engine {
@@ -88,6 +91,37 @@ impl Engine {
             active: None,
             waiting: Vec::new(),
             next_sequence: 0,
+            derivation_origin: None,
+        }
+    }
+
+    /// Clears `derivation_origin`, the L1 block derivation has reached, in one step with
+    /// publishing a state that moves the local-safe head back, as an undo or a reset does.
+    /// Derivation reached the origin deriving blocks that state abandons, so a reader must not
+    /// pair the two; derivation sets the origin again once reset.
+    pub fn with_derivation_origin(mut self, derivation_origin: Sender<Option<BlockInfo>>) -> Self {
+        self.derivation_origin = Some(derivation_origin);
+        self
+    }
+
+    /// Publishes the engine's state, and clears the derivation origin in the same step when the
+    /// state moves the published local-safe head back. Derivation publishes an origin again
+    /// after each path that does: an undo, a denial's rewind and a reset restart derivation, and
+    /// the actor following a source node publishes one at every poll.
+    fn publish_state(&self) {
+        let published = self.state_sender.borrow().sync_state.local_safe_head().block_info.number;
+        let moved_back = self.state.sync_state.local_safe_head().block_info.number < published;
+        match self.derivation_origin.as_ref().filter(|_| moved_back) {
+            // Under the origin's lock, so that derivation, which publishes an origin under it
+            // after checking the published state, never publishes the origin of a reset this
+            // state moved back past.
+            Some(origin) => origin.send_modify(|origin| {
+                *origin = None;
+                self.state_sender.send_replace(self.state);
+            }),
+            None => {
+                self.state_sender.send_replace(self.state);
+            }
         }
     }
 
@@ -181,7 +215,7 @@ impl Engine {
         let update = checked_reset_update(&self.state.sync_state, client.as_ref(), start).await?;
         synchronize_unconditionally(client.as_ref(), &mut self.state, update).await?;
 
-        self.state_sender.send_replace(self.state);
+        self.publish_state();
 
         Ok(start.safe)
     }
@@ -290,7 +324,7 @@ impl Engine {
                 return result;
             }
 
-            self.state_sender.send_replace(self.state);
+            self.publish_state();
             self.active = None;
             result?;
         }
@@ -1001,6 +1035,52 @@ mod recovery_tests {
         l2.assert_finished();
     }
 
+    /// An undo that moves the local-safe head back clears derivation's origin as it publishes
+    /// the state, so no reader pairs that state with the origin derivation reached deriving the
+    /// blocks the undo abandons. An undo that moves nothing keeps the origin.
+    #[rstest::rstest]
+    #[case::moving_local_safe_back(true)]
+    #[case::moving_nothing(false)]
+    #[tokio::test]
+    async fn an_undo_moving_local_safe_back_clears_the_derivation_origin(#[case] moving: bool) {
+        let finalized = test_block_info(5);
+        let local_safe = if moving { test_block_info(8) } else { finalized };
+        let state = TestEngineStateBuilder::new()
+            .with_safe_label(SafeLabel::Verified { activation_timestamp: 0 })
+            .with_unsafe_head(local_safe)
+            .with_local_safe_head(local_safe)
+            .with_safe_head(finalized)
+            .with_finalized_head(finalized)
+            .build();
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        if moving {
+            let undone = state.sync_state.apply_update(EngineSyncStateUpdate {
+                local_safe_head: Some(finalized),
+                safe_head: Some(finalized),
+                ..Default::default()
+            });
+            l2.expect_forkchoice_updated(
+                undone.create_forkchoice_state(),
+                PayloadStatusEnum::Valid,
+            );
+        }
+        let origin = Some(BlockInfo { number: 100, ..Default::default() });
+        let (origin_tx, origin_rx) = tokio::sync::watch::channel(origin);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(state);
+        let mut engine = Engine::new(state, state_tx).with_derivation_origin(origin_tx);
+        let epoch = B256::repeat_byte(0xe1);
+        engine.enqueue(EngineTask::Undo(Box::new(crate::UndoTask::new(Arc::new(client), epoch))));
+
+        let drained = engine.drain().await;
+
+        assert_eq!(drained.is_err(), moving, "{drained:?}");
+        assert_eq!(state_rx.borrow().applied_epoch, Some(epoch));
+        assert_eq!(state_rx.borrow().sync_state.local_safe_head(), finalized);
+        assert_eq!(*origin_rx.borrow(), if moving { None } else { origin });
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
     // A flush means the task already replaced its block with a deposits-only block. Keeping it
     // would rebuild that replacement on every later drain.
     #[tokio::test]
@@ -1103,6 +1183,47 @@ mod recovery_tests {
         engine.reset(Arc::new(client), config).await.unwrap();
 
         assert_eq!(engine.state().sync_state, state.sync_state);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A reset that moves local-safe back, here from block 5 to the genesis block the execution
+    /// layer starts from, clears derivation's origin as it publishes the state. One that keeps
+    /// local-safe keeps the origin.
+    #[rstest::rstest]
+    #[case::moving_local_safe_back(true)]
+    #[case::keeping_local_safe(false)]
+    #[tokio::test]
+    async fn a_reset_moving_local_safe_back_clears_the_derivation_origin(#[case] moving: bool) {
+        let block: <op_alloy_network::Optimism as alloy_provider::Network>::BlockResponse =
+            Default::default();
+        let mut config = RollupConfig::default();
+        config.genesis.l2.hash = block.header.inner.hash_slow();
+        config.genesis.l1.hash = alloy_consensus::Header::default().hash_slow();
+        let genesis =
+            L2BlockInfo::from_block_and_genesis(&block.clone().into_consensus(), &config.genesis)
+                .unwrap();
+        let config = Arc::new(config);
+        let at_genesis = TestEngineStateBuilder::new().with_unsafe_head(genesis).build();
+        let state = if moving {
+            TestEngineStateBuilder::new()
+                .with_unsafe_head(test_block_info(5))
+                .with_finalized_head(genesis)
+                .build()
+        } else {
+            at_genesis
+        };
+        let (client, l1, l2) = test_engine_client(config.clone());
+        expect_sync_start(&l1, &l2, &block, at_genesis.sync_state.create_forkchoice_state());
+        let origin = Some(BlockInfo { number: 100, ..Default::default() });
+        let (origin_tx, origin_rx) = tokio::sync::watch::channel(origin);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(state);
+        let mut engine = Engine::new(state, state_tx).with_derivation_origin(origin_tx);
+
+        engine.reset(Arc::new(client), config).await.unwrap();
+
+        assert_eq!(state_rx.borrow().sync_state.local_safe_head(), genesis);
+        assert_eq!(*origin_rx.borrow(), if moving { None } else { origin });
         l1.assert_finished();
         l2.assert_finished();
     }

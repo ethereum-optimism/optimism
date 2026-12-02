@@ -141,9 +141,33 @@ impl SuperRootApiServer for SuperRootRpc {
         }
         let block_number = config.block_number_from_timestamp(timestamp);
 
-        let current_l1 = self.current_l1().await?;
-        let Some((output, required_l1, sync)) = self.verified_output(block_number).await? else {
-            return Ok(self.progress_only(current_l1, &self.engine_state.borrow().sync_state));
+        // The L1 block derivation is at is read before the view and again after it, as the
+        // interop namespace's `blockAtTimestamp` does, so that an undo between the two reads,
+        // which moves derivation back, is not answered with derivation's L1 block from before it.
+        let mut read = None;
+        for attempt in 1..=MAX_HISTORY_READ_ATTEMPTS {
+            let current_l1 = self.current_l1().await?;
+            let verified = self.verified_output(block_number).await?;
+            let sync = self.engine_state.borrow().sync_state;
+            if self.current_l1().await? == current_l1 {
+                read = Some((current_l1, verified, sync));
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                block_number,
+                "Derivation's L1 block changed during super-root query; retrying"
+            );
+        }
+        let Some((current_l1, verified, sync)) = read else {
+            return Err(ErrorObject::owned(
+                -32000,
+                "derivation's L1 block changed during query; retry",
+                None::<()>,
+            ));
+        };
+        let Some((output, required_l1, sync)) = verified else {
+            return Ok(self.progress_only(current_l1, &sync));
         };
         let output_root = output.hash();
         let chain_id = self.chain_id();

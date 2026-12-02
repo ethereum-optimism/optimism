@@ -235,6 +235,7 @@ impl RollupNode {
         engine_request_rx: mpsc::Receiver<EngineActorRequest>,
         derivation_actor_request_tx: mpsc::Sender<DerivationActorRequest>,
         unsafe_head_tx: watch::Sender<L2BlockInfo>,
+        derivation_origin_tx: watch::Sender<Option<BlockInfo>>,
     ) -> (ConfiguredEngineActor, EngineQueryClient, watch::Receiver<EngineState>) {
         // Share engine state with RPC without routing reads through the actor.
         let safe_label = if self.interop_authority_url.is_some() {
@@ -249,7 +250,8 @@ impl RollupNode {
         let engine_state =
             EngineState { sync_state: EngineSyncState::new(safe_label), ..Default::default() };
         let (engine_state_tx, engine_state_rx) = watch::channel(engine_state);
-        let engine = Engine::new(engine_state, engine_state_tx);
+        let engine =
+            Engine::new(engine_state, engine_state_tx).with_derivation_origin(derivation_origin_tx);
 
         let engine_client = Arc::new(
             self.engine_config.clone().build_engine_client(self.l1_config.provider.clone()),
@@ -308,7 +310,8 @@ impl RollupNode {
                     self.safe_db.clone(),
                     l1_block_zero,
                     derivation_origin_tx,
-                ),
+                )
+                .with_engine_state(engine_state_rx),
             )))
         }
     }
@@ -653,6 +656,7 @@ impl RollupNode {
             engine_actor_request_rx,
             derivation_actor_request_tx.clone(),
             unsafe_head_tx,
+            derivation_origin_tx.clone(),
         );
 
         let authority =

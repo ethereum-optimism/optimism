@@ -5,9 +5,10 @@ use crate::{
     InteropNodeApiServer,
     test_utils::{
         BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block,
-        l1_watcher_at, l2_block, l2_header, recorded_transport, timestamp_of,
+        l1_watcher_answering, l1_watcher_at, l2_block, l2_header, recorded_transport, timestamp_of,
     },
 };
+use alloy_eips::BlockNumHash;
 use alloy_primitives::{Address, B256, Bytes, Log, LogData, U256};
 use alloy_sol_types::SolEvent;
 use jsonrpsee::types::ErrorCode;
@@ -522,7 +523,7 @@ impl SafeDb for Lagging {
     fn safe_head_updated(
         &self,
         safe_head: L2BlockInfo,
-        l1_head: alloy_eips::BlockNumHash,
+        l1_head: BlockNumHash,
     ) -> Result<(), SafeDbError> {
         self.database.safe_head_updated(safe_head, l1_head)
     }
@@ -615,6 +616,39 @@ async fn an_undo_during_the_read_is_answered_from_the_view_after_it() {
         BlockAtTimestampResponse {
             applied_epoch: Some(undone_epoch),
             current_l1: l1_block(CURRENT_L1).id(),
+            block: None,
+        }
+    );
+}
+
+/// An undo right after the read of derivation's L1 block, and before the view, clears that L1
+/// block as it publishes the undone view. The read is done again, so the answer never pairs the
+/// new epoch with derivation's L1 block from before the undo.
+#[tokio::test]
+async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
+    let undone_epoch = B256::repeat_byte(0xe2);
+    let (state, receiver) = watch::channel(engine_state(l2_block(LOCAL_SAFE), Some(EPOCH)));
+    let mut origin = Some(l1_block(CURRENT_L1));
+    // The undo lands as the first answer is on its way.
+    let l1_watcher = l1_watcher_answering(move || {
+        let current_l1 = origin;
+        if origin.take().is_some() {
+            state.send_replace(engine_state(l2_block(FINALIZED), Some(undone_epoch)));
+        }
+        current_l1
+    });
+    let config = rollup_config();
+    let (query_client, transport) = recorded_transport(config.clone(), None, None);
+    let rpc = InteropNodeRpc::new(query_client, receiver, l1_watcher, config, None);
+
+    let response = rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
+
+    transport.assert_finished();
+    assert_eq!(
+        response,
+        BlockAtTimestampResponse {
+            applied_epoch: Some(undone_epoch),
+            current_l1: BlockNumHash::default(),
             block: None,
         }
     );
