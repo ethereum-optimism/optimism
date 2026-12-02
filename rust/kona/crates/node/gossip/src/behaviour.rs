@@ -19,9 +19,6 @@ pub enum BehaviourError {
     /// Subscription failed.
     #[error("subscription failed")]
     SubscriptionFailed,
-    /// Failed to set the peer score on the gossipsub.
-    #[error("{0}")]
-    PeerScoreFailed(String),
 }
 
 /// The gossipsub behaviour, restricted to the topics the handlers serve.

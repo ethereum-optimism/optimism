@@ -58,7 +58,7 @@ Kona provides OP Stack types, components, and services built in Rust, organized 
 ### Development Workflow
 
 1. **Testing**: The project uses `nextest` for test execution. Online tests are excluded by default and can be run separately with `just test-online`
-2. **Cross-compilation**: Docker-based builds for `cannon` (MIPS) and `asterisc` (RISC-V) targets
+2. **Cross-compilation**: Docker-based builds for the `cannon` (MIPS) target
 3. **Documentation**: rustdoc for the public crate APIs
 4. **Monorepo Integration**: Integrates with the Optimism monorepo for action tests
 
@@ -67,7 +67,6 @@ Kona provides OP Stack types, components, and services built in Rust, organized 
 - `../rustfmt.toml`: Custom formatting configuration with crate-level import grouping
 - `../clippy.toml`: MSRV configuration for clippy
 - `../deny.toml`: Dependency auditing and license compliance
-- `release.toml`: Configuration for `cargo-release` tool
 
 ### Target Architecture Support
 - Native development on standard platforms

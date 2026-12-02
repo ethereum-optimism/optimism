@@ -68,16 +68,9 @@ impl TestEngineStateBuilder {
 
     /// Sets whether EL sync is finished. An execution layer still syncing has not applied the last
     /// forkchoice either, so this sets both flags.
-    #[allow(dead_code)]
     pub const fn with_el_sync_finished(mut self, finished: bool) -> Self {
         self.el_applied_last_forkchoice = finished;
         self.el_sync_finished = finished;
-        self
-    }
-
-    /// Sets whether the execution layer applied the last forkchoice update.
-    pub const fn with_el_applied_last_forkchoice(mut self, applied: bool) -> Self {
-        self.el_applied_last_forkchoice = applied;
         self
     }
 
