@@ -66,13 +66,13 @@ This section applies to Solidity files ONLY.
 
 ### Foundry Version Bump Warnings
 
-If the PR changes the Foundry dependency versions, i.e the `forge`, `cast`, and `anvil` versions in `mise.toml`, it MUST also include a reference to the approved and merged design document that approves these foundry versions for usage in the PR description. Otherwise, you MUST leave a prominent comment on the PR with the following message:
+If the PR changes the Foundry dependency versions, i.e the `forge`, `cast`, and `anvil` versions in `mise.toml`, its description MUST link a review report of the new version, posted as a comment on the PR, and give the reason for the update. Otherwise, you MUST leave a prominent comment on the PR with the following message:
 
-> ⚠️ **Foundry Version Bump Without Design Document**
+> ⚠️ **Foundry Version Bump Without Review Report**
 >
 > This PR includes a change to the Foundry dependency versions, i.e the `forge`, `cast`, and `anvil` versions in `mise.toml`.
 >
-> Please include a reference to the approved and merged design document that approves these foundry versions for usage in the PR description. Otherwise, the PR will not be approved.
+> Please post a review report of the new version as a comment on this PR and link it in the PR description. Otherwise, the PR will not be approved.
 >
 > For more information on the Foundry version upgrade process, please see the [Foundry version upgrade policy](https://github.com/ethereum-optimism/optimism/blob/develop/packages/contracts-bedrock/book/src/policies/foundry-upgrades.md).
 
