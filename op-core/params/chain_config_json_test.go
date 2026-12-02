@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-	gethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
@@ -53,23 +52,19 @@ func parseJSONObject(t *testing.T, data []byte) map[string]any {
 	return obj
 }
 
-// TestChainConfigJSONKeysDisjoint checks that go-ethereum's chain config declares none of
-// the ChainConfig JSON keys but chainId: encoding/json drops a key that both embedded
-// configs of chainConfigJSON declare.
+// TestChainConfigJSONKeysDisjoint checks that ethereumForks declares none of the ChainConfig
+// JSON keys: encoding/json drops a key that both embedded structs of chainConfigJSON declare.
 func TestChainConfigJSONKeysDisjoint(t *testing.T) {
-	gethKeys := map[string]bool{}
-	gethType := reflect.TypeFor[gethparams.ChainConfig]()
-	for i := range gethType.NumField() {
-		name, _, _ := strings.Cut(gethType.Field(i).Tag.Get("json"), ",")
-		gethKeys[name] = true
+	ethKeys := map[string]bool{}
+	ethType := reflect.TypeFor[ethereumForks]()
+	for i := range ethType.NumField() {
+		name, _, _ := strings.Cut(ethType.Field(i).Tag.Get("json"), ",")
+		ethKeys[name] = true
 	}
 	cfgType := reflect.TypeFor[ChainConfig]()
 	for i := range cfgType.NumField() {
 		name, _, _ := strings.Cut(cfgType.Field(i).Tag.Get("json"), ",")
-		if name == "chainId" {
-			continue
-		}
-		require.Falsef(t, gethKeys[name], "go-ethereum's chain config declares %q", name)
+		require.Falsef(t, ethKeys[name], "ethereumForks declares %q", name)
 	}
 }
 

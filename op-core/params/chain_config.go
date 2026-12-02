@@ -47,8 +47,8 @@ func (o *OptimismConfig) String() string {
 
 // ChainConfig is the OP-Stack hardfork schedule and configuration of a chain. It is
 // a standalone type: it does not embed go-ethereum's params.ChainConfig, so it carries
-// only OP-specific state and the predicates below. Code that needs a go-ethereum config
-// for the Ethereum fork schedule converts via GethChainConfig.
+// only OP-specific state and the predicates below. Its JSON encoding adds the Ethereum
+// fork schedule that the OP Stack forks imply (see MarshalJSON).
 type ChainConfig struct {
 	ChainID *big.Int `json:"chainId"`
 

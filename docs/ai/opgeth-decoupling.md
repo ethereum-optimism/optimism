@@ -20,7 +20,7 @@ right.
 |---|---|
 | `op-core/types` | `DepositTx`, `PostExecTx` (binary and RPC JSON codecs), `Receipt` (go-ethereum's receipt plus the OP fields), `Receipts` (receipts-root encoding) |
 | `op-core/fees` | L1 cost (Bedrock through Fjord), operator fee (Isthmus, Jovian), DA footprint |
-| `op-core/params` | `OptimismConfig`, the standalone `ChainConfig` with the OP fork schedule, `GethChainConfig()` |
+| `op-core/params` | `OptimismConfig`, the standalone `ChainConfig` with the OP fork schedule |
 | `op-core/genesis` | the L2 `Genesis` and its JSON encoding, `ToBlock()` |
 | `op-core/eip1559` | Holocene/Jovian extraData helpers |
 | `op-core/superchain`, `op-core/superchain/bundle` | registry types and loader; the embedded registry |
@@ -129,18 +129,12 @@ only standard fields (logs).
 (`ElasticityMultiplier`, `BaseFeeChangeDenominator`, `LatestFork`), which would silently return
 L1 values for consensus-relevant fee parameters.
 
-`GethChainConfig()` returns the go-ethereum config with the Ethereum fork schedule derived from
-the OP schedule: Shanghai = Canyon, Cancun = Ecotone, Prague = Isthmus, Osaka = Karst (op-geth's
-loader lacked Osaka = Karst; the monorepo follows op-reth). It carries nothing else, so
-go-ethereum code reading it applies Ethereum rules: it is fit for the genesis state root and
-header encoding, not for executing OP blocks or computing OP fees. Chain ID 10 gets OP Mainnet's
-legacy Berlin and London blocks.
-
-The JSON encoding of `ChainConfig` is a go-ethereum chain config with the OP keys added: the
-go-ethereum config `GethChainConfig()` derives and the OP fields, both embedded in one struct.
-The two key sets must stay disjoint (`TestChainConfigJSONKeysDisjoint`): `encoding/json` drops a
-key both embedded structs declare. Decoding keeps only the OP fields; an Ethereum fork key that
-contradicts the derived schedule is rejected, absent and unknown keys are accepted.
+The JSON encoding of `ChainConfig` is a go-ethereum chain config with the OP keys added. Its
+Ethereum fork keys are derived from the OP schedule: Shanghai = Canyon, Cancun = Ecotone,
+Prague = Isthmus, Osaka = Karst, and chain ID 10 gets OP Mainnet's legacy Berlin and London
+blocks. Decoding keeps only the OP fields; an Ethereum fork key that contradicts the derived
+schedule is rejected, absent and unknown keys are accepted. There is no conversion to
+go-ethereum's `params.ChainConfig`.
 
 `rollup.Config` carries the full OP hardfork schedule itself (`ChainOpConfig` is an
 `*opparams.OptimismConfig`). The `*params.ChainConfig` values in op-node are **L1** chain configs
@@ -154,9 +148,10 @@ effect decodes them from the block's extraData (`eip1559.DecodeOptimismExtraData
 
 **Genesis.** `op-core/genesis.Genesis` is the one L2 genesis JSON encoding: the `core.Genesis`
 envelope (header fields, alloc) with a `config` in `opparams.ChainConfig`'s encoding; the
-`stateHash` key is rejected. `Genesis.ToBlock()` is go-ethereum's genesis block for the same
-header fields, alloc and Ethereum fork schedule plus the one OP rule: from Isthmus the header's `WithdrawalsHash` is the
-storage root of the `L2ToL1MessagePasser` predeploy instead of the empty withdrawals root.
+`stateHash` key is rejected. `Genesis.ToBlock()` builds the header from the OP forks active at
+genesis: Canyon, Ecotone and Isthmus add the header fields of Shanghai, Cancun and Prague, and
+from Isthmus the `WithdrawalsHash` is the storage root of the `L2ToL1MessagePasser` predeploy
+instead of the empty withdrawals root.
 `op-chain-ops/genesis.NewL2Genesis` builds it; op-deployer computes the L2 genesis state with
 forge (`L2Genesis.s.sol`).
 

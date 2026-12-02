@@ -92,39 +92,3 @@ func requireUnsupported(t *testing.T, fork forks.Name) {
 	require.Panics(t, func() { cfg.ActivationTime(fork) })
 	require.Panics(t, func() { cfg.SetActivationTime(fork, ptr.New(uint64(1))) })
 }
-
-// TestGethChainConfig is a direct unit test of ChainConfig.GethChainConfig: it
-// asserts the Ethereum fork schedule derived from the OP schedule (Shanghai=Canyon,
-// Cancun=Ecotone, Prague=Isthmus, Osaka=Karst). Distinct fork times are used so a
-// mis-wired mapping can't pass.
-func TestGethChainConfig(t *testing.T) {
-	cfg := &opparams.ChainConfig{
-		ChainID:      big.NewInt(1234),
-		BedrockBlock: big.NewInt(7),
-		Optimism:     &opparams.OptimismConfig{EIP1559Elasticity: 6, EIP1559Denominator: 50, EIP1559DenominatorCanyon: ptr.New(uint64(250))},
-	}
-	for i, fork := range forkstest.TimestampELForks {
-		cfg.SetActivationTime(fork, ptr.New(uint64(10*(i+1))))
-	}
-
-	geth := cfg.GethChainConfig()
-
-	require.Equal(t, cfg.ChainID, geth.ChainID)
-
-	// Ethereum fork schedule is derived from the OP schedule.
-	require.Equal(t, cfg.CanyonTime, geth.ShanghaiTime, "Shanghai activates with Canyon")
-	require.Equal(t, cfg.EcotoneTime, geth.CancunTime, "Cancun activates with Ecotone")
-	require.Equal(t, cfg.IsthmusTime, geth.PragueTime, "Prague activates with Isthmus")
-	require.Equal(t, cfg.KarstTime, geth.OsakaTime, "Osaka activates with Karst")
-
-	// Non-OP-Mainnet chains get no pre-Bedrock block overrides (base values stay 0).
-	require.Equal(t, int64(0), geth.BerlinBlock.Int64())
-	require.Equal(t, int64(0), geth.LondonBlock.Int64())
-
-	t.Run("op-mainnet pre-bedrock overrides", func(t *testing.T) {
-		opMainnet := &opparams.ChainConfig{ChainID: big.NewInt(opparams.OPMainnetChainID), BedrockBlock: big.NewInt(opparams.OPMainnetGenesisBlockNum)}
-		geth := opMainnet.GethChainConfig()
-		require.Equal(t, int64(3950000), geth.BerlinBlock.Int64())
-		require.Equal(t, int64(opparams.OPMainnetGenesisBlockNum), geth.LondonBlock.Int64())
-	})
-}
