@@ -102,6 +102,8 @@ func (c *Config) Check() error {
 	if c.FetchConcurrency <= 0 {
 		result = errors.Join(result, errors.New("fetch-concurrency must be positive"))
 	}
+	// Zero is allowed: callers that build Config directly rely on it meaning the default. The CLI
+	// rejects zero in NewConfig so an operator can't set it by mistake.
 	if c.MaxAccessEntries < 0 {
 		result = errors.Join(result, errors.New("max-access-entries must not be negative"))
 	}

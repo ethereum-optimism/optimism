@@ -110,7 +110,7 @@ The full flag set is defined in [`op-interop-filter/flags/flags.go`](https://git
 | `--poll-interval` | `2s` | How often to poll L2 RPCs for new blocks. |
 | `--failsafe-enabled` | off | If set, the filter enables the manual failsafe at start. The admin RPC can clear it, but the next start enables it again. |
 | `--reorg-recovery-enabled` | off | If set, the filter automatically clears reorg-triggered failsafe by rewinding to finalized. |
-| `--max-access-entries` | `64` | Maximum number of access entries (executing messages) in one `interop_checkAccessList` request, counting repeats. The filter rejects larger requests before reading its database. |
+| `--max-access-entries` | `64` | Maximum number of access entries (executing messages) in one `interop_checkAccessList` request, counting repeats. The filter rejects larger requests before reading its database. op-reth applies its own fixed limit of 64 before it calls the filter, so a higher value does not admit larger transactions through op-reth. |
 | `--admin.rpc.addr` | (disabled) | Bind address for the JWT-protected admin RPC. When set, `--admin.jwt-secret` is also required. |
 
 ### Use-with-caution flags

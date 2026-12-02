@@ -148,7 +148,7 @@ var (
 	}
 	MaxAccessEntriesFlag = &cli.IntFlag{
 		Name:    "max-access-entries",
-		Usage:   "Maximum number of access entries (executing messages) in one checkAccessList request, counting repeats. Larger requests are rejected.",
+		Usage:   "Maximum number of access entries (executing messages) in one checkAccessList request, counting repeats. Larger requests are rejected. op-reth applies its own fixed limit of 64 before it calls the filter, so a higher value does not admit larger transactions through op-reth.",
 		EnvVars: prefixEnvVars("MAX_ACCESS_ENTRIES"),
 		Value:   DefaultMaxAccessEntries,
 	}

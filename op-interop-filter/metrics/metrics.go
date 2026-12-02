@@ -23,6 +23,7 @@ type Metricer interface {
 	RecordCheckAccessList(success bool)
 	RecordCheckAccessListDuration(duration float64)
 	RecordCheckAccessListRejection(reason string)
+	RecordCheckAccessListCancelled()
 	RecordBackfillProgress(chainID uint64, progress float64)
 	RecordReorgDetected(chainID uint64)
 	RecordLogsAdded(chainID uint64, count int64)
@@ -44,6 +45,7 @@ type Metrics struct {
 	checkAccessTotal         *prometheus.CounterVec
 	checkAccessListDuration  prometheus.Histogram
 	checkAccessListRejectVec *prometheus.CounterVec
+	checkAccessListCancelled prometheus.Counter
 
 	// Chain-specific metrics
 	chainTip            *prometheus.GaugeVec
@@ -128,6 +130,12 @@ func NewMetrics(procName string) *Metrics {
 			Name:      "check_access_list_rejections_total",
 			Help:      "Access list rejections by reason",
 		}, []string{"reason"}),
+
+		checkAccessListCancelled: factory.NewCounter(prometheus.CounterOpts{
+			Namespace: ns,
+			Name:      "check_access_list_cancelled_total",
+			Help:      "checkAccessList requests abandoned by the caller before an answer; not counted as checks or rejections",
+		}),
 
 		chainTip: factory.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: ns,
@@ -251,6 +259,10 @@ func (m *Metrics) RecordCheckAccessListRejection(reason string) {
 	m.checkAccessListRejectVec.WithLabelValues(reason).Inc()
 }
 
+func (m *Metrics) RecordCheckAccessListCancelled() {
+	m.checkAccessListCancelled.Inc()
+}
+
 func (m *Metrics) RecordBackfillProgress(chainID uint64, progress float64) {
 	m.backfillProgress.WithLabelValues(strconv.FormatUint(chainID, 10)).Set(progress)
 }
@@ -288,6 +300,7 @@ func (n *noopMetrics) RecordIngestionLagSeconds(chainID uint64, lag float64)   {
 func (n *noopMetrics) RecordCheckAccessList(success bool)                      {}
 func (n *noopMetrics) RecordCheckAccessListDuration(duration float64)          {}
 func (n *noopMetrics) RecordCheckAccessListRejection(reason string)            {}
+func (n *noopMetrics) RecordCheckAccessListCancelled()                         {}
 func (n *noopMetrics) RecordBackfillProgress(chainID uint64, progress float64) {}
 func (n *noopMetrics) RecordReorgDetected(chainID uint64)                      {}
 func (n *noopMetrics) RecordLogsAdded(chainID uint64, count int64)             {}

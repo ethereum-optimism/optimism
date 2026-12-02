@@ -491,8 +491,8 @@ func (b *Backend) CheckAccessList(ctx context.Context, inboxEntries []common.Has
 	seen := make(map[messages.Access]struct{}, len(accesses))
 	for _, access := range accesses {
 		if err := ctx.Err(); err != nil {
-			b.metrics.RecordCheckAccessList(false)
-			b.metrics.RecordCheckAccessListRejection("cancelled")
+			// Nobody receives this answer, so it is neither a failed check nor a rejection.
+			b.metrics.RecordCheckAccessListCancelled()
 			return err
 		}
 		if _, dup := seen[access]; dup {

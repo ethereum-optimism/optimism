@@ -367,6 +367,45 @@ func TestBackend_CheckAccessList_StopsWhenContextCancelled(t *testing.T) {
 	require.Equal(t, 1, cv.validateCalls)
 }
 
+// checkMetrics records the outcome metrics of CheckAccessList.
+type checkMetrics struct {
+	metrics.Metricer
+	checks     []bool
+	rejections []string
+	cancelled  int
+}
+
+func (m *checkMetrics) RecordCheckAccessList(success bool) { m.checks = append(m.checks, success) }
+func (m *checkMetrics) RecordCheckAccessListRejection(r string) {
+	m.rejections = append(m.rejections, r)
+}
+func (m *checkMetrics) RecordCheckAccessListCancelled()         { m.cancelled++ }
+func (m *checkMetrics) RecordCheckAccessListDuration(_ float64) {}
+
+// A request the caller gave up on got no answer, so it is neither a failed check nor a rejection.
+func TestBackend_CheckAccessList_CancellationIsNotAFailedCheck(t *testing.T) {
+	m := &checkMetrics{Metricer: metrics.NoopMetrics}
+	cv := &mockCrossValidator{}
+	backend := NewBackend(context.Background(), BackendParams{
+		Logger:         testlog.Logger(&testing.T{}, log.LevelCrit),
+		Metrics:        m,
+		Chains:         map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(testChainA): newMockChainIngester()},
+		CrossValidator: cv,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cv.onValidate = cancel
+	accesses := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 1)}
+
+	err := backend.CheckAccessList(ctx, messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, m.checks)
+	require.Empty(t, m.rejections)
+	require.Equal(t, 1, m.cancelled)
+}
+
 // =============================================================================
 // Failsafe reason logging
 // =============================================================================
