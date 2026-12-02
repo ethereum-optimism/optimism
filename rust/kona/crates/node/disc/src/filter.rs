@@ -27,7 +27,8 @@ pub fn public_only(enr: &Enr) -> bool {
 /// discv5 can't check the allowed subnets itself: its table filter is a plain function, which
 /// can't hold a list known only at runtime. So a lookup still contacts a record outside them that
 /// another node's answer holds, and a node outside them that starts a session with us is in
-/// discv5's table, but the driver neither dials nor saves them.
+/// discv5's table, but the driver neither dials nor saves them. A record discovery can't contact,
+/// such as an IPv6-only one on a node listening on IPv4, counts as outside them.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordFilter {
     /// discv5's table filter, which must be the one discv5 was built with.

@@ -42,9 +42,9 @@ impl fmt::Display for CanonicalIp {
 /// A subnet in the form kona matches addresses with: an IPv4-mapped IPv6 subnet, within
 /// `::ffff:0:0/96`, as the IPv4 subnet in it, and any other subnet as it is. See [`CanonicalIp`].
 ///
-/// An IPv6 subnet that only contains the mapped range, such as `::/0`, stays IPv6, so it contains
-/// no IPv4 address, as in op-node. Host bits are kept as given, as op-node does, so
-/// `::ffff:10.0.0.1/104` is `10.0.0.1/8`.
+/// An IPv6 subnet that contains the whole mapped range, rather than lying inside it, such as
+/// `::/0`, stays IPv6, so it contains no IPv4 address, as in op-node. Host bits are kept as given,
+/// as op-node does, so `::ffff:10.0.0.1/104` is `10.0.0.1/8`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CanonicalNet(IpNet);
 

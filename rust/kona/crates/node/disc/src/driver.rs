@@ -194,13 +194,18 @@ impl Discv5Driver {
     /// discovery. The driver then hands it to gossip, and saves its record in the bootstore, which
     /// dials the same address after a restart. Only a record valid for `chain_id` is dialed.
     ///
-    /// A record that `filter` rejects, such as a private one on a node that uses only public
-    /// addresses, is neither dialed nor saved. Our lookups and bootnodes go through the filter, so
-    /// such a session is one the other node started. Refusing the dial doesn't keep the two apart:
-    /// that node can dial us, and gossip accepts it. It leaves the dial to the node that saves the
-    /// record. A node that dialed a record it doesn't save could never redial it, and its dial can
-    /// come first, so that the other node holds only a connection it didn't dial, which doesn't
-    /// confirm our record. Then neither node would redial once the connection drops.
+    /// A record that `filter` rejects is neither dialed nor saved. For one its table filter
+    /// rejects, such as a private one on a node that uses only public addresses, the session is
+    /// one the other node started, as our lookups and bootnodes go through the table filter.
+    /// Refusing the dial doesn't keep the two apart: that node can dial us, and gossip accepts it.
+    /// It leaves the dial to the node that saves the record. A node that dialed a record it doesn't
+    /// save could never redial it, and its dial can come first, so that the other node holds only a
+    /// connection it didn't dial, which doesn't confirm our record. Then neither node would redial
+    /// once the connection drops.
+    ///
+    /// A record outside the allowed subnets may come from a session our lookup started, as lookups
+    /// don't check the subnets. Gossip refuses that node in either direction, so no connection
+    /// follows.
     ///
     /// The record comes from these events:
     ///

@@ -320,8 +320,10 @@ pub struct P2PArgs {
     ///
     /// Gossip connects only with addresses in them, whether it dials or is dialed, including
     /// static peers and peers added with `opp2p_connectPeer`. Discovery skips the bootnodes
-    /// outside them, and neither dials nor saves the nodes outside them it finds. The flag can be
-    /// repeated, or given a comma-separated list. Unset, the node connects with any address.
+    /// outside them, and neither dials nor saves the nodes outside them it finds, though its
+    /// lookups may still exchange packets with them. Private subnets also need
+    /// `--p2p.discovery.private`. The flag can be repeated, or given a comma-separated list.
+    /// Unset, the node connects with any address.
     ///
     /// op-node applies its flag of the same name only to discovery, so it accepts connections from
     /// anywhere, and dials its static peers wherever they are.
