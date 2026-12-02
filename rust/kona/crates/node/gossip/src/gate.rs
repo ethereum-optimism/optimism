@@ -98,91 +98,91 @@ pub trait ConnectionGate {
 #[derive(Debug, Default, Clone)]
 pub struct Behaviour {
     /// The blocked peers.
-    peers: HashSet<PeerId>,
+    blocked_peers: HashSet<PeerId>,
     /// The blocked IP addresses.
-    addrs: HashSet<CanonicalIp>,
+    blocked_addrs: HashSet<CanonicalIp>,
     /// The blocked subnets.
-    subnets: HashSet<CanonicalNet>,
+    blocked_subnets: HashSet<CanonicalNet>,
     /// The peers banned for their score, and when each ban expires. An expired ban no longer
     /// counts, and is removed when the next ban is added.
-    bans: HashMap<PeerId, Instant>,
+    banned_peers: HashMap<PeerId, Instant>,
 }
 
 impl Behaviour {
     /// Blocks a peer.
     pub fn block_peer(&mut self, peer_id: PeerId) {
-        self.peers.insert(peer_id);
+        self.blocked_peers.insert(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Blocked peer");
     }
 
     /// Unblocks a peer, and lifts its ban if it has one, as op-node does.
     pub fn unblock_peer(&mut self, peer_id: &PeerId) {
-        self.peers.remove(peer_id);
-        self.bans.remove(peer_id);
+        self.blocked_peers.remove(peer_id);
+        self.banned_peers.remove(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Unblocked peer");
     }
 
     /// Bans a peer for its score until `until`.
     pub fn ban_peer(&mut self, peer_id: PeerId, until: Instant) {
         let now = Instant::now();
-        self.bans.retain(|_, expiry| *expiry > now);
-        self.bans.insert(peer_id, until);
+        self.banned_peers.retain(|_, expiry| *expiry > now);
+        self.banned_peers.insert(peer_id, until);
         debug!(target: "gossip", peer=?peer_id, ?until, "Banned peer");
     }
 
     /// Returns whether a peer is banned for its score, and its ban hasn't expired yet.
     pub fn is_banned_peer(&self, peer_id: &PeerId) -> bool {
-        self.bans.get(peer_id).is_some_and(|expiry| *expiry > Instant::now())
+        self.banned_peers.get(peer_id).is_some_and(|expiry| *expiry > Instant::now())
     }
 
     /// Lists the blocked peers. Banned peers aren't listed, as in op-node.
     pub fn list_blocked_peers(&self) -> Vec<PeerId> {
-        self.peers.iter().copied().collect()
+        self.blocked_peers.iter().copied().collect()
     }
 
     /// Returns whether a peer is blocked.
     pub fn is_blocked_peer(&self, peer_id: &PeerId) -> bool {
-        self.peers.contains(peer_id)
+        self.blocked_peers.contains(peer_id)
     }
 
     /// Blocks an IP address.
     pub fn block_addr(&mut self, ip: CanonicalIp) {
-        self.addrs.insert(ip);
+        self.blocked_addrs.insert(ip);
         debug!(target: "gossip", ?ip, "Blocked ip address");
     }
 
     /// Unblocks an IP address.
     pub fn unblock_addr(&mut self, ip: &CanonicalIp) {
-        self.addrs.remove(ip);
+        self.blocked_addrs.remove(ip);
         debug!(target: "gossip", ?ip, "Unblocked ip address");
     }
 
     /// Lists the blocked IP addresses.
     pub fn list_blocked_addrs(&self) -> Vec<CanonicalIp> {
-        self.addrs.iter().copied().collect()
+        self.blocked_addrs.iter().copied().collect()
     }
 
     /// Returns whether an IP address is blocked by itself. A blocked subnet that contains it
     /// doesn't count, see [`Self::is_in_blocked_subnet`].
     pub fn is_blocked_addr(&self, ip: &CanonicalIp) -> bool {
-        self.addrs.contains(ip)
+        self.blocked_addrs.contains(ip)
     }
 
     /// Blocks a subnet.
     pub fn block_subnet(&mut self, subnet: CanonicalNet) {
-        self.subnets.insert(subnet);
+        self.blocked_subnets.insert(subnet);
         debug!(target: "gossip", ?subnet, "Blocked subnet");
     }
 
     /// Unblocks a subnet.
     pub fn unblock_subnet(&mut self, subnet: &CanonicalNet) {
-        self.subnets.remove(subnet);
+        self.blocked_subnets.remove(subnet);
         debug!(target: "gossip", ?subnet, "Unblocked subnet");
     }
 
     /// Lists the blocked subnets.
     pub fn list_blocked_subnets(&self) -> Vec<CanonicalNet> {
-        self.subnets.iter().copied().collect()
+        self.blocked_subnets.iter().copied().collect()
     }
 
     /// Returns why the gate refuses a peer: it is blocked, or banned for its score.
@@ -210,7 +210,7 @@ impl Behaviour {
 
     /// Returns whether an IP address lies in a blocked subnet.
     pub fn is_in_blocked_subnet(&self, ip: &CanonicalIp) -> bool {
-        self.subnets.iter().any(|subnet| subnet.contains(ip))
+        self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
     }
 
     /// Counts an inbound connection the gate refuses, by its reason, and wraps the refusal for
