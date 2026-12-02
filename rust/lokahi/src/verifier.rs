@@ -745,11 +745,15 @@ pub(crate) mod tests {
         BlockNumHash { number: 5, hash: l1_block().hash_slow() }
     }
 
+    /// The storage root of the message passer of every block of a stubbed L2 chain.
+    const MESSAGE_PASSER_STORAGE_ROOT: B256 = B256::repeat_byte(0x3e);
+
     /// A block of a stubbed L2 chain at genesis, told apart by `tag`.
     fn l2_genesis_tagged(chain_id: u64, tag: &[u8]) -> Header {
         Header {
             timestamp: GENESIS_TIME,
             extra_data: [&chain_id.to_be_bytes()[..], tag].concat().into(),
+            withdrawals_root: Some(MESSAGE_PASSER_STORAGE_ROOT),
             ..Default::default()
         }
     }
@@ -938,7 +942,7 @@ pub(crate) mod tests {
 
     /// The output the stubbed sources report for the block `hash`.
     pub(crate) fn output(hash: B256) -> OutputRoot {
-        OutputRoot::from_parts(Header::default().state_root, hash, hash)
+        OutputRoot::from_parts(Header::default().state_root, MESSAGE_PASSER_STORAGE_ROOT, hash)
     }
 
     /// The L1 block every stubbed source's derivation is at.

@@ -36,7 +36,8 @@ pub struct LocalSafeBlock {
     /// The block's header, which hashes to the block hash.
     pub header: Header,
     /// The storage root of the `L2ToL1MessagePasser` predeploy, part of the block's output root
-    /// preimage with the header's state root and the block hash.
+    /// preimage with the header's state root and the block hash. From Isthmus on it is the
+    /// header's withdrawals root.
     pub message_passer_storage_root: B256,
     /// The L1 block that first made the block safe.
     pub required_l1: BlockNumHash,

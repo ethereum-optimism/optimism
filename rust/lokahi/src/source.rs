@@ -5,7 +5,8 @@
 //! height; every page of executing messages and every set of logs is of that block, and holds what
 //! was asked for and what the block's counts say. What it cannot check without the block's
 //! receipts and state it takes on the source's word: the executing messages and logs themselves,
-//! and the storage root of the message passer. The L1 block a source names for a block is checked
+//! and the storage root of the message passer of a block from before Isthmus. From Isthmus on
+//! that root is the header's withdrawals root. The L1 block a source names for a block is checked
 //! to be canonical on L1.
 
 use crate::{state::Verified, store::StoreError};
@@ -371,6 +372,26 @@ impl ChainSource {
         })
     }
 
+    /// Checks `root`, the message passer storage root a source answered for the block of `header`,
+    /// against the header's withdrawals root, which is that root from Isthmus on.
+    fn check_message_passer_storage_root(
+        &self,
+        header: &Sealed<Header>,
+        root: B256,
+    ) -> Result<(), SourceError> {
+        if !self.rollup_config.is_isthmus_active(header.timestamp) {
+            return Ok(());
+        }
+        let reason = match header.withdrawals_root {
+            Some(withdrawals_root) if withdrawals_root == root => return Ok(()),
+            Some(withdrawals_root) => format!(
+                "answered message passer storage root {root}, the header's withdrawals root is {withdrawals_root}"
+            ),
+            None => "answered an Isthmus header without a withdrawals root".to_string(),
+        };
+        Err(SourceError::Inconsistent { block: header.hash(), reason })
+    }
+
     /// The source's epoch, derivation progress and local-safe block at `timestamp`, from one view
     /// of the source, in one `interop_blockAtTimestamp` call, and the block's executing messages
     /// that call does not carry, see [`Self::executing_messages`].
@@ -378,7 +399,12 @@ impl ChainSource {
     /// The block is at or below the source's local-safe head, and its L1 block is the earliest at
     /// which the local-safe head reached it. Its id, parent and state root are those of its
     /// header: a header at another height than the timestamp's, or with another timestamp than
-    /// its height's, is an answer that contradicts itself.
+    /// its height's, is an answer that contradicts itself, as is, from Isthmus on, a message
+    /// passer storage root other than the header's withdrawals root.
+    ///
+    /// The block at a timestamp can predate the forks active at that timestamp: interop's first
+    /// timestamp names the last block before interop when interop activates between two blocks,
+    /// and Isthmus may activate in that block's interval too.
     pub(crate) async fn block_at_timestamp(
         &self,
         timestamp: u64,
@@ -403,6 +429,7 @@ impl ChainSource {
                     });
                 }
                 self.check_timestamp(&header)?;
+                self.check_message_passer_storage_root(&header, block.message_passer_storage_root)?;
                 let id = BlockNumHash { number, hash: header.hash() };
                 let executing_messages = self
                     .executing_messages(
@@ -755,6 +782,8 @@ mod tests {
     const VERIFIED: u8 = 0xaa;
     /// The tag of the source's canonical blocks: below the frontier not the verified ones.
     const CANONICAL: u8 = 0xcc;
+    /// The storage root of the message passer of every block the stubbed source has.
+    const MESSAGE_PASSER_STORAGE_ROOT: B256 = B256::repeat_byte(0x3e);
 
     /// The header of the block at `number` the stubbed source tells apart by `tag`, with the
     /// chain's timestamp at its height.
@@ -763,6 +792,7 @@ mod tests {
             number,
             timestamp: GENESIS_TIME + 2 * number,
             extra_data: vec![tag].into(),
+            withdrawals_root: Some(MESSAGE_PASSER_STORAGE_ROOT),
             ..Default::default()
         }
     }
@@ -816,9 +846,33 @@ mod tests {
     }
 
     async fn serve(module: RpcModule<()>, config: ServerConfig) -> (ChainSource, ServerHandle) {
+        serve_chain(rollup_config(), module, config).await
+    }
+
+    /// [`serve`] for a chain of `rollup_config`.
+    async fn serve_chain(
+        rollup_config: RollupConfig,
+        module: RpcModule<()>,
+        config: ServerConfig,
+    ) -> (ChainSource, ServerHandle) {
         let server = Server::builder().set_config(config).build("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap()).parse().unwrap();
-        (ChainSource::connect(rollup_config(), &url).unwrap(), server.start(module))
+        (ChainSource::connect(rollup_config, &url).unwrap(), server.start(module))
+    }
+
+    /// A source module answering `interop_blockAtTimestamp` with `block`.
+    fn answering_block(block: LocalSafeBlock) -> RpcModule<()> {
+        let mut module = RpcModule::new(());
+        module
+            .register_method("interop_blockAtTimestamp", move |_, _, _| {
+                Ok::<_, ErrorObjectOwned>(BlockAtTimestampResponse {
+                    applied_epoch: None,
+                    current_l1: BlockNumHash::default(),
+                    block: Some(block.clone()),
+                })
+            })
+            .unwrap();
+        module
     }
 
     /// A source answering `interop_logsAt` with `answer`, recording the requests.
@@ -1134,13 +1188,13 @@ mod tests {
         assert!(matches!(err, SourceError::Inconsistent { .. }) && err.is_fatal(), "got {err:?}");
     }
 
-    /// A block's id, parent and output are taken from its header, its message passer's storage
-    /// root and its L1 block from the answer.
+    /// A block's id, parent and output are taken from its header, its L1 block from the answer.
     #[tokio::test]
     async fn a_block_is_read_from_its_header() {
         let answered = Header {
             parent_hash: B256::repeat_byte(0x01),
             state_root: B256::repeat_byte(0x02),
+            withdrawals_root: Some(B256::repeat_byte(0x03)),
             ..header(0, CANONICAL)
         };
         let block = LocalSafeBlock {
@@ -1149,17 +1203,7 @@ mod tests {
             required_l1: BlockNumHash { number: 7, hash: B256::repeat_byte(0x04) },
             ..local_safe_block(0, vec![])
         };
-        let mut module = RpcModule::new(());
-        module
-            .register_method("interop_blockAtTimestamp", move |_, _, _| {
-                Ok::<_, ErrorObjectOwned>(BlockAtTimestampResponse {
-                    applied_epoch: None,
-                    current_l1: BlockNumHash::default(),
-                    block: Some(block.clone()),
-                })
-            })
-            .unwrap();
-        let (source, _server) = serve(module, ServerConfig::default()).await;
+        let (source, _server) = serve(answering_block(block), ServerConfig::default()).await;
 
         let read = source.block_at_timestamp(GENESIS_TIME).await.unwrap().block.unwrap();
 
@@ -1177,6 +1221,48 @@ mod tests {
             }
         );
         assert_eq!(read.parent_hash, B256::repeat_byte(0x01));
+    }
+
+    /// From Isthmus on, a block's message passer storage root is its header's withdrawals root,
+    /// so an answer with another one, or with a header without one, contradicts itself.
+    #[rstest::rstest]
+    #[case::another_root(Some(B256::repeat_byte(0x3f)))]
+    #[case::no_withdrawals_root(None)]
+    #[tokio::test]
+    async fn a_storage_root_other_than_the_headers_stops_the_verifier(
+        #[case] withdrawals_root: Option<B256>,
+    ) {
+        let block = LocalSafeBlock {
+            header: Header { withdrawals_root, ..header(0, CANONICAL) },
+            ..local_safe_block(0, vec![])
+        };
+        let (source, _server) = serve(answering_block(block), ServerConfig::default()).await;
+
+        let err = source.block_at_timestamp(GENESIS_TIME).await.unwrap_err();
+
+        assert!(matches!(err, SourceError::Inconsistent { .. }), "got {err:?}");
+        assert!(err.is_fatal());
+    }
+
+    /// Interop activating between two blocks makes its first timestamp name the block before
+    /// it, which predates Isthmus too when Isthmus activates in the same interval. That block's
+    /// message passer storage root is the answer's.
+    #[tokio::test]
+    async fn a_block_before_isthmus_has_the_answered_storage_root() {
+        let mut rollup_config = rollup_config();
+        rollup_config.hardforks.isthmus_time = Some(GENESIS_TIME + 1);
+        rollup_config.hardforks.lagoon_time = Some(GENESIS_TIME + 1);
+        let block = LocalSafeBlock {
+            header: Header { withdrawals_root: None, ..header(0, CANONICAL) },
+            message_passer_storage_root: B256::repeat_byte(0x03),
+            ..local_safe_block(0, vec![])
+        };
+        let (source, _server) =
+            serve_chain(rollup_config, answering_block(block), ServerConfig::default()).await;
+
+        let read = source.block_at_timestamp(GENESIS_TIME + 1).await.unwrap().block.unwrap();
+
+        assert_eq!(read.local_safe.output.bridge_storage_root, B256::repeat_byte(0x03));
     }
 
     /// An error that says the source cannot serve the verifier stops the verifier with its own
@@ -1219,7 +1305,7 @@ mod tests {
     ) -> LocalSafeBlock {
         LocalSafeBlock {
             header: header(number, CANONICAL),
-            message_passer_storage_root: B256::ZERO,
+            message_passer_storage_root: MESSAGE_PASSER_STORAGE_ROOT,
             required_l1: BlockNumHash::default(),
             executing_message_count: executing_messages.len() as u64,
             executing_messages,
