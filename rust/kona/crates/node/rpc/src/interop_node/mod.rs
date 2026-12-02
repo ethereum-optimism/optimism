@@ -7,8 +7,8 @@ pub use server::InteropNodeRpc;
 
 mod types;
 pub use types::{
-    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, InitiatingLog, LocalSafeBlock,
-    LogsAtResponse, MAX_LOG_INDEXES,
+    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, ExecutingMessagesAtResponse,
+    InitiatingLog, LocalSafeBlock, LogsAtResponse, MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES,
 };
 
 #[cfg(test)]

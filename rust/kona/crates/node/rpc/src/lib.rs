@@ -56,8 +56,9 @@ mod local_safe;
 
 mod interop_node;
 pub use interop_node::{
-    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, InitiatingLog, InteropNodeRpc,
-    LocalSafeBlock, LogsAtResponse, MAX_LOG_INDEXES,
+    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, ExecutingMessagesAtResponse,
+    InitiatingLog, InteropNodeRpc, LocalSafeBlock, LogsAtResponse, MAX_EXECUTING_MESSAGES,
+    MAX_LOG_INDEXES,
 };
 
 mod superroot;

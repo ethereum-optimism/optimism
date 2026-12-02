@@ -16,7 +16,7 @@ use kona_interop::{EnrichedExecutingMessage, InitiatingLogs, InteropProvider, Lo
 use kona_protocol::{OutputRoot, SyncStatus};
 use kona_rpc::{
     BlockRef, DecimalChainId, ExecutingMessageAt, InitiatingLog, InteropNodeApiClient,
-    MAX_LOG_INDEXES, SuperRootApiClient,
+    LocalSafeBlock, MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES, SuperRootApiClient,
 };
 use std::{
     cmp::Ordering,
@@ -29,6 +29,16 @@ use url::Url;
 
 /// Timeout of each request to a source node.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The highest L2 gas limit the `SystemConfig` contract accepts.
+const MAX_L2_GAS_LIMIT: u64 = 500_000_000;
+
+/// The least gas the log declaring an executing message costs: a `LOG2` of the message hash and
+/// an identifier of five words.
+const EXECUTING_MESSAGE_LOG_GAS: u64 = 375 + 2 * 375 + 8 * 5 * 32;
+
+/// The most executing messages a valid block declares.
+const MAX_BLOCK_EXECUTING_MESSAGES: u64 = MAX_L2_GAS_LIMIT / EXECUTING_MESSAGE_LOG_GAS;
 
 /// A failed read from a source node. Every one is retried, as a source that is down or behind only
 /// holds the verifier back, except the ones no retry can fix, see [`SourceError::is_fatal`].
@@ -73,8 +83,8 @@ pub(crate) enum SourceError {
     #[error("sync status: {0}")]
     SyncStatus(#[from] serde_json::Error),
     /// The source answered data about block `block` that contradicts itself or the question: a
-    /// block at another height than the timestamp's, an output that is not the block's, or logs
-    /// other than the ones asked for.
+    /// block at another height than the timestamp's, an output that is not the block's, logs
+    /// other than the ones asked for, or executing messages other than the block's count says.
     #[error("block {block}: {reason}")]
     Inconsistent {
         /// The block.
@@ -82,9 +92,11 @@ pub(crate) enum SourceError {
         /// What contradicts what.
         reason: String,
     },
-    /// The source's answer for its block at `timestamp` exceeds the size its RPC server sends, as
-    /// for a block with very many executing messages.
-    #[error("the source cannot send its block at {timestamp}, the answer is too large: {reason}")]
+    /// The source's answer for its block at `timestamp` exceeds the response size its RPC server
+    /// sends, which is configured below a full page of executing messages.
+    #[error(
+        "the source cannot send its block at {timestamp}: the answer exceeds its RPC server's response size limit, which must hold a full page of executing messages: {reason}"
+    )]
     TooLarge {
         /// The timestamp of the block.
         timestamp: u64,
@@ -215,6 +227,47 @@ impl LogCommitment for BlockLogs {
     }
 }
 
+/// Appends `page` to the `messages` read so far of a block with `count` executing messages: the
+/// page must hold the next ones, a full page or the rest, with log indexes ascending from the
+/// last one read.
+fn append_page(
+    messages: &mut Vec<ExecutingMessageAt>,
+    page: Vec<ExecutingMessageAt>,
+    count: u64,
+) -> Result<(), String> {
+    let from = messages.len() as u64;
+    let expected = (count - from).min(MAX_EXECUTING_MESSAGES as u64);
+    if page.len() as u64 != expected {
+        return Err(format!(
+            "answered {} executing messages from position {from} of {count}, not {expected}",
+            page.len()
+        ));
+    }
+    for message in page {
+        if let Some(last) = messages.last() &&
+            message.log_index <= last.log_index
+        {
+            return Err(format!(
+                "answered the executing message of log {} after the one of log {}",
+                message.log_index, last.log_index
+            ));
+        }
+        messages.push(message);
+    }
+    Ok(())
+}
+
+/// The error of a failed call for the source's block at `timestamp`: [`SourceError::TooLarge`]
+/// if the source's server refused to send an answer that large.
+fn oversized_or_rpc(timestamp: u64, err: ClientError) -> SourceError {
+    match err {
+        ClientError::Call(call) if call.code() == OVERSIZED_RESPONSE_CODE => {
+            SourceError::TooLarge { timestamp, reason: call.to_string() }
+        }
+        err => SourceError::Rpc(err),
+    }
+}
+
 /// The source node of one chain.
 #[derive(Debug)]
 pub(crate) struct ChainSource {
@@ -248,7 +301,8 @@ impl ChainSource {
     }
 
     /// The source's epoch, derivation progress and local-safe block at `timestamp`, from one view
-    /// of the source, in one `interop_blockAtTimestamp` call.
+    /// of the source, in one `interop_blockAtTimestamp` call, and the block's executing messages
+    /// that call does not carry, see [`Self::executing_messages`].
     ///
     /// The block is at or below the source's local-safe head, and its L1 block is the earliest at
     /// which the local-safe head reached it. A block at another height than the timestamp's is an
@@ -257,41 +311,84 @@ impl ChainSource {
         &self,
         timestamp: u64,
     ) -> Result<AtTimestamp, SourceError> {
-        let response = self.rpc.block_at_timestamp(timestamp).await.map_err(|err| match err {
-            ClientError::Call(call) if call.code() == OVERSIZED_RESPONSE_CODE => {
-                SourceError::TooLarge { timestamp, reason: call.to_string() }
-            }
-            err => SourceError::Rpc(err),
-        })?;
+        let response = self
+            .rpc
+            .block_at_timestamp(timestamp)
+            .await
+            .map_err(|err| oversized_or_rpc(timestamp, err))?;
         let number = self.rollup_config.block_number_from_timestamp(timestamp);
-        let block = response
-            .block
-            .map(|block| {
-                if block.number != number {
-                    return Err(SourceError::Inconsistent {
-                        block: block.hash,
-                        reason: format!(
-                            "answered block {} at timestamp {timestamp}, which is block {number}",
-                            block.number
-                        ),
-                    });
-                }
-                Ok(FrontierBlock {
-                    local_safe: LocalSafeAt {
-                        block: block.id(),
-                        l1_inclusion: block.required_l1,
-                        output: block.output(),
-                    },
-                    parent_hash: block.parent_hash,
-                    executing_messages: block.executing_messages,
-                })
-            })
-            .transpose()?;
+        let block = match response.block {
+            None => None,
+            Some(block) if block.number != number => {
+                return Err(SourceError::Inconsistent {
+                    block: block.hash,
+                    reason: format!(
+                        "answered block {} at timestamp {timestamp}, which is block {number}",
+                        block.number
+                    ),
+                });
+            }
+            Some(block) => Some(FrontierBlock {
+                local_safe: LocalSafeAt {
+                    block: block.id(),
+                    l1_inclusion: block.required_l1,
+                    output: block.output(),
+                },
+                parent_hash: block.parent_hash,
+                executing_messages: self.executing_messages(timestamp, block).await?,
+            }),
+        };
         Ok(AtTimestamp {
             applied_epoch: response.applied_epoch,
             current_l1: response.current_l1,
             block,
         })
+    }
+
+    /// All executing messages of `block`, the source's block at `timestamp`: the ones its answer
+    /// carries and the rest, read by the block's hash in pages of `interop_executingMessagesAt`.
+    ///
+    /// Each answer must carry a full page, or the rest of the block's count, with log indexes
+    /// ascending from one answer to the next, and the count must stay the same and possible for a
+    /// valid block. A page of another block is retried; any other contradiction stops the
+    /// verifier.
+    async fn executing_messages(
+        &self,
+        timestamp: u64,
+        block: LocalSafeBlock,
+    ) -> Result<Vec<ExecutingMessageAt>, SourceError> {
+        let (id, count) = (block.id(), block.executing_message_count);
+        let inconsistent = |reason: String| SourceError::Inconsistent { block: id.hash, reason };
+        if count > MAX_BLOCK_EXECUTING_MESSAGES {
+            return Err(inconsistent(format!(
+                "counted {count} executing messages, a valid block declares at most {MAX_BLOCK_EXECUTING_MESSAGES}"
+            )));
+        }
+        let mut messages = Vec::new();
+        append_page(&mut messages, block.executing_messages, count).map_err(inconsistent)?;
+        while (messages.len() as u64) < count {
+            let page = self
+                .rpc
+                .executing_messages_at(
+                    id.hash,
+                    messages.len() as u64,
+                    MAX_EXECUTING_MESSAGES as u64,
+                )
+                .await
+                .map_err(|err| oversized_or_rpc(timestamp, err))?;
+            let actual = BlockNumHash { number: page.number, hash: page.hash };
+            if actual != id {
+                return Err(SourceError::WrongBlock { requested: BlockRef::Hash(id.hash), actual });
+            }
+            if page.executing_message_count != count {
+                return Err(inconsistent(format!(
+                    "counted {count} executing messages, then {}",
+                    page.executing_message_count
+                )));
+            }
+            append_page(&mut messages, page.executing_messages, count).map_err(inconsistent)?;
+        }
+        Ok(messages)
     }
 
     /// The logs `indexes` of block `number`, read by `hash` where given and else as the source's
@@ -506,7 +603,7 @@ mod tests {
     };
     use kona_genesis::ChainGenesis;
     use kona_interop::{ExecutingMessage, MessageIdentifier};
-    use kona_rpc::{BlockAtTimestampResponse, LocalSafeBlock, LogsAtResponse};
+    use kona_rpc::{BlockAtTimestampResponse, ExecutingMessagesAtResponse, LogsAtResponse};
     use std::sync::Arc;
 
     const CHAIN: u64 = 901;
@@ -841,12 +938,134 @@ mod tests {
             state_root: B256::ZERO,
             message_passer_storage_root: B256::ZERO,
             required_l1: BlockNumHash::default(),
+            executing_message_count: executing_messages.len() as u64,
             executing_messages,
         }
     }
 
-    /// A block whose answer is larger than the source's RPC server sends, as one with very many
-    /// executing messages, stops the verifier with that reason rather than retry it forever.
+    /// The most executing messages one answer carries.
+    const PAGE: u64 = MAX_EXECUTING_MESSAGES as u64;
+
+    /// `count` executing messages of the source's block at genesis, at logs `from` on.
+    fn messages_at(from: u64, count: u64) -> Vec<ExecutingMessageAt> {
+        (from..from + count)
+            .map(|log_index| ExecutingMessageAt {
+                log_index: log_index as u32,
+                message: message(1, 1).inner,
+            })
+            .collect()
+    }
+
+    /// The honest answer for at most `max` of the `count` executing messages of the source's block
+    /// at genesis, from position `from` on.
+    fn honest_page(count: u64, from: u64, max: u64) -> ExecutingMessagesAtResponse {
+        ExecutingMessagesAtResponse {
+            number: 0,
+            hash: canonical(0).hash,
+            executing_message_count: count,
+            executing_messages: messages_at(from, max.min(count.saturating_sub(from))),
+        }
+    }
+
+    /// The `interop_executingMessagesAt` requests a stubbed source received.
+    type PageRequests = Arc<Mutex<Vec<(B256, u64, u64)>>>;
+
+    /// A source whose block at genesis counts `count` executing messages, its answer carrying the
+    /// first `carried`, that answers `interop_executingMessagesAt` with `page`, recording the
+    /// requests.
+    async fn paging_source(
+        count: u64,
+        carried: u64,
+        page: impl Fn(u64, u64, u64) -> ExecutingMessagesAtResponse + Send + Sync + 'static,
+    ) -> (ChainSource, ServerHandle, PageRequests) {
+        let requests = PageRequests::default();
+        let recorded = requests.clone();
+        let mut module = RpcModule::new(());
+        module
+            .register_method("interop_blockAtTimestamp", move |_, _, _| {
+                let block = LocalSafeBlock {
+                    executing_message_count: count,
+                    ..local_safe_block(0, messages_at(0, carried))
+                };
+                Ok::<_, ErrorObjectOwned>(BlockAtTimestampResponse {
+                    applied_epoch: None,
+                    current_l1: BlockNumHash::default(),
+                    block: Some(block),
+                })
+            })
+            .unwrap();
+        module
+            .register_method("interop_executingMessagesAt", move |params, _, _| {
+                let (hash, from, max): (B256, u64, u64) = params.parse().unwrap();
+                recorded.lock().unwrap().push((hash, from, max));
+                Ok::<_, ErrorObjectOwned>(page(count, from, max))
+            })
+            .unwrap();
+        let (source, handle) = serve(module, ServerConfig::default()).await;
+        (source, handle, requests)
+    }
+
+    /// A block with more executing messages than one answer carries is read in pages, by its
+    /// hash, each from the first message not read yet.
+    #[tokio::test]
+    async fn a_block_with_more_executing_messages_than_a_page_is_read_in_pages() {
+        let count = 2 * PAGE + 1;
+        let (source, _server, requests) = paging_source(count, PAGE, honest_page).await;
+
+        let block = source.block_at_timestamp(GENESIS_TIME).await.unwrap().block.unwrap();
+
+        assert_eq!(block.executing_messages, messages_at(0, count));
+        let hash = canonical(0).hash;
+        assert_eq!(*requests.lock().unwrap(), vec![(hash, PAGE, PAGE), (hash, 2 * PAGE, PAGE)]);
+    }
+
+    /// A page of another block than the one asked for is retried, not trusted.
+    #[rstest::rstest]
+    #[case::another_hash(BlockNumHash { number: 0, hash: block(0, 0xbb).hash })]
+    #[case::another_height(BlockNumHash { number: 1, hash: canonical(0).hash })]
+    #[tokio::test]
+    async fn a_page_of_another_block_is_retried(#[case] answered: BlockNumHash) {
+        let (source, _server, _) =
+            paging_source(PAGE + 1, PAGE, move |count, from, max| ExecutingMessagesAtResponse {
+                number: answered.number,
+                hash: answered.hash,
+                ..honest_page(count, from, max)
+            })
+            .await;
+
+        let err = source.block_at_timestamp(GENESIS_TIME).await.unwrap_err();
+
+        assert!(matches!(err, SourceError::WrongBlock { .. }) && !err.is_fatal(), "got {err:?}");
+    }
+
+    /// Executing messages other than the block's count says contradict the source's own answers,
+    /// which stops the verifier: an answer short of a full page while more remain, a page
+    /// repeating a message, a count that changes between answers, or one no valid block reaches.
+    #[rstest::rstest]
+    #[case::a_short_first_answer(PAGE + 1, PAGE - 1, honest_page)]
+    #[case::an_empty_page_while_more_remain(PAGE + 2, PAGE, |count, from, _| honest_page(count, from, 0))]
+    #[case::a_page_repeating_a_message(PAGE + 1, PAGE, |count, from, _| ExecutingMessagesAtResponse {
+        executing_messages: messages_at(from - 1, 1),
+        ..honest_page(count, from, 0)
+    })]
+    #[case::a_count_changing(PAGE + 1, PAGE, |count, from, max| honest_page(count + 1, from, max))]
+    #[case::a_count_no_valid_block_reaches(MAX_BLOCK_EXECUTING_MESSAGES + 1, PAGE, honest_page)]
+    #[tokio::test]
+    async fn executing_messages_other_than_the_count_says_stop_the_verifier(
+        #[case] count: u64,
+        #[case] carried: u64,
+        #[case] page: fn(u64, u64, u64) -> ExecutingMessagesAtResponse,
+    ) {
+        let (source, _server, _) = paging_source(count, carried, page).await;
+
+        let err = source.block_at_timestamp(GENESIS_TIME).await.unwrap_err();
+
+        assert!(matches!(err, SourceError::Inconsistent { .. }) && err.is_fatal(), "got {err:?}");
+    }
+
+    /// A block whose answer is larger than the source's RPC server sends, a server configured
+    /// below a full page of executing messages, stops the verifier with that reason rather than
+    /// retry it forever.
     #[tokio::test]
     async fn a_block_too_large_to_be_answered_stops_the_verifier() {
         let messages: Vec<_> = (0..64)

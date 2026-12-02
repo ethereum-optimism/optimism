@@ -202,6 +202,7 @@ async fn a_block_without_executing_messages_is_answered_with_its_output() {
                 state_root: output(3).output.state_root,
                 message_passer_storage_root: output(3).output.bridge_storage_root,
                 required_l1: l1_block(110).id(),
+                executing_message_count: 0,
                 executing_messages: vec![],
             }),
         }
@@ -225,16 +226,112 @@ async fn executing_messages_are_answered_with_their_log_index_in_the_block() {
         ],
     );
 
-    let response = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
+    let block = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap().block.unwrap();
 
     node.transport.assert_finished();
+    assert_eq!(block.executing_message_count, 2);
     assert_eq!(
-        response.block.unwrap().executing_messages,
+        block.executing_messages,
         vec![
             ExecutingMessageAt { log_index: 1, message: first },
             ExecutingMessageAt { log_index: 4, message: second },
         ]
     );
+}
+
+/// `count` executing messages, each naming another log.
+fn many_executing_messages(count: u64) -> Vec<ExecutingMessage> {
+    (0..count)
+        .map(|log_index| ExecutingMessage {
+            payloadHash: B256::left_padding_from(&log_index.to_be_bytes()),
+            identifier: MessageIdentifier {
+                logIndex: U256::from(log_index),
+                ..executing_message(0).identifier
+            },
+        })
+        .collect()
+}
+
+/// A block with more executing messages than one answer carries is answered with its first
+/// page of them and their total count.
+#[tokio::test]
+async fn a_block_with_more_executing_messages_than_a_page_is_answered_with_the_first_page() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), Some(output(LOCAL_SAFE)));
+    let messages = many_executing_messages(MAX_EXECUTING_MESSAGES as u64 + 1);
+    expect_logs(
+        &node.transport,
+        l2_header(LOCAL_SAFE),
+        vec![messages.iter().map(executing_log).collect()],
+    );
+
+    let block = node.rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap().block.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(block.executing_message_count, MAX_EXECUTING_MESSAGES as u64 + 1);
+    let first_page: Vec<_> = (0..)
+        .zip(&messages[..MAX_EXECUTING_MESSAGES])
+        .map(|(log_index, message)| ExecutingMessageAt { log_index, message: message.clone() })
+        .collect();
+    assert_eq!(block.executing_messages, first_page);
+}
+
+/// A page of a block's executing messages holds at most as many as asked for from the position
+/// asked for on, each with its log index in the block, and the block's executing-message count.
+#[rstest::rstest]
+#[case::the_first_ones(0, 2, &[0, 1])]
+#[case::up_to_the_last(1, 5, &[1, 2])]
+#[case::none_beyond_the_last(3, 1, &[])]
+#[case::none_far_beyond_the_last(u64::MAX, 1, &[])]
+#[tokio::test]
+async fn executing_messages_are_served_in_pages(
+    #[case] from: u64,
+    #[case] max: u64,
+    #[case] expected: &[usize],
+) {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+    let messages = many_executing_messages(3);
+    let logs = vec![
+        vec![plain_log(0), executing_log(&messages[0])],
+        vec![],
+        vec![executing_log(&messages[1]), plain_log(3), executing_log(&messages[2])],
+    ];
+    let log_indexes = [1, 2, 4];
+    let hash = l2_block(3).block_info.hash;
+    expect_logs(&node.transport, l2_header(3), logs);
+
+    let response = node.rpc.executing_messages_at(hash, from, max).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(
+        response,
+        ExecutingMessagesAtResponse {
+            number: 3,
+            hash,
+            executing_message_count: 3,
+            executing_messages: expected
+                .iter()
+                .map(|&position| ExecutingMessageAt {
+                    log_index: log_indexes[position],
+                    message: messages[position].clone(),
+                })
+                .collect(),
+        }
+    );
+}
+
+/// A page larger than one answer carries is refused before anything is read.
+#[tokio::test]
+async fn a_page_larger_than_an_answer_carries_is_refused_without_a_read() {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+
+    let err = node
+        .rpc
+        .executing_messages_at(l2_block(3).block_info.hash, 0, MAX_EXECUTING_MESSAGES as u64 + 1)
+        .await
+        .unwrap_err();
+
+    node.transport.assert_finished();
+    assert_eq!(err.code(), ErrorCode::InvalidParams.code());
 }
 
 /// A block that replaced a denied one at its height is answered as the local-safe block it is,
@@ -455,21 +552,25 @@ async fn receipts_not_of_the_looked_up_block_fail_the_lookup() {
     assert_eq!(err.code(), ErrorCode::InternalError.code());
 }
 
-/// A block the execution layer does not have is answered as not found.
+/// A block the execution layer does not have is answered as not found, for its logs and for its
+/// executing messages.
 #[tokio::test]
 async fn an_unknown_block_is_not_found() {
     let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
     let hash = B256::repeat_byte(0xcc);
-    node.transport.expect_params(
-        "eth_getBlockByHash",
-        json!([hash, false]),
-        None::<kona_engine::test_utils::TestRpcBlock>,
-    );
+    for _ in 0..2 {
+        node.transport.expect_params(
+            "eth_getBlockByHash",
+            json!([hash, false]),
+            None::<kona_engine::test_utils::TestRpcBlock>,
+        );
+    }
 
-    let err = node.rpc.logs_at(BlockRef::Hash(hash), vec![1]).await.unwrap_err();
+    let logs = node.rpc.logs_at(BlockRef::Hash(hash), vec![1]).await.unwrap_err();
+    let messages = node.rpc.executing_messages_at(hash, 0, 1).await.unwrap_err();
 
     node.transport.assert_finished();
-    assert_eq!(err.code(), -32000);
+    assert_eq!((logs.code(), messages.code()), (-32000, -32000));
 }
 
 /// The epoch the engine published is the one served.

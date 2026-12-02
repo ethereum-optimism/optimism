@@ -1,21 +1,21 @@
 //! The server of the `interop` namespace a node serves a cross-chain verifier.
 
 use super::{
-    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, InitiatingLog, LocalSafeBlock,
-    LogsAtResponse, MAX_LOG_INDEXES,
+    BlockAtTimestampResponse, BlockRef, ExecutingMessageAt, ExecutingMessagesAtResponse,
+    InitiatingLog, LocalSafeBlock, LogsAtResponse, MAX_EXECUTING_MESSAGES, MAX_LOG_INDEXES,
 };
 use crate::{
     InteropNodeApiServer, L1State, L1WatcherQuerySender,
     local_safe::{LocalSafeHistory, LocalSafeOutput},
 };
 use alloy_eips::{BlockId, BlockNumHash};
-use alloy_primitives::B256;
+use alloy_primitives::{B256, Log};
 use async_trait::async_trait;
 use jsonrpsee::{
     core::RpcResult,
     types::{ErrorCode, ErrorObject},
 };
-use kona_engine::{EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
+use kona_engine::{BlockLogs, EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
 use kona_safedb::SafeDb;
 use std::sync::Arc;
@@ -74,9 +74,9 @@ impl InteropNodeRpc {
             warn!(block = ?block.block_info.id(), "Execution layer no longer has a local-safe block");
             return Ok(None);
         };
-        let executing_messages = kona_interop::indexed_executing_messages(&read.logs)
-            .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
-            .collect();
+        let mut executing_messages = executing_messages(&read.logs);
+        let executing_message_count = executing_messages.len() as u64;
+        executing_messages.truncate(MAX_EXECUTING_MESSAGES);
         Ok(Some(LocalSafeBlock {
             number,
             hash,
@@ -84,9 +84,33 @@ impl InteropNodeRpc {
             state_root: output.state_root,
             message_passer_storage_root: output.bridge_storage_root,
             required_l1,
+            executing_message_count,
             executing_messages,
         }))
     }
+
+    /// Block `block` with the logs of its receipts, which the execution layer must have.
+    async fn existing_block_logs(&self, block: BlockRef) -> RpcResult<BlockLogs> {
+        let id = match block {
+            BlockRef::Hash(hash) => BlockId::hash(hash),
+            BlockRef::Number(number) => BlockId::number(number),
+        };
+        self.history
+            .engine_client()
+            .block_logs(id)
+            .await
+            .map_err(|error| read_error(block, error))?
+            .ok_or_else(|| {
+                ErrorObject::owned(-32000, format!("block {block:?} not found"), None::<()>)
+            })
+    }
+}
+
+/// The executing messages `logs` declare, in log order.
+fn executing_messages(logs: &[Log]) -> Vec<ExecutingMessageAt> {
+    kona_interop::indexed_executing_messages(logs)
+        .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
+        .collect()
 }
 
 /// The error answered for a failed read of `block`.
@@ -155,6 +179,35 @@ impl InteropNodeApiServer for InteropNodeRpc {
         ))
     }
 
+    async fn executing_messages_at(
+        &self,
+        block_hash: B256,
+        from: u64,
+        max: u64,
+    ) -> RpcResult<ExecutingMessagesAtResponse> {
+        if max > MAX_EXECUTING_MESSAGES as u64 {
+            return Err(ErrorObject::owned(
+                ErrorCode::InvalidParams.code(),
+                format!("{max} executing messages, at most {MAX_EXECUTING_MESSAGES} are served"),
+                None::<()>,
+            ));
+        }
+        let read = self.existing_block_logs(BlockRef::Hash(block_hash)).await?;
+        let messages = executing_messages(&read.logs);
+        let executing_message_count = messages.len() as u64;
+        let executing_messages = messages
+            .into_iter()
+            .skip(usize::try_from(from).unwrap_or(usize::MAX))
+            .take(max as usize)
+            .collect();
+        Ok(ExecutingMessagesAtResponse {
+            number: read.block.number,
+            hash: read.block.hash,
+            executing_message_count,
+            executing_messages,
+        })
+    }
+
     async fn logs_at(&self, block: BlockRef, mut indexes: Vec<u64>) -> RpcResult<LogsAtResponse> {
         if indexes.len() > MAX_LOG_INDEXES {
             return Err(ErrorObject::owned(
@@ -163,19 +216,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
                 None::<()>,
             ));
         }
-        let id = match block {
-            BlockRef::Hash(hash) => BlockId::hash(hash),
-            BlockRef::Number(number) => BlockId::number(number),
-        };
-        let read = self
-            .history
-            .engine_client()
-            .block_logs(id)
-            .await
-            .map_err(|error| read_error(block, error))?
-            .ok_or_else(|| {
-                ErrorObject::owned(-32000, format!("block {block:?} not found"), None::<()>)
-            })?;
+        let read = self.existing_block_logs(block).await?;
         indexes.sort_unstable();
         indexes.dedup();
         let logs = indexes

@@ -1,9 +1,9 @@
 //! The Optimism RPC API using `jsonrpsee`
 
 use crate::{
-    BlockAtTimestampResponse, BlockRef, LogsAtResponse, OutputResponse, PayloadInfo,
-    SafeHeadResponse, SignedExecutionPayloadEnvelope, health::HealthzResponse,
-    superroot::SuperRootAtTimestampResponse,
+    BlockAtTimestampResponse, BlockRef, ExecutingMessagesAtResponse, LogsAtResponse,
+    OutputResponse, PayloadInfo, SafeHeadResponse, SignedExecutionPayloadEnvelope,
+    health::HealthzResponse, superroot::SuperRootAtTimestampResponse,
 };
 use alloy_eips::{BlockNumHash, BlockNumberOrTag};
 use alloy_primitives::{B256, U64};
@@ -97,9 +97,21 @@ pub trait InteropNodeApi {
     /// the block's executing messages, all from one view of the node.
     ///
     /// The block is absent while it is not local-safe. Its L1 block is the earliest at which the
-    /// local-safe head reached it.
+    /// local-safe head reached it. It carries its first [`crate::MAX_EXECUTING_MESSAGES`]
+    /// executing messages; `interop_executingMessagesAt` serves the rest.
     #[method(name = "blockAtTimestamp")]
     async fn block_at_timestamp(&self, timestamp: u64) -> RpcResult<BlockAtTimestampResponse>;
+
+    /// The executing messages of the block with hash `block_hash` in log order, at most `max` of
+    /// them from position `from` on, with the block's executing-message count. At most
+    /// [`crate::MAX_EXECUTING_MESSAGES`] messages are served per request.
+    #[method(name = "executingMessagesAt")]
+    async fn executing_messages_at(
+        &self,
+        block_hash: B256,
+        from: u64,
+        max: u64,
+    ) -> RpcResult<ExecutingMessagesAtResponse>;
 
     /// The logs at `indexes` of `block`, with the block's log count. An index at or beyond the
     /// log count names no log and is left out of the answer. At most

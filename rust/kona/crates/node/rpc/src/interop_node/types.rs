@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 /// The most log indexes one `interop_logsAt` request may name.
 pub const MAX_LOG_INDEXES: usize = 1024;
 
+/// The most executing messages one answer carries: `interop_blockAtTimestamp` carries a block's
+/// first ones, and `interop_executingMessagesAt` serves the rest in pages of at most this many.
+/// A full page stays well below the response size the node's RPC server sends.
+pub const MAX_EXECUTING_MESSAGES: usize = 2048;
+
 /// The answer to `interop_blockAtTimestamp`: the node's authority epoch, its derivation progress
 /// and its local-safe block at the timestamp, all from one view of the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +45,10 @@ pub struct LocalSafeBlock {
     pub message_passer_storage_root: B256,
     /// The L1 block that first made the block safe.
     pub required_l1: BlockNumHash,
-    /// The executing messages the block's logs declare, in log order.
+    /// The number of executing messages the block's logs declare.
+    pub executing_message_count: u64,
+    /// The block's first executing messages in log order, as many as there are up to
+    /// [`MAX_EXECUTING_MESSAGES`].
     pub executing_messages: Vec<ExecutingMessageAt>,
 }
 
@@ -65,6 +73,22 @@ pub struct ExecutingMessageAt {
     /// The message.
     #[serde(flatten)]
     pub message: ExecutingMessage,
+}
+
+/// The answer to `interop_executingMessagesAt`: the block that was read, its executing-message
+/// count, and a page of its executing messages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutingMessagesAtResponse {
+    /// The block number.
+    pub number: u64,
+    /// The block hash.
+    pub hash: B256,
+    /// The number of executing messages the block's logs declare.
+    pub executing_message_count: u64,
+    /// The block's executing messages in log order, from the position asked for on, as many as
+    /// asked for and there are.
+    pub executing_messages: Vec<ExecutingMessageAt>,
 }
 
 /// A block named by its hash or by its number. By number, it is the execution layer's canonical
@@ -171,6 +195,7 @@ mod tests {
                 state_root: B256::repeat_byte(0x47),
                 message_passer_storage_root: B256::repeat_byte(0x67),
                 required_l1: BlockNumHash { number: 120, hash: B256::repeat_byte(0x78) },
+                executing_message_count: 1,
                 executing_messages: vec![message_at()],
             }),
         };
@@ -193,6 +218,7 @@ mod tests {
                         "hash": "0x7878787878787878787878787878787878787878787878787878787878787878",
                         "number": 120,
                     },
+                    "executingMessageCount": 1,
                     "executingMessages": [message_at_json()],
                 },
             }),
@@ -218,6 +244,75 @@ mod tests {
                     "number": 130,
                 },
             }),
+        );
+    }
+
+    #[test]
+    fn a_page_of_executing_messages_has_the_camel_case_wire_form() {
+        let response = ExecutingMessagesAtResponse {
+            number: 7,
+            hash: B256::repeat_byte(0x07),
+            executing_message_count: 2049,
+            executing_messages: vec![message_at()],
+        };
+
+        round_trip(
+            &response,
+            json!({
+                "number": 7,
+                "hash": "0x0707070707070707070707070707070707070707070707070707070707070707",
+                "executingMessageCount": 2049,
+                "executingMessages": [message_at_json()],
+            }),
+        );
+    }
+
+    /// A full page of the largest executing messages, in either answer that carries one, takes a
+    /// small part of the response size a jsonrpsee server sends by default, which the node keeps.
+    #[test]
+    fn a_full_page_of_executing_messages_stays_well_below_the_response_limit() {
+        let largest = ExecutingMessageAt {
+            log_index: u32::MAX,
+            message: ExecutingMessage {
+                payloadHash: B256::repeat_byte(0xff),
+                identifier: MessageIdentifier {
+                    origin: Address::repeat_byte(0xff),
+                    blockNumber: U256::from(u64::MAX),
+                    logIndex: U256::from(u32::MAX),
+                    timestamp: U256::from(u64::MAX),
+                    chainId: U256::MAX,
+                },
+            },
+        };
+        let page = vec![largest; MAX_EXECUTING_MESSAGES];
+        let id = BlockNumHash { number: u64::MAX, hash: B256::repeat_byte(0xff) };
+        let step = BlockAtTimestampResponse {
+            applied_epoch: Some(id.hash),
+            current_l1: id,
+            block: Some(LocalSafeBlock {
+                number: id.number,
+                hash: id.hash,
+                parent_hash: id.hash,
+                state_root: id.hash,
+                message_passer_storage_root: id.hash,
+                required_l1: id,
+                executing_message_count: u64::MAX,
+                executing_messages: page.clone(),
+            }),
+        };
+        let rest = ExecutingMessagesAtResponse {
+            number: id.number,
+            hash: id.hash,
+            executing_message_count: u64::MAX,
+            executing_messages: page,
+        };
+
+        let limit = jsonrpsee::core::TEN_MB_SIZE_BYTES as usize;
+        let sizes =
+            [serde_json::to_vec(&step).unwrap().len(), serde_json::to_vec(&rest).unwrap().len()];
+        assert!(
+            sizes.iter().all(|&size| size < limit / 8),
+            "full pages take {sizes:?} bytes of {limit}"
         );
     }
 

@@ -652,8 +652,9 @@ pub(crate) mod tests {
     use kona_interop::{ChainDependency, ExecutingMessageBuilder, SuperchainBuilder};
     use kona_protocol::OutputRoot;
     use kona_rpc::{
-        BlockAtTimestampResponse, BlockRef, DecimalChainId, ExecutingMessageAt, InitiatingLog,
-        LocalSafeBlock, LogsAtResponse, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
+        BlockAtTimestampResponse, BlockRef, DecimalChainId, ExecutingMessageAt,
+        ExecutingMessagesAtResponse, InitiatingLog, LocalSafeBlock, LogsAtResponse,
+        MAX_EXECUTING_MESSAGES, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
         SuperRootAtTimestampResponse,
     };
     use std::sync::Mutex;
@@ -797,6 +798,12 @@ pub(crate) mod tests {
         fn logs(&self, hash: B256) -> &[Log] {
             self.logs.get(&hash).map_or(&[], Vec::as_slice)
         }
+
+        fn executing_messages(&self, hash: B256) -> Vec<ExecutingMessageAt> {
+            kona_interop::indexed_executing_messages(self.logs(hash))
+                .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
+                .collect()
+        }
     }
 
     #[async_trait]
@@ -810,6 +817,9 @@ pub(crate) mod tests {
             self.count("interop_blockAtTimestamp");
             let block = self.next_answer(timestamp).map(|(hash, required_l1)| {
                 let output = output(hash);
+                let mut executing_messages = self.executing_messages(hash);
+                let executing_message_count = executing_messages.len() as u64;
+                executing_messages.truncate(MAX_EXECUTING_MESSAGES);
                 LocalSafeBlock {
                     number: 0,
                     hash,
@@ -817,15 +827,34 @@ pub(crate) mod tests {
                     state_root: output.state_root,
                     message_passer_storage_root: output.bridge_storage_root,
                     required_l1,
-                    executing_messages: kona_interop::indexed_executing_messages(self.logs(hash))
-                        .map(|(log_index, message)| ExecutingMessageAt { log_index, message })
-                        .collect(),
+                    executing_message_count,
+                    executing_messages,
                 }
             });
             Ok(BlockAtTimestampResponse {
                 applied_epoch: *self.applied.lock().unwrap(),
                 current_l1: source_l1(),
                 block,
+            })
+        }
+
+        async fn executing_messages_at(
+            &self,
+            block_hash: B256,
+            from: u64,
+            max: u64,
+        ) -> RpcResult<ExecutingMessagesAtResponse> {
+            self.count("interop_executingMessagesAt");
+            let messages = self.executing_messages(block_hash);
+            Ok(ExecutingMessagesAtResponse {
+                number: 0,
+                hash: block_hash,
+                executing_message_count: messages.len() as u64,
+                executing_messages: messages
+                    .into_iter()
+                    .skip(from as usize)
+                    .take(max as usize)
+                    .collect(),
             })
         }
 
@@ -1155,6 +1184,74 @@ pub(crate) mod tests {
         assert_eq!(
             denied.iter().map(|record| record.block.hash).collect::<Vec<_>>(),
             vec![b.hash_slow()]
+        );
+    }
+
+    /// A block with more executing messages than one answer carries is verified with all of them,
+    /// read in one more call: it is committed if all are valid, and denied for an invalid one on a
+    /// later page.
+    #[rstest::rstest]
+    #[case::all_valid(false)]
+    #[case::an_invalid_one_on_a_later_page(true)]
+    #[tokio::test]
+    async fn a_block_with_more_messages_than_a_page_is_verified_with_all_of_them(
+        #[case] last_invalid: bool,
+    ) {
+        let data = Bytes::from(vec![1]);
+        let valid = || {
+            ExecutingMessageBuilder::default()
+                .with_message_hash(keccak256(&data))
+                .with_origin_chain_id(CHAIN_A)
+                .with_origin_log_index(0)
+                .with_origin_timestamp(GENESIS_TIME)
+        };
+        let mut superchain = SuperchainBuilder::new();
+        superchain.chain(CHAIN_A).add_initiating_message(data.clone());
+        let chain_b = superchain.chain(CHAIN_B);
+        for _ in 0..MAX_EXECUTING_MESSAGES {
+            chain_b.add_executing_message(valid());
+        }
+        chain_b.add_executing_message(if last_invalid {
+            valid().with_origin_chain_id(999)
+        } else {
+            valid()
+        });
+        let mut logs = block_logs(superchain);
+        let (a, b) = (l2_genesis(CHAIN_A), l2_genesis_tagged(CHAIN_B, b"many"));
+        let fixture = fixture_with_logs(
+            [vec![at_genesis(&a)], vec![at_genesis(&b)]],
+            GENESIS_TIME,
+            HashMap::from_iter([
+                (a.hash_slow(), logs.remove(&CHAIN_A).unwrap()),
+                (b.hash_slow(), logs.remove(&CHAIN_B).unwrap()),
+            ]),
+        )
+        .await;
+
+        let round = fixture.verifier.round().await;
+
+        if last_invalid {
+            assert!(
+                matches!(round, Err(Wait::Denied { timestamp: GENESIS_TIME, .. })),
+                "got {round:?}"
+            );
+            let denied = fixture.state.read().unwrap().denied_blocks(CHAIN_B, 0).unwrap();
+            assert_eq!(
+                denied.iter().map(|record| record.block.hash).collect::<Vec<_>>(),
+                vec![b.hash_slow()]
+            );
+            return;
+        }
+        round.unwrap();
+        assert_eq!(fixture.state.read().unwrap().next_timestamp(), GENESIS_TIME + 1);
+        assert_eq!(
+            fixture.take_calls(),
+            BTreeMap::from([
+                ((CHAIN_A, "interop_blockAtTimestamp"), 1),
+                ((CHAIN_A, "interop_logsAt"), 1),
+                ((CHAIN_B, "interop_blockAtTimestamp"), 1),
+                ((CHAIN_B, "interop_executingMessagesAt"), 1),
+            ])
         );
     }
 
