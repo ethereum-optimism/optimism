@@ -172,11 +172,11 @@ kona-node node --p2p.netrestrict 10.0.0.0/8,192.168.0.0/16 --p2p.discovery.priva
 
 Each entry is a subnet in CIDR notation, IPv4 or IPv6, such as `10.0.0.0/8` or `fd00::/8`. An IPv4-mapped IPv6 subnet, such as `::ffff:10.0.0.0/104`, means the IPv4 subnet in it. Repeat the flag, or give it a comma-separated list, as the environment variable needs. Spaces around entries are ignored, and an unset flag or empty environment variable means no restriction. The node doesn't start if an entry is empty or not a subnet.
 
-Discovery can't apply the subnets itself. A lookup still contacts a record outside them that another node returns, and a node outside them that starts a session with this node stays in its discovery table, which passes its record on to nodes that look it up. Gossip refuses such nodes either way.
+Discovery can't apply the subnets itself. A lookup still contacts a record outside them that another node returns, and a node outside them that starts a session with this node stays in its discovery table, which passes its record on to nodes that look it up. Gossip refuses such nodes either way. To keep nodes outside the subnets from reaching discovery at all, filter its UDP port with a firewall.
 
 <Info>
 
-op-node applies `--p2p.netrestrict` only to discovery: it accepts gossip connections from any address, and dials its static peers and the peers added with `opp2p_connectPeer` wherever they are. kona-node refuses them, as geth and reth do with `--netrestrict`.
+op-node applies `--p2p.netrestrict` only to discovery: it accepts gossip connections from any address, and dials its static peers and the peers added with `opp2p_connectPeer` wherever they are. kona-node refuses them, as geth and reth do with `--netrestrict`. An empty value differs too: op-node then allows no address, while kona-node doesn't start, and treats an empty environment variable as no restriction.
 
 </Info>
 
