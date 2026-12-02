@@ -654,6 +654,37 @@ async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
     );
 }
 
+/// Derivation's L1 block moving on during the read, as while a node catches up through L1 blocks
+/// without batches, leaves the claim of the first read true, so that read is answered. One moving
+/// back has the read done again.
+#[rstest::rstest]
+#[case::moving_on(CURRENT_L1 + 5, CURRENT_L1)]
+#[case::moving_back(CURRENT_L1 - 5, CURRENT_L1 - 5)]
+#[tokio::test]
+async fn derivations_l1_block_moving_during_the_read(#[case] moved_to: u64, #[case] answered: u64) {
+    let (_state, receiver) = watch::channel(engine_state(l2_block(LOCAL_SAFE), Some(EPOCH)));
+    let mut reads = 0;
+    let l1_watcher = l1_watcher_answering(move || {
+        reads += 1;
+        Some(l1_block(if reads == 1 { CURRENT_L1 } else { moved_to }))
+    });
+    let config = rollup_config();
+    let (query_client, transport) = recorded_transport(config.clone(), None, None);
+    let rpc = InteropNodeRpc::new(query_client, receiver, l1_watcher, config, None);
+
+    let response = rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE + 1)).await.unwrap();
+
+    transport.assert_finished();
+    assert_eq!(
+        response,
+        BlockAtTimestampResponse {
+            applied_epoch: Some(EPOCH),
+            current_l1: l1_block(answered).id(),
+            block: None,
+        }
+    );
+}
+
 /// A node whose epoch changes during every read answers an error to retry, never an answer
 /// mixing two views.
 #[tokio::test(start_paused = true)]

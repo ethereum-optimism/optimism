@@ -1,9 +1,9 @@
 //! The `superroot_atTimestamp` server.
 
 use crate::{
-    DecimalChainId, L1State, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
+    DecimalChainId, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
     SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response,
-    l1_watcher::L1WatcherQuerySender,
+    l1_watcher::{self, L1WatcherQuerySender},
     local_safe::{HistoryError, LocalSafeHistory},
     safe_db_error::safe_db_error,
 };
@@ -47,11 +47,6 @@ impl SuperRootRpc {
 
     fn chain_id(&self) -> DecimalChainId {
         DecimalChainId(self.rollup_config.l2_chain_id.id())
-    }
-
-    async fn current_l1(&self) -> RpcResult<BlockNumHash> {
-        let l1_state = L1State::query(&self.l1_watcher_sender).await?;
-        Ok(l1_state.current_l1.map(|block| block.id()).unwrap_or_default())
     }
 
     /// The part of the response that describes the node's progress rather than the requested
@@ -141,28 +136,28 @@ impl SuperRootApiServer for SuperRootRpc {
         }
         let block_number = config.block_number_from_timestamp(timestamp);
 
-        // The L1 block derivation is at is read before the view and again after it, as the
-        // interop namespace's `blockAtTimestamp` does, so that an undo between the two reads,
-        // which moves derivation back, is not answered with derivation's L1 block from before it.
+        // Derivation's L1 block is read before the view and again after it, see
+        // `l1_watcher::moved_back`.
         let mut read = None;
         for attempt in 1..=MAX_HISTORY_READ_ATTEMPTS {
-            let current_l1 = self.current_l1().await?;
+            let current_l1 = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
             let verified = self.verified_output(block_number).await?;
             let sync = self.engine_state.borrow().sync_state;
-            if self.current_l1().await? == current_l1 {
-                read = Some((current_l1, verified, sync));
+            let after = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
+            if !l1_watcher::moved_back(current_l1, after) {
+                read = Some((current_l1.unwrap_or_default(), verified, sync));
                 break;
             }
             tracing::warn!(
                 attempt,
                 block_number,
-                "Derivation's L1 block changed during super-root query; retrying"
+                "Derivation's L1 block moved back during super-root query; retrying"
             );
         }
         let Some((current_l1, verified, sync)) = read else {
             return Err(ErrorObject::owned(
                 -32000,
-                "derivation's L1 block changed during query; retry",
+                "derivation's L1 block moved back during query; retry",
                 None::<()>,
             ));
         };

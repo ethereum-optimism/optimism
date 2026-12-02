@@ -1,3 +1,4 @@
+use alloy_eips::BlockNumHash;
 use jsonrpsee::{
     core::RpcResult,
     types::{ErrorCode, ErrorObject},
@@ -44,6 +45,27 @@ impl L1State {
             .map_err(|_| ErrorObject::from(ErrorCode::InternalError))?;
         response.await.map_err(|_| ErrorObject::from(ErrorCode::InternalError))
     }
+}
+
+/// Whether derivation's L1 block, read as `before` ahead of a view of the engine and as `after`
+/// behind it, moved back or was cleared in between.
+///
+/// Read ahead of the view, the L1 block claims that the view's local-safe chain holds every
+/// block derived from the L1 blocks below it. Derivation moving forward keeps that claim true.
+/// It moves back only once the engine moved the local-safe head back, which clears the L1 block
+/// in one step with publishing that state, so `before` may describe blocks the view no longer
+/// holds exactly when this is true.
+pub(crate) const fn moved_back(before: Option<BlockNumHash>, after: Option<BlockNumHash>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => after.number < before.number,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The L1 block derivation is at, as the L1 watcher behind `sender` reports it.
+pub(crate) async fn current_l1(sender: &L1WatcherQuerySender) -> RpcResult<Option<BlockNumHash>> {
+    Ok(L1State::query(sender).await?.current_l1.map(|block| block.id()))
 }
 
 /// A sender for L1 watcher queries.

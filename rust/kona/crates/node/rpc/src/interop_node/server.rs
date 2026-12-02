@@ -6,11 +6,11 @@ use super::{
     errors::{engine_error, history_error},
 };
 use crate::{
-    InteropNodeApiServer, L1State, L1WatcherQuerySender,
+    InteropNodeApiServer, L1WatcherQuerySender, l1_watcher,
     local_safe::{LocalSafeHistory, LocalSafeOutput},
 };
 use alloy_consensus::{Header, Sealed};
-use alloy_eips::{BlockId, BlockNumHash};
+use alloy_eips::BlockId;
 use alloy_primitives::{B256, Log};
 use async_trait::async_trait;
 use jsonrpsee::{
@@ -59,11 +59,6 @@ impl InteropNodeRpc {
     ) -> Self {
         let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
         Self { engine_state, l1_watcher_sender, rollup_config, history, last_read: Arc::default() }
-    }
-
-    async fn current_l1(&self) -> RpcResult<BlockNumHash> {
-        let l1_state = L1State::query(&self.l1_watcher_sender).await?;
-        Ok(l1_state.current_l1.map(|block| block.id()).unwrap_or_default())
     }
 
     /// Local-safe block `number` with its executing messages, read once against `sync`. `None`
@@ -169,13 +164,9 @@ impl InteropNodeApiServer for InteropNodeRpc {
         }
         let number = config.block_number_from_timestamp(timestamp);
         for attempt in 1..=MAX_READ_ATTEMPTS {
-            // Derivation is at the L1 block before the view is taken, so a block not local-safe
-            // in the view was not derived from the L1 blocks below it, as long as derivation only
-            // moved forward since. An undo moves it back: the engine clears derivation's L1 block
-            // as it publishes the undone view, and derivation sets it again once reset to that
-            // view. So the L1 block is read again after the view, and an answer needs both reads
-            // to agree.
-            let current_l1 = self.current_l1().await?;
+            // Derivation's L1 block is read before the view and again after it, see
+            // `l1_watcher::moved_back`.
+            let current_l1 = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
             let view = *self.engine_state.borrow();
             let block = if number > view.sync_state.local_safe_head().block_info.number {
                 None
@@ -190,18 +181,21 @@ impl InteropNodeApiServer for InteropNodeRpc {
             let now = *self.engine_state.borrow();
             if now.applied_epoch == view.applied_epoch &&
                 now.sync_state.local_safe_head() == view.sync_state.local_safe_head() &&
-                self.current_l1().await? == current_l1
+                !l1_watcher::moved_back(
+                    current_l1,
+                    l1_watcher::current_l1(&self.l1_watcher_sender).await?,
+                )
             {
                 return Ok(BlockAtTimestampResponse {
                     applied_epoch: view.applied_epoch,
-                    current_l1,
+                    current_l1: current_l1.unwrap_or_default(),
                     block,
                 });
             }
             warn!(
                 attempt,
                 timestamp,
-                "The epoch, the local-safe head or derivation's L1 block changed during the read; retrying"
+                "The epoch or the local-safe head changed, or derivation's L1 block moved back, during the read; retrying"
             );
         }
         error!(

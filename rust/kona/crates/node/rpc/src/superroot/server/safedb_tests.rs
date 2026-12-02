@@ -291,6 +291,33 @@ async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
     assert_eq!(response.current_l1, BlockNumHash::default());
 }
 
+/// Derivation's L1 block moving on during the query, as while a node catches up through L1
+/// blocks without batches, leaves the claim of the first read true, so that read is answered.
+/// One moving back has the query done again.
+#[rstest]
+#[case::moving_on(CURRENT_L1 + 5, CURRENT_L1)]
+#[case::moving_back(CURRENT_L1 - 5, CURRENT_L1 - 5)]
+#[tokio::test]
+async fn derivations_l1_block_moving_during_the_query(
+    #[case] moved_to: u64,
+    #[case] answered: u64,
+) {
+    let config = rollup_config();
+    let (_, state) = tokio::sync::watch::channel(engine_state());
+    let mut reads = 0;
+    let l1_watcher = l1_watcher_answering(move || {
+        reads += 1;
+        Some(l1_block(if reads == 1 { CURRENT_L1 } else { moved_to }))
+    });
+    let rpc = SuperRootRpc::new(query_client(config.clone()), state, l1_watcher, config, None);
+
+    let response =
+        rpc.superroot_at_timestamp(U64::from(timestamp_of(LOCAL_SAFE + 1))).await.unwrap();
+
+    assert!(response.data.is_none());
+    assert_eq!(response.current_l1, l1_block(answered).id());
+}
+
 #[tokio::test]
 async fn an_unavailable_l1_watcher_returns_an_internal_error() {
     let config = rollup_config();
