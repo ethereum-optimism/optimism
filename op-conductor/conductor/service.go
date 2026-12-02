@@ -828,14 +828,18 @@ func (oc *OpConductor) action() {
 	status := NewState(oc.leader.Load(), oc.healthy.Load(), oc.seqActive.Load())
 	oc.log.Debug("entering action with status", "status", status)
 
-	var handled bool
+	var handled, retrySelection bool
 	var err error
 	if status.leader && oc.leadershipPolicy != nil {
 		handled, err = oc.applyLeadershipPolicy(status)
+		if !handled && err != nil {
+			oc.log.Warn("leadership policy could not select targets, continuing with the control loop", "err", err)
+			retrySelection, err = true, nil
+		}
 	}
 
 	switch {
-	case handled || err != nil:
+	case handled:
 		// The leadership policy handled this action or needs a retry.
 	case !status.leader && !status.healthy && !status.active:
 		// if follower is not healthy and not sequencing, just log an error
@@ -901,20 +905,21 @@ func (oc *OpConductor) action() {
 	}
 
 	oc.log.Debug("exiting action with status and error", "status", status, "err", err)
-	if err != nil {
-		select {
-		case <-oc.shutdownCtx.Done():
-		case <-time.After(oc.retryBackoff()):
-			oc.log.Error("failed to execute step, queueing another one to retry", "err", err, "status", status)
-			oc.queueAction()
-		}
-		return
-	}
-
-	if !status.Equal(oc.prevState) {
+	if err == nil && !status.Equal(oc.prevState) {
 		oc.log.Info("state changed", "prev_state", oc.prevState, "new_state", status)
 		oc.prevState = status
 		oc.metrics.RecordStateChange(status.leader, status.healthy, status.active)
+	}
+
+	if err != nil || retrySelection {
+		select {
+		case <-oc.shutdownCtx.Done():
+		case <-time.After(oc.retryBackoff()):
+			if err != nil {
+				oc.log.Error("failed to execute step, queueing another one to retry", "err", err, "status", status)
+			}
+			oc.queueAction()
+		}
 	}
 }
 

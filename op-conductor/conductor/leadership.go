@@ -19,9 +19,9 @@ type LeadershipState struct {
 }
 
 // LeadershipPolicy can request a handoff before the leader acts on sequencer state.
-// An empty target list lets the normal control loop proceed. Raft fallback
-// applies after trying a non-empty target list. If selection or transfer fails,
-// the policy is evaluated again after the control loop backoff.
+// An empty target list or a selection error lets the normal control loop proceed.
+// Raft fallback applies after trying a non-empty target list. If selection or
+// transfer fails, the policy is evaluated again after the control loop backoff.
 // HandoffTargets must respect the deadline and cancellation of ctx.
 type LeadershipPolicy interface {
 	HandoffTargets(ctx context.Context, state LeadershipState, membership *consensus.ClusterMembership) (TransferTargets, error)
@@ -47,31 +47,18 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
 	if !leadership.Leader {
 		return true, nil
 	}
-	membership, err := oc.cons.ClusterMembership()
-	if err != nil {
-		return true, fmt.Errorf("failed to get cluster membership: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(oc.shutdownCtx, transferTargetSelectionTimeout)
-	defer cancel()
-	targets, err := oc.leadershipPolicy.HandoffTargets(ctx, LeadershipState{
+	targets, err := oc.selectHandoffTargets(LeadershipState{
 		Self:        oc.cons.ServerID(),
 		Healthy:     status.healthy,
 		Active:      status.active,
 		LeaderEpoch: leadership.Epoch,
 		ViaTransfer: leadership.ViaTransfer,
-	}, membership)
-	if err != nil {
-		return true, fmt.Errorf("failed to evaluate leadership policy: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return true, fmt.Errorf("leadership policy evaluation canceled: %w", err)
-	}
-	cancel()
-	if oc.leadershipStatus() != leadership {
+	})
+	if oc.shutdownCtx.Err() != nil || oc.leadershipStatus() != leadership {
 		return true, nil
 	}
-	if len(targets.Targets) == 0 {
-		return false, nil
+	if err != nil || len(targets.Targets) == 0 {
+		return false, err
 	}
 	var stopErr error
 	// Healthy leaders keep sequencing until they lose leadership, as with a
@@ -90,4 +77,21 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (bool, error) {
 		oc.leader.Store(false)
 	}
 	return true, errors.Join(stopErr, err)
+}
+
+func (oc *OpConductor) selectHandoffTargets(state LeadershipState) (TransferTargets, error) {
+	membership, err := oc.cons.ClusterMembership()
+	if err != nil {
+		return TransferTargets{}, fmt.Errorf("failed to get cluster membership: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(oc.shutdownCtx, transferTargetSelectionTimeout)
+	defer cancel()
+	targets, err := oc.leadershipPolicy.HandoffTargets(ctx, state, membership)
+	if err != nil {
+		return TransferTargets{}, fmt.Errorf("failed to evaluate leadership policy: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return TransferTargets{}, fmt.Errorf("leadership policy evaluation canceled: %w", err)
+	}
+	return targets, nil
 }

@@ -178,11 +178,15 @@ func (s *OpConductorTestSuite) executeAction() {
 type testLeadershipPolicy struct {
 	interval time.Duration
 	targets  func(LeadershipState) TransferTargets
+	err      error
 }
 
 func (p testLeadershipPolicy) ReevaluateInterval() time.Duration { return p.interval }
 
 func (p testLeadershipPolicy) HandoffTargets(_ context.Context, state LeadershipState, _ *consensus.ClusterMembership) (TransferTargets, error) {
+	if p.err != nil {
+		return TransferTargets{}, p.err
+	}
 	return p.targets(state), nil
 }
 
@@ -244,6 +248,48 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyBeforeSequencing() {
 	s.Require().Len(states, 3)
 	s.Equal(uint64(2), states[2].LeaderEpoch)
 	s.True(states[2].Active)
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyErrorAllowsUnhealthyLeaderFailover() {
+	oc := s.conductor
+	oc.prevState = NewState(true, true, true)
+	oc.healthy.Store(false)
+	oc.seqActive.Store(true)
+	oc.leadershipPolicy = testLeadershipPolicy{err: context.DeadlineExceeded}
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Once()
+	stop := s.ctrl.On("StopSequencer", mock.Anything).Return(common.Hash{}, nil).Once()
+	transfer := s.cons.On("TransferLeader").Return(nil).Once()
+	mock.InOrder(stop, transfer)
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.False(oc.seqActive.Load())
+	s.False(oc.leader.Load())
+	s.False(oc.prevState.healthy)
+	s.ctrl.AssertExpectations(s.T())
+	s.cons.AssertExpectations(s.T())
+}
+
+func (s *OpConductorTestSuite) TestLeadershipPolicyRetriesAfterMembershipLookupFails() {
+	oc := s.conductor
+	oc.prevState = NewState(false, true, true)
+	oc.seqActive.Store(true)
+	evaluations := 0
+	oc.leadershipPolicy = testLeadershipPolicy{targets: func(LeadershipState) TransferTargets {
+		evaluations++
+		return TransferTargets{}
+	}}
+	s.cons.EXPECT().ClusterMembership().Return(nil, errors.New("membership unavailable")).Once()
+	s.cons.EXPECT().ClusterMembership().Return(&consensus.ClusterMembership{}, nil).Once()
+
+	oc.handleLeaderUpdate(true)
+	oc.loopAction()
+	s.Zero(evaluations)
+	s.True(oc.prevState.leader)
+	s.Require().Len(oc.actionCh, 1)
+	oc.loopAction()
+	s.Equal(1, evaluations)
+	s.Empty(oc.actionCh)
 }
 
 func (s *OpConductorTestSuite) TestLeadershipPolicyTicker() {
