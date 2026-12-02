@@ -419,38 +419,45 @@ impl P2PArgs {
 
     /// Returns what an operator should know about how the node can find peers with these flags,
     /// and how they can find it, on the chain with `chain_id`.
-    fn peering_warnings(&self, chain_id: u64) -> Vec<&'static str> {
+    fn peering_warnings(&self, chain_id: u64) -> Vec<String> {
         let mut warnings = Vec::new();
         if self.no_discovery {
             if self.static_peers.is_empty() {
                 warnings.push(
                     "Discovery is disabled and no static peers are set: the node only connects \
-                     to peers that dial it, or that are added with opp2p_connectPeer",
+                     to peers that dial it, or that are added with opp2p_connectPeer"
+                        .into(),
                 );
             }
             if !self.bootnodes.is_empty() {
-                warnings.push("Discovery is disabled, so the bootnodes are ignored");
+                warnings.push("Discovery is disabled, so the bootnodes are ignored".into());
             }
             if self.discovery_ip_votes != IpVotes::DEFAULT {
-                warnings.push("Discovery is disabled, so --p2p.discovery.ip-votes is ignored");
+                warnings
+                    .push("Discovery is disabled, so --p2p.discovery.ip-votes is ignored".into());
             }
         } else if self.advertise_ip.is_some() && self.discovery_ip_votes != IpVotes::DEFAULT {
             warnings.push(
                 "--p2p.discovery.ip-votes is ignored with --p2p.advertise.ip, which keeps the \
-                 advertised IP fixed",
+                 advertised IP fixed"
+                    .into(),
             );
         }
         if !self.no_discovery && !self.discovery_private && !self.allowed_subnets.is_empty() {
             warnings.push(
                 "Discovery only uses public addresses, so with --p2p.netrestrict it finds no \
-                 peers in private subnets unless --p2p.discovery.private is set",
+                 peers in private subnets unless --p2p.discovery.private is set"
+                    .into(),
             );
         }
-        if self.has_static_peer_outside_allowed_subnets() {
-            warnings.push(
-                "Some static peers are outside the --p2p.netrestrict subnets, so the node never \
-                 connects with them",
-            );
+        let outside = self.static_peers_outside_allowed_subnets();
+        if !outside.is_empty() {
+            let addrs: Vec<_> = outside.iter().map(|peer| peer.addr().to_string()).collect();
+            warnings.push(format!(
+                "These static peers are outside the --p2p.netrestrict subnets, so the node never \
+                 connects with them: {}",
+                addrs.join(", ")
+            ));
         }
         // On all interfaces, the ENR has no IP until enough peers agree on one. A chain without
         // built-in bootnodes, such as a devnet, may have too few nodes for that.
@@ -464,20 +471,24 @@ impl P2PArgs {
                  no IP until --p2p.discovery.ip-votes of the peers it contacts agree on its \
                  address, and other nodes can't find it before. This chain has no built-in \
                  bootnodes, so its network may be too small for that: consider setting \
-                 --p2p.advertise.ip, or a specific --p2p.listen.ip",
+                 --p2p.advertise.ip, or a specific --p2p.listen.ip"
+                    .into(),
             );
         }
         warnings
     }
 
-    /// Returns whether a static peer given by IP is outside the allowed subnets, so that gossip
-    /// never connects with it. One given by DNS name is checked when it is dialed.
-    fn has_static_peer_outside_allowed_subnets(&self) -> bool {
+    /// Returns the static peers given by IP that are outside the allowed subnets, so that gossip
+    /// never connects with them. One given by DNS name is checked when it is dialed.
+    fn static_peers_outside_allowed_subnets(&self) -> Vec<&PeerAddr> {
         let allowed_subnets = AllowedSubnets::from(self.allowed_subnets.clone());
-        self.static_peers.iter().any(|peer| {
-            ConnectionGater::ip_from_addr(peer.addr())
-                .is_some_and(|ip| !allowed_subnets.allows(&ip))
-        })
+        self.static_peers
+            .iter()
+            .filter(|peer| {
+                ConnectionGater::ip_from_addr(peer.addr())
+                    .is_some_and(|ip| !allowed_subnets.allows(&ip))
+            })
+            .collect()
     }
 
     /// Returns the private key as specified in the raw cli flag or via file path.
@@ -949,7 +960,7 @@ mod tests {
     }
 
     /// Returns the peering warnings for these P2P flags on the chain with `chain_id`.
-    fn peering_warnings_on(chain_id: u64, args: &[&str]) -> Vec<&'static str> {
+    fn peering_warnings_on(chain_id: u64, args: &[&str]) -> Vec<String> {
         let args = MockCommand::parse_from(std::iter::once("test").chain(args.iter().copied()));
         args.p2p.peering_warnings(chain_id)
     }
@@ -1256,8 +1267,9 @@ mod tests {
         );
     }
 
-    /// The node warns about a static peer outside the allowed subnets, which gossip never connects
-    /// with. One given by DNS name can't be checked before it is resolved.
+    /// The node warns about the static peers outside the allowed subnets, which gossip never
+    /// connects with, and lists only those. One given by DNS name can't be checked before it is
+    /// resolved.
     #[rstest]
     #[case::outside("/ip4/192.168.0.1", &["10.0.0.0/8"], true)]
     #[case::inside("/ip4/10.0.0.1", &["10.0.0.0/8"], false)]
@@ -1270,13 +1282,23 @@ mod tests {
         #[case] warns: bool,
     ) {
         let static_peer = format!("{host}/tcp/9222/p2p/{}", PeerId::random());
-        let mut args = vec!["--p2p.static-peers", static_peer.as_str()];
+        let inside_peer = format!("/ip4/10.0.0.2/tcp/9222/p2p/{}", PeerId::random());
+        let static_peers = format!("{static_peer},{inside_peer}");
+        let mut args = vec!["--p2p.static-peers", static_peers.as_str()];
         for subnet in allowed_subnets {
             args.extend(["--p2p.netrestrict", subnet]);
         }
         let warnings = peering_warnings_on(OP_MAINNET_CHAIN_ID, &args);
-        let warned = warnings.iter().any(|w| w.contains("static peers are outside"));
-        assert_eq!(warned, warns, "{warnings:?}");
+        let listed: Vec<_> =
+            warnings.iter().filter(|w| w.contains("static peers are outside")).collect();
+        if warns {
+            assert!(
+                matches!(listed.as_slice(), [w] if w.contains(&static_peer) && !w.contains(&inside_peer)),
+                "{warnings:?}"
+            );
+        } else {
+            assert!(listed.is_empty(), "{warnings:?}");
+        }
     }
 
     /// With allowed subnets, the node points out that discovery uses only public addresses unless
