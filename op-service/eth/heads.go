@@ -2,9 +2,9 @@ package eth
 
 import (
 	"context"
-	"fmt"
 	"time"
 
+	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -19,6 +19,7 @@ type NewHeadSource interface {
 }
 
 // WatchHeadChanges wraps a new-head subscription from NewHeadSource to feed the given Tracker.
+// src must only deliver headers that pass [CheckHeader], as sources.EthClient does.
 // The ctx is only used to create the subscription, and does not affect the returned subscription.
 func WatchHeadChanges(ctx context.Context, src NewHeadSource, fn HeadSignalFn) (ethereum.Subscription, error) {
 	headChanges := make(chan *types.Header, 10)
@@ -44,10 +45,12 @@ func WatchHeadChanges(ctx context.Context, src NewHeadSource, fn HeadSignalFn) (
 		for {
 			select {
 			case header := <-headChanges:
-				if err := CheckHeader(header); err != nil {
-					return fmt.Errorf("invalid new head: %w", err)
-				}
-				fn(eventsCtx, *BlockRefFromHeader(header))
+				fn(eventsCtx, L1BlockRef{
+					Hash:       header.Hash(),
+					Number:     bigs.Uint64Strict(header.Number),
+					ParentHash: header.ParentHash,
+					Time:       header.Time,
+				})
 			case <-eventsCtx.Done():
 				return nil
 			case err := <-sub.Err(): // if the underlying subscription fails, stop
