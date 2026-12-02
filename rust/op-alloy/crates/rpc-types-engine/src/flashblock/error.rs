@@ -10,9 +10,6 @@ pub enum OpFlashblockError {
     /// should contain a base payload.
     #[error("Unexpected base payload for non-initial flashblock")]
     UnexpectedBasePayload,
-    /// The delta field is required for flashblocks but was not provided.
-    #[error("Missing delta for flashblock")]
-    MissingDelta,
     /// The flashblock index is invalid or out of expected range.
     #[error("Invalid index for flashblock")]
     InvalidIndex,

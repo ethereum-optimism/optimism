@@ -162,15 +162,6 @@ pub enum PipelineError {
     /// [`ChannelProvider`]: crate::stages::ChannelProvider
     #[error("The channel provider is empty")]
     ChannelProviderEmpty,
-    /// The channel has already been fully processed by the [`ChannelAssembler`] stage.
-    ///
-    /// This error indicates an attempt to reprocess a channel that has already
-    /// been assembled and consumed. It suggests a logic error in channel tracking
-    /// or an attempt to double-process the same channel data.
-    ///
-    /// [`ChannelAssembler`]: crate::stages::ChannelAssembler
-    #[error("Channel already built")]
-    ChannelAlreadyBuilt,
     /// Failed to locate the requested channel in the [`ChannelProvider`].
     ///
     /// This error occurs when attempting to access a specific channel that

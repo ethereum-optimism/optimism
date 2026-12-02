@@ -21,7 +21,6 @@ reth-optimism-primitives.workspace = true
 reth-optimism-forks.workspace = true
 reth-node-builder.workspace = true
 reth-node-core.workspace = true
-reth-db.workspace = true
 
 op-version.workspace = true
 kona-node.workspace = true

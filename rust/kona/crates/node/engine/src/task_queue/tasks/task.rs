@@ -38,6 +38,10 @@ pub enum EngineTaskErrorSeverity {
     /// the engine keeps running.
     #[display("skip")]
     Skip,
+    /// The task waits for the execution layer, which it left unchanged. It returns to the queue in
+    /// its place, so higher-priority tasks run before its retry.
+    #[display("wait")]
+    Wait,
     /// The task moved the local-safe head back, so derivation restarts from it. The task is done.
     #[display("rederive")]
     Rederive,

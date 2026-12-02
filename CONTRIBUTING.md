@@ -235,14 +235,16 @@ The scope names the component, subsystem, or area the change touches — for exa
 
 #### Breaking changes
 
-Scoped Commits leaves project-specific metadata up to each project. In this repository, append `!` to the complete scope list when a change breaks compatibility for downstream users or operators and needs a prominent release-note callout:
+Scoped Commits leaves project-specific metadata up to each project. In this repository, append `!` to the complete scope list when a change to a binary we release requires its operators or RPC users to act before upgrading, and so needs a prominent release-note callout:
 
 ```
 op-node!: remove the legacy sync mode
 op-node,op-batcher!: require authenticated control-plane RPC
 ```
 
-This includes changes that require downstream action, such as removing or renaming a public API, CLI flag, configuration field, RPC behavior, or wire/data format. Do not mark an internal refactor that requires no downstream action.
+This covers changes to how a released binary is run or talked to: removing or renaming a CLI flag, environment variable, configuration field or metric, changing RPC behavior, or changing an on-disk or wire format.
+
+Changes to the Go packages and Rust crates that other code imports are not breaking for this purpose, even when they remove or rename exported symbols. Neither are internal refactors or changes to tests, devstack or CI. Such changes take no `!` and need no `BREAKING CHANGE:` paragraph.
 
 The `!` makes the change discoverable in the commit log and generated release notes. In the PR description and commit body, also add a paragraph beginning with `BREAKING CHANGE:` that identifies the affected users, explains what breaks, and provides the migration path. The marker is the signal; this paragraph supplies the release-note content.
 

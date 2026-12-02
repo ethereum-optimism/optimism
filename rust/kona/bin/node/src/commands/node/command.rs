@@ -479,8 +479,16 @@ impl NodeCommand {
         }
     }
 
-    /// Get the L2 rollup config, either from a file or the superchain registry.
+    /// Get the L2 rollup config, either from a file or the superchain registry, with the fork
+    /// override flags applied. Fails if the resulting forks are out of order, as op-node does.
     pub fn get_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
+        let cfg = args.apply_overrides(self.load_l2_config(args)?);
+        cfg.check_fork_order().context("Invalid hardfork schedule")?;
+        Ok(cfg)
+    }
+
+    /// Loads the L2 rollup config, either from a file or the superchain registry.
+    fn load_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
         match &self.l2_config_file {
             Some(path) => {
                 debug!("Loading l2 config from file: {:?}", path);

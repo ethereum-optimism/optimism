@@ -44,7 +44,7 @@ tracing.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tower = { workspace = true, features = ["util"], optional = true }
-derive_more = { workspace = true, features = ["display", "deref", "from_str", "constructor"] }
+derive_more = { workspace = true, features = ["display", "deref", "constructor"] }
 serde_json.workspace = true
 
 # metrics

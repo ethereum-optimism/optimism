@@ -142,13 +142,6 @@ impl<N: NodePrimitives> PendingStateRegistry<N> {
         self.by_block_hash.get(&parent_hash)
     }
 
-    /// Clears all pending state.
-    pub fn clear(&mut self) {
-        self.by_block_hash.clear();
-        self.insertion_order.clear();
-        self.latest_block_hash = None;
-    }
-
     /// Returns the current pending state, if any.
     pub fn current(&self) -> Option<&PendingBlockState<N>> {
         self.latest_block_hash.and_then(|hash| self.by_block_hash.get(&hash))
@@ -209,27 +202,6 @@ mod tests {
 
         // Different parent hash should return None
         assert!(registry.get_state_for_parent(B256::repeat_byte(2)).is_none());
-    }
-
-    #[test]
-    fn test_registry_clear() {
-        let mut registry = TestRegistry::new();
-
-        let parent_hash = B256::repeat_byte(0);
-        let state = PendingBlockState {
-            block_hash: B256::repeat_byte(1),
-            block_number: 100,
-            parent_hash,
-            canonical_anchor_hash: parent_hash,
-            execution_outcome: Arc::new(BlockExecutionOutput::default()),
-            cached_reads: CachedReads::default(),
-            sealed_header: None,
-        };
-        registry.record_build(state);
-        assert!(registry.current().is_some());
-
-        registry.clear();
-        assert!(registry.current().is_none());
     }
 
     #[test]

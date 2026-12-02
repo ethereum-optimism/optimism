@@ -390,12 +390,6 @@ impl RollupConfig {
         }
     }
 
-    /// Returns the [`HardForkConfig`] using [`RollupConfig`] timestamps.
-    #[deprecated(since = "0.1.0", note = "Use the `hardforks` field instead.")]
-    pub const fn hardfork_config(&self) -> HardForkConfig {
-        self.hardforks
-    }
-
     /// Computes the absolute L2 block number that a timestamp falls in.
     ///
     /// The computation uses floor division. A timestamp between two blocks therefore resolves

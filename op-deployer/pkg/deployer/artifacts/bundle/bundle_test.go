@@ -323,7 +323,7 @@ contract DepScript {
 	cl.Stdout = io.Discard
 	cl.Stderr = io.Discard
 	cl.FsPermissions = []forge.FsPermission{}
-	_, _, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
+	_, err := cl.RunScript(ctx, "script/Dep.s.sol:DepScript", "run(bytes)", nil)
 	require.NoError(t, err)
 }
 
@@ -388,7 +388,7 @@ contract AScript {
 	cl.Stdout = io.Discard
 	cl.Stderr = io.Discard
 	cl.FsPermissions = []forge.FsPermission{}
-	_, _, err := cl.RunScript(ctx, "script/A.s.sol:AScript", "run(bytes)", nil)
+	_, err := cl.RunScript(ctx, "script/A.s.sol:AScript", "run(bytes)", nil)
 	require.NoError(t, err)
 }
 

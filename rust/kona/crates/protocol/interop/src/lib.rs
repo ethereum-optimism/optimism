@@ -23,7 +23,7 @@ mod errors;
 pub use errors::{MessageGraphError, MessageGraphResult, SuperRootError, SuperRootResult};
 
 mod root;
-pub use root::{ChainRootInfo, OutputRootWithChain, SuperRoot, SuperRootOutput};
+pub use root::{OutputRootWithChain, SuperRoot};
 
 mod message;
 pub use message::{

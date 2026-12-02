@@ -45,9 +45,6 @@ pub enum RemoteSignerError {
     /// JSON serialization error
     #[error("JSON serialization error: {0}")]
     JsonError(#[from] serde_json::Error),
-    /// Failed to ping signer
-    #[error("Failed to ping signer: {0}")]
-    PingError(alloy_transport::TransportError),
     /// Invalid signature hex encoding
     #[error("Invalid signature hex encoding: {0}")]
     InvalidSignatureHex(alloy_primitives::hex::FromHexError),

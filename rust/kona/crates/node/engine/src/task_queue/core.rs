@@ -54,8 +54,9 @@ impl Ord for QueuedTask {
 /// Tasks within the queue are also considered fallible. If they fail with a temporary error,
 /// they are not popped from the queue, the error is returned, and they are retried on the
 /// next call to [`Engine::drain`], before any task enqueued meanwhile but an undo. A task that
-/// fails with a flush error has already replaced its block, so it is popped before the error is
-/// returned.
+/// fails with a wait error, waiting for the execution layer, returns to the queue in its place
+/// instead, so higher-priority tasks enqueued since run before its retry. A task that fails with a
+/// flush error has already replaced its block, so it is popped before the error is returned.
 ///
 /// A task that waits for a cross-chain verifier's denied blocks, the derived import of a node
 /// that has not heard them yet, is set aside instead, so it holds up nothing else: sequencing and
@@ -70,9 +71,9 @@ pub struct Engine {
     tasks: BinaryHeap<QueuedTask>,
     next_sequence: u64,
     /// Preserve the task being retried ahead of newly enqueued work: it may have already
-    /// performed part of an Engine API operation. An undo still goes first: the task may have
-    /// been made for the derivation the undo abandons, and an undo that moves nothing leaves the
-    /// task to its retry.
+    /// performed part of an Engine API operation. A task that waits for the execution layer
+    /// returns to the queue instead. An undo still goes first: the task may have been made for the
+    /// derivation the undo abandons, and an undo that moves nothing leaves the task to its retry.
     active: Option<QueuedTask>,
     /// The tasks set aside until the verifier's denied blocks arrive.
     waiting: Vec<EngineTask>,
@@ -291,37 +292,44 @@ impl Engine {
 
     /// Attempts to drain the queue by executing all [`EngineTask`]s in-order. If any task returns
     /// an error along the way, the error is returned and the task is not popped from the queue (in
-    /// case it must be retried), unless it is a flush or skip error.
+    /// case it must be retried), unless it is a flush or skip error. A task that returns a wait
+    /// error goes back into the queue.
     pub async fn drain(&mut self) -> Result<(), EngineTaskErrors> {
         // Drain tasks in order of priority, halting on errors for a retry to be attempted.
         loop {
             if self.active.is_none() {
                 self.active = self.tasks.pop();
             }
-            let Some(queued) = &self.active else { break };
-            let result = queued.task.execute(&mut self.state).await;
+            let Some(active) = &self.active else { break };
+            let result = active.task.execute(&mut self.state).await;
 
-            if let Err(err) = &result &&
-                err.severity() == EngineTaskErrorSeverity::Waiting
-            {
-                debug!(target: "engine", %err, "Setting a task aside until the denied blocks arrive");
-                self.waiting.extend(self.active.take().map(|queued| queued.task));
-                continue;
-            }
-
-            // A flush reports that the task replaced its block with a deposits-only block, so the
-            // task is done; retrying it would replace that block again. A skip reports a task that
-            // no longer applies, so retrying it cannot succeed either. A rederive reports that the
-            // task moved the local-safe head back, which is done too.
-            if let Err(err) = &result &&
-                !matches!(
-                    err.severity(),
+            if let Err(err) = &result {
+                match err.severity() {
+                    // A task waiting for the denied blocks is set aside, so it holds up nothing
+                    // else until they arrive.
+                    EngineTaskErrorSeverity::Waiting => {
+                        debug!(target: "engine", %err, "Setting a task aside until the denied blocks arrive");
+                        self.waiting.extend(self.active.take().map(|queued| queued.task));
+                        continue;
+                    }
+                    // A task waiting for the execution layer left it unchanged, so it need not
+                    // stay ahead of new work. Its sequence keeps its place among tasks of its kind.
+                    EngineTaskErrorSeverity::Wait => {
+                        self.tasks.extend(self.active.take());
+                        return result;
+                    }
+                    // A flush reports that the task replaced its block with a deposits-only block,
+                    // so the task is done; retrying it would replace that block again. A skip
+                    // reports a task that no longer applies, so retrying it cannot succeed either.
+                    // A rederive reports that the task moved the local-safe head back, which is
+                    // done too.
                     EngineTaskErrorSeverity::Flush |
-                        EngineTaskErrorSeverity::Skip |
-                        EngineTaskErrorSeverity::Rederive
-                )
-            {
-                return result;
+                    EngineTaskErrorSeverity::Skip |
+                    EngineTaskErrorSeverity::Rederive => {}
+                    EngineTaskErrorSeverity::Critical |
+                    EngineTaskErrorSeverity::Reset |
+                    EngineTaskErrorSeverity::Temporary => return result,
+                }
             }
 
             self.publish_state();
@@ -404,14 +412,18 @@ impl EngineResetError {
         match self {
             // After a restore the execution layer holds the engine's chain, and retrying gives it
             // time to make that chain canonical. A missing block at the finalized height means
-            // the execution layer answered inconsistently. A missing L1 block below the head means
-            // a lagging backend that may catch up, and any other L1 failure is an RPC failure.
+            // the execution layer answered inconsistently, and a missing L2 block can follow an
+            // execution layer restart. A missing L1 block below the head means a lagging backend
+            // that may catch up, and any other L1 failure is an RPC failure. Every other
+            // sync-start error is data that cannot be right, which stops the node so that the
+            // operator fixes the RPC.
             Self::FinalityNotRestored(_) |
             Self::SyncStart(
                 SyncStartError::FinalizedHeightUnavailable(_) |
                 SyncStartError::RpcError(_) |
                 SyncStartError::L1(_) |
-                SyncStartError::L1BlockMissing { .. },
+                SyncStartError::L1BlockMissing { .. } |
+                SyncStartError::BlockNotFound(_),
             ) |
             Self::SafeLabelLookup(_) => true,
             Self::SyncStart(_) => false,
@@ -428,15 +440,17 @@ mod recovery_tests {
         NoopBlockSink,
         test_utils::{
             RpcMock, TestAttributesBuilder, TestEngineStateBuilder, expect_sync_start,
-            expect_sync_start_walk, test_block_info, test_engine_client, test_l2_chain,
-            test_rpc_block,
+            expect_sync_start_walk, test_block_info, test_engine_client, test_l2_block,
+            test_l2_chain, test_rpc_block,
         },
     };
+    use alloy_eips::BlockNumHash;
     use alloy_primitives::B256;
     use alloy_rpc_types_engine::{
         BlobsBundleV1, ExecutionPayloadV1, ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated,
         PayloadId, PayloadStatus, PayloadStatusEnum,
     };
+    use kona_protocol::FromBlockError;
     use op_alloy_consensus::OpBlock;
     use op_alloy_rpc_types_engine::{OpExecutionPayloadEnvelope, OpExecutionPayloadEnvelopeV3};
 
@@ -798,6 +812,35 @@ mod recovery_tests {
             PayloadStatusEnum::Valid,
         );
         expect_sync_start_walk(&l1, &l2, &el.canonical[1], &el.canonical[3], true, &[]);
+        // A block without its L1 info deposit cannot be right, unlike a missing block.
+        let mut undecodable = crate::test_utils::TestRpcBlock::default();
+        undecodable.header.inner.number = 2;
+        l2.expect("eth_getBlockByHash", Some(undecodable));
+
+        let error = reset_from(initial, client).await.unwrap_err();
+
+        assert!(
+            matches!(error, EngineResetError::SyncStart(SyncStartError::FromBlock(_))),
+            "got {error:?}"
+        );
+        assert!(!error.is_temporary());
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A block missing on the walk after a restore, as an execution layer that restarted can have
+    /// lost it, keeps the reset retried.
+    #[tokio::test]
+    async fn missing_block_after_a_restore_is_retried() {
+        let el = ForkedExecutionLayer::new();
+        let initial = el.engine_state();
+        let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
+        el.expect_walk_on_fork(&l1, &l2);
+        l2.expect_forkchoice_updated(
+            initial.sync_state.create_forkchoice_state(),
+            PayloadStatusEnum::Valid,
+        );
+        expect_sync_start_walk(&l1, &l2, &el.canonical[1], &el.canonical[3], true, &[]);
         l2.expect("eth_getBlockByHash", None::<crate::test_utils::TestRpcBlock>);
 
         let error = reset_from(initial, client).await.unwrap_err();
@@ -806,17 +849,37 @@ mod recovery_tests {
             matches!(error, EngineResetError::SyncStart(SyncStartError::BlockNotFound(_))),
             "got {error:?}"
         );
-        assert!(!error.is_temporary());
+        assert!(error.is_temporary());
         l1.assert_finished();
         l2.assert_finished();
     }
 
-    /// A reset retries the sync-start errors that a lagging or briefly inconsistent provider
-    /// causes, and stops the node on the others.
+    /// A reset retries the sync-start errors that a lagging, restarted or briefly inconsistent
+    /// provider causes, and stops the node on data that cannot be right.
     #[rstest::rstest]
     #[case::finalized_height_unavailable(SyncStartError::FinalizedHeightUnavailable(2), true)]
     #[case::l1_block_missing(SyncStartError::L1BlockMissing { number: 2, l1_head: 3 }, true)]
-    #[case::block_not_found(SyncStartError::BlockNotFound(2u64.into()), false)]
+    #[case::l2_block_not_found(SyncStartError::BlockNotFound(2u64.into()), true)]
+    #[case::l2_genesis_missing(SyncStartError::L2GenesisMissing(2), false)]
+    #[case::invalid_l1_genesis(
+        SyncStartError::InvalidL1GenesisHash(B256::ZERO, B256::repeat_byte(1)),
+        false
+    )]
+    #[case::too_deep_reorg(
+        SyncStartError::TooDeepReorg { unsafe_head: 1, previous_unsafe_head: 100 },
+        false
+    )]
+    #[case::mismatched_finalized(
+        SyncStartError::MismatchedFinalizedBlock {
+            finalized: BlockNumHash { number: 2, hash: B256::ZERO },
+            walked: BlockNumHash { number: 2, hash: B256::repeat_byte(1) },
+        },
+        false
+    )]
+    #[case::undecodable_l2_block(
+        SyncStartError::FromBlock(FromBlockError::MissingL1InfoDeposit(B256::ZERO)),
+        false
+    )]
     fn sync_start_errors_a_reset_retries(
         #[case] error: SyncStartError,
         #[case] is_temporary: bool,
@@ -1077,6 +1140,75 @@ mod recovery_tests {
         assert_eq!(state_rx.borrow().applied_epoch, Some(epoch));
         assert_eq!(state_rx.borrow().sync_state.local_safe_head(), finalized);
         assert_eq!(*origin_rx.borrow(), if moving { None } else { origin });
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    // A waiting task goes back into the queue in its place. An unsafe import enqueued during the
+    // wait runs before its retry, while a later consolidation and a finalization stay behind it:
+    // the scripted replies fix that order, and either of those two would look up another block.
+    #[tokio::test]
+    async fn waiting_task_yields_to_higher_priority_tasks_only() {
+        let config = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(config.clone());
+        let client = Arc::new(client);
+        let safe_head = test_block_info(9);
+        let state = TestEngineStateBuilder::new()
+            .with_unsafe_head(test_block_info(20))
+            .with_safe_head(safe_head)
+            .with_finalized_head(test_block_info(0))
+            .build();
+        let (state_tx, _state_rx) = tokio::sync::watch::channel(state);
+        let mut engine = Engine::new(state, state_tx);
+        engine.enqueue(EngineTask::Finalize(Box::new(FinalizeTask::new(
+            client.clone(),
+            config.clone(),
+            FinalizeBlockId::ByNumber(5),
+        ))));
+        engine.enqueue(EngineTask::Consolidate(Box::new(ConsolidateTask::new(
+            client.clone(),
+            config.clone(),
+            ConsolidateInput::Attributes(Box::new(
+                TestAttributesBuilder::new().with_parent(safe_head).build(),
+            )),
+            Arc::new(NoopBlockSink),
+        ))));
+        let syncing =
+            ForkchoiceUpdated::new(PayloadStatus::from_status(PayloadStatusEnum::Syncing));
+        l2.expect_block_by_number(10, None);
+        l2.expect("engine_forkchoiceUpdatedV3", &syncing);
+
+        let error = engine.drain().await.unwrap_err();
+
+        assert_eq!(error.severity(), EngineTaskErrorSeverity::Wait, "got {error:?}");
+        assert_eq!(engine.len(), 2);
+
+        engine.enqueue(EngineTask::Consolidate(Box::new(ConsolidateTask::new(
+            client.clone(),
+            config.clone(),
+            ConsolidateInput::Attributes(Box::new(
+                TestAttributesBuilder::new().with_parent(test_block_info(10)).build(),
+            )),
+            Arc::new(NoopBlockSink),
+        ))));
+        let unsafe_block = test_l2_block(21, Default::default(), 0);
+        engine.enqueue(EngineTask::Insert(Box::new(InsertTask::new(
+            client,
+            config,
+            OpExecutionPayloadEnvelope::V1(ExecutionPayloadV1::from_block_slow(&unsafe_block)),
+            false,
+            Arc::new(NoopBlockSink),
+        ))));
+        l2.expect("engine_newPayloadV2", PayloadStatus::from_status(PayloadStatusEnum::Syncing));
+        l2.expect("engine_forkchoiceUpdatedV3", &syncing);
+        l2.expect_block_by_number(10, None);
+        l2.expect("engine_forkchoiceUpdatedV3", &syncing);
+
+        let error = engine.drain().await.unwrap_err();
+
+        assert_eq!(error.severity(), EngineTaskErrorSeverity::Wait, "got {error:?}");
+        assert_eq!(engine.len(), 3);
+        assert_eq!(engine.state().sync_state.unsafe_head().block_info.number, 21);
         l1.assert_finished();
         l2.assert_finished();
     }

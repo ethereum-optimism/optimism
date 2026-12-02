@@ -150,15 +150,28 @@ async fn invalid_forkchoice_resets_and_resumes(#[case] rebuild: bool, #[case] ho
     tasks.abort_all();
 }
 
-/// Both L1 and L2 outages during a reset must retain the original request and finish it
-/// after recovery, without a new reset request or L1 head to wake the actor.
+/// How the first reset attempt fails.
+#[derive(Debug, Clone, Copy)]
+enum ResetFailure {
+    /// The L1 RPC fails.
+    L1Error,
+    /// The L2 execution layer's RPC fails.
+    L2Error,
+    /// The L2 execution layer has no `latest` block, as after a restart that lost its blocks.
+    L2MissingBlock,
+}
+
+/// L1 and L2 outages, and an execution layer that lost its blocks, during a reset must retain the
+/// original request and finish it after recovery, without a new reset request or L1 head to wake
+/// the actor.
 #[rstest::rstest]
-#[case(true, Duration::ZERO)]
-#[case(false, Duration::ZERO)]
-#[case(false, Duration::from_secs(4))]
+#[case(ResetFailure::L1Error, Duration::ZERO)]
+#[case(ResetFailure::L2Error, Duration::ZERO)]
+#[case(ResetFailure::L2Error, Duration::from_secs(4))]
+#[case(ResetFailure::L2MissingBlock, Duration::ZERO)]
 #[tokio::test(start_paused = true)]
 async fn admin_reset_recovers_and_completes_original_request(
-    #[case] l1_failure: bool,
+    #[case] failure: ResetFailure,
     #[case] read_delay: Duration,
 ) {
     let block: <op_alloy_network::Optimism as alloy_provider::Network>::BlockResponse =
@@ -169,13 +182,24 @@ async fn admin_reset_recovers_and_completes_original_request(
     let config = Arc::new(config);
     let (client, l1, l2) = test_engine_client(config.clone());
     let client = Arc::new(client);
-    if l1_failure {
-        for tag in ["finalized", "safe", "latest"] {
-            l2.expect_params("eth_getBlockByNumber", serde_json::json!([tag, true]), &block);
+    match failure {
+        ResetFailure::L1Error => {
+            for tag in ["finalized", "safe", "latest"] {
+                l2.expect_params("eth_getBlockByNumber", serde_json::json!([tag, true]), &block);
+            }
+            l1.expect_error("eth_getBlockByNumber");
         }
-        l1.expect_error("eth_getBlockByNumber");
-    } else {
-        l2.expect_error("eth_getBlockByNumber");
+        ResetFailure::L2Error => l2.expect_error("eth_getBlockByNumber"),
+        ResetFailure::L2MissingBlock => {
+            for tag in ["finalized", "safe"] {
+                l2.expect_params("eth_getBlockByNumber", serde_json::json!([tag, true]), &block);
+            }
+            l2.expect_params(
+                "eth_getBlockByNumber",
+                serde_json::json!(["latest", true]),
+                None::<<op_alloy_network::Optimism as alloy_provider::Network>::BlockResponse>,
+            );
+        }
     }
     let (derivation_tx, mut derivation_rx) = mpsc::channel(1);
     // Derivation waits for the reset reply and cannot drain its full queue until then.

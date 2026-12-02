@@ -49,7 +49,7 @@ llvm-cov-tests:
   # collect coverage of `just test` and `just test-custom-embeds`
   cargo llvm-cov nextest --no-report --locked --workspace \
     --all-features \
-    --exclude kona-node --exclude kona-p2p --exclude kona-sources \
+    --exclude kona-node --exclude kona-sources \
     --ignore-run-fail -E '!test(test_online)'
 
   cargo llvm-cov nextest --no-report --locked \

@@ -31,7 +31,6 @@
 //! - **Versions** - Engine API version selection via [`EngineForkchoiceVersion`],
 //!   [`EngineNewPayloadVersion`], [`EngineGetPayloadVersion`]
 //! - **Attributes** - Payload attribute validation via [`AttributesMatch`]
-//! - **Kinds** - Engine client type identification via [`EngineKind`]
 //! - **Metrics** - Optional Prometheus metrics collection via [`Metrics`]
 
 #[macro_use]
@@ -74,9 +73,6 @@ mod state;
 pub use state::{
     EngineState, EngineSyncState, EngineSyncStateUpdate, FinalityViolation, SafeLabel,
 };
-
-mod kinds;
-pub use kinds::EngineKind;
 
 mod metrics;
 pub use metrics::Metrics;
