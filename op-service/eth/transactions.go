@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum/go-ethereum/common"
@@ -18,7 +19,11 @@ type L1Client interface {
 
 // checkRecentTxsAttempts bounds how often CheckRecentTxs restarts its search after observing a
 // reorg.
-const checkRecentTxsAttempts = 3
+const checkRecentTxsAttempts = 10
+
+// checkRecentTxsRetryDelay is the pause before CheckRecentTxs restarts its search, so that
+// load-balanced L1 backends a block apart get time to agree on the head.
+var checkRecentTxsRetryDelay = time.Second
 
 var errNonceReorg = errors.New("nonce inconsistent with the head nonce, likely due to a reorg")
 
@@ -32,7 +37,14 @@ func CheckRecentTxs(
 	depth int,
 	addr common.Address,
 ) (blockNum uint64, found bool, err error) {
-	for range checkRecentTxsAttempts {
+	for attempt := range checkRecentTxsAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, false, errors.Join(err, ctx.Err())
+			case <-time.After(checkRecentTxsRetryDelay):
+			}
+		}
 		blockNum, found, err = checkRecentTxs(ctx, l1, depth, addr)
 		if !errors.Is(err, errNonceReorg) {
 			return blockNum, found, err

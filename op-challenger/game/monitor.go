@@ -162,7 +162,9 @@ func (m *gameMonitor) resubscribeFunction() event.ResubscribeErrFunc {
 	// The ctx is cancelled as soon as the subscription is returned,
 	// but is only used to create the subscription, and does not affect the returned subscription.
 	return func(ctx context.Context, err error) (event.Subscription, error) {
-		if err != nil {
+		if errors.Is(err, eth.ErrInvalidHead) {
+			m.logger.Error("L1 RPC sent an invalid head, check the L1 RPC; resubscribing", "err", err)
+		} else if err != nil {
 			m.logger.Warn("resubscribing after failed L1 subscription", "err", err)
 		}
 		return eth.WatchHeadChanges(ctx, m.l1Source, m.onNewL1Head)

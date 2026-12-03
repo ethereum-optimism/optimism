@@ -2,6 +2,7 @@ package eth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 
 // HeadSignalFn is used as callback function to accept head-signals
 type HeadSignalFn func(ctx context.Context, sig L1BlockRef)
+
+// ErrInvalidHead is returned by a WatchHeadChanges subscription when the source sends a header that
+// fails CheckHeader.
+var ErrInvalidHead = errors.New("invalid new head")
 
 type NewHeadSource interface {
 	SubscribeNewHead(ctx context.Context, ch chan<- *types.Header) (ethereum.Subscription, error)
@@ -45,7 +50,7 @@ func WatchHeadChanges(ctx context.Context, src NewHeadSource, fn HeadSignalFn) (
 			select {
 			case header := <-headChanges:
 				if err := CheckHeader(header); err != nil {
-					return fmt.Errorf("invalid new head: %w", err)
+					return fmt.Errorf("%w: %w", ErrInvalidHead, err)
 				}
 				fn(eventsCtx, *BlockRefFromHeader(header))
 			case <-eventsCtx.Done():
