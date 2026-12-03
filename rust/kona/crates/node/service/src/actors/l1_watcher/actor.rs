@@ -25,13 +25,26 @@ pub struct L1Feed<BlockStream> {
 }
 
 impl<BlockStream: Stream<Item = BlockInfo> + Unpin> L1Feed<BlockStream> {
-    /// Publishes the next polled block. Cancel-safe: a block is published in the same poll that
-    /// yields it.
-    async fn publish_next(&mut self) -> Result<(), L1WatcherActorError<BlockInfo>> {
+    /// Publishes the next polled block and returns it. Cancel-safe: a block is published in the
+    /// same poll that yields it.
+    async fn publish_next(&mut self) -> Result<BlockInfo, L1WatcherActorError<BlockInfo>> {
         let block = self.blocks.next().await.ok_or(L1WatcherActorError::StreamEnded)?;
         self.latest.send_replace(Some(block));
-        Ok(())
+        Ok(block)
     }
+}
+
+/// The L1 labels the watcher follows. The fields are named so the head, safe and finalized feeds
+/// cannot be swapped by position.
+#[derive(Debug)]
+pub struct L1Feeds<BlockStream> {
+    /// The latest L1 block. Chain workers forward it to derivation as the new L1 head.
+    pub head: L1Feed<BlockStream>,
+    /// The L1 safe block, served as `safe_l1`.
+    pub safe: L1Feed<BlockStream>,
+    /// The L1 finalized block. Chain workers forward it to derivation, which finalizes L2 blocks
+    /// derived from it.
+    pub finalized: L1Feed<BlockStream>,
 }
 
 /// Observes L1 once, publishes the latest head, safe and finalized blocks, and distributes the
@@ -47,9 +60,7 @@ where
     Client: L1WatcherDerivationClient,
 {
     l1_provider: AlloyChainProvider,
-    head: L1Feed<BlockStream>,
-    safe: L1Feed<BlockStream>,
-    finalized: L1Feed<BlockStream>,
+    feeds: L1Feeds<BlockStream>,
     /// Moved into workers on the first step, so construction does not require a runtime.
     chains: Vec<L1WatcherChain<Client>>,
     workers: JoinSet<ChainExit>,
@@ -66,13 +77,11 @@ where
     /// Panics when there are no chains to serve.
     pub fn new(
         l1_provider: AlloyChainProvider,
-        head: L1Feed<BlockStream>,
-        safe: L1Feed<BlockStream>,
-        finalized: L1Feed<BlockStream>,
+        feeds: L1Feeds<BlockStream>,
         chains: Vec<L1WatcherChain<Client>>,
     ) -> Self {
         assert!(!chains.is_empty(), "the L1 watcher must serve at least one chain");
-        Self { l1_provider, head, safe, finalized, chains, workers: JoinSet::new() }
+        Self { l1_provider, feeds, chains, workers: JoinSet::new() }
     }
 }
 
@@ -87,8 +96,8 @@ where
     async fn step(&mut self) -> Result<(), Self::Error> {
         for chain in self.chains.drain(..) {
             let provider = self.l1_provider.clone();
-            let head = self.head.latest.subscribe();
-            let finalized = self.finalized.latest.subscribe();
+            let head = self.feeds.head.latest.subscribe();
+            let finalized = self.feeds.finalized.latest.subscribe();
             self.workers.spawn(async move {
                 let chain_id = chain.chain_id();
                 ChainExit { chain_id, result: chain.run(provider, head, finalized).await }
@@ -98,9 +107,18 @@ where
             return Err(L1WatcherActorError::StreamEnded);
         }
         tokio::select! {
-            result = self.head.publish_next() => result?,
-            result = self.safe.publish_next() => result?,
-            result = self.finalized.publish_next() => result?,
+            result = self.feeds.head.publish_next() => {
+                result?;
+            }
+            // op-node logs each new L1 safe and finalized block at info, too.
+            result = self.feeds.safe.publish_next() => {
+                let block = result?;
+                info!(target: "l1_watcher", number = block.number, hash = %block.hash, "New L1 safe block");
+            }
+            result = self.feeds.finalized.publish_next() => {
+                let block = result?;
+                info!(target: "l1_watcher", number = block.number, hash = %block.hash, "New L1 finalized block");
+            }
             Some(exit) = self.workers.join_next() => {
                 match exit {
                     Ok(exit) => error!(target: "l1_watcher", chain_id = exit.chain_id, result = ?exit.result, "Chain detached from L1 watcher"),

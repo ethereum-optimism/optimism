@@ -92,12 +92,17 @@ impl ChainHandles {
         *self.signer.borrow_and_update()
     }
 }
+/// The latest head, safe and finalized blocks the watcher publishes.
+struct Published {
+    head: watch::Receiver<Option<BlockInfo>>,
+    safe: watch::Receiver<Option<BlockInfo>>,
+    finalized: watch::Receiver<Option<BlockInfo>>,
+}
 struct Harness {
     heads: mpsc::Sender<BlockInfo>,
     safe: mpsc::Sender<BlockInfo>,
     finalized: mpsc::Sender<BlockInfo>,
-    /// The latest head, safe and finalized blocks the watcher publishes.
-    published: [watch::Receiver<Option<BlockInfo>>; 3],
+    published: Published,
     chains: Vec<ChainHandles>,
     tasks: JoinSet<Result<(), L1WatcherActorError<BlockInfo>>>,
     rpc: Arc<RpcState>,
@@ -134,9 +139,7 @@ impl Harness {
         let (finalized, finalized_published, finalized_feed) = feed();
         let mut actor = L1WatcherActor::new(
             provider(rpc.clone()),
-            head_feed,
-            safe_feed,
-            finalized_feed,
+            L1Feeds { head: head_feed, safe: safe_feed, finalized: finalized_feed },
             configs,
         );
         let mut tasks = JoinSet::new();
@@ -151,7 +154,11 @@ impl Harness {
             heads,
             safe,
             finalized,
-            published: [head_published, safe_published, finalized_published],
+            published: Published {
+                head: head_published,
+                safe: safe_published,
+                finalized: finalized_published,
+            },
             chains,
             tasks,
             rpc,
@@ -247,31 +254,16 @@ async fn publishes_head_safe_and_finalized_while_l1_reads_stall() {
     h.safe.send(head(8)).await.unwrap();
     h.finalized.send(head(7)).await.unwrap();
 
-    let [head_l1, safe_l1, finalized_l1] = &mut h.published;
+    let published = &mut h.published;
     time::timeout(Duration::from_secs(1), async {
-        safe_l1.wait_for(Option::is_some).await.unwrap();
-        finalized_l1.wait_for(Option::is_some).await.unwrap();
+        published.safe.wait_for(Option::is_some).await.unwrap();
+        published.finalized.wait_for(Option::is_some).await.unwrap();
     })
     .await
     .expect("published blocks waited on L1");
-    let config = Arc::new(RollupConfig::default());
-    let (engine, _l1, _l2) = kona_engine::test_utils::test_engine_client(config.clone());
-    let rpc = kona_rpc::RollupRpc::new(
-        "test".to_owned(),
-        config,
-        None,
-        watch::channel(kona_engine::EngineState::default()).1,
-        engine.query_client(),
-        kona_rpc::L1StateReceiver {
-            current_l1: watch::channel(None).1,
-            head_l1: head_l1.clone(),
-            safe_l1: safe_l1.clone(),
-            finalized_l1: finalized_l1.clone(),
-        },
-        None,
-    );
-    let status = kona_rpc::RollupNodeApiServer::op_sync_status(&rpc).await.unwrap();
-    assert_eq!([status.head_l1, status.safe_l1, status.finalized_l1], [head(9), head(8), head(7)]);
+    assert_eq!(*published.head.borrow(), Some(head(9)));
+    assert_eq!(*published.safe.borrow(), Some(head(8)));
+    assert_eq!(*published.finalized.borrow(), Some(head(7)));
 }
 
 #[tokio::test(start_paused = true)]

@@ -116,10 +116,10 @@ pub(crate) fn rpc_block(
     kona_engine::test_utils::rpc_l2_block(header, &Default::default())
 }
 
-/// L1 state in which derivation has reached `current_l1` and nothing else is published.
-pub(crate) fn l1_state_at(current_l1: Option<BlockInfo>) -> L1StateReceiver {
+/// L1 state in which nothing has been published yet, as before the first L1 poll returns.
+pub(crate) fn unpublished_l1_state() -> L1StateReceiver {
     L1StateReceiver {
-        current_l1: watch::channel(current_l1).1,
+        current_l1: watch::channel(None).1,
         head_l1: watch::channel(None).1,
         safe_l1: watch::channel(None).1,
         finalized_l1: watch::channel(None).1,

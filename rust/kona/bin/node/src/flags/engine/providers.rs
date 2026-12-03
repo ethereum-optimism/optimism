@@ -42,11 +42,11 @@ pub struct L1ClientArgs {
         env = "KONA_NODE_L1_SLOT_DURATION_OVERRIDE"
     )]
     pub l1_slot_duration_override: Option<u64>,
-    /// Interval in seconds between polls of the L1 finalized block.
+    /// Interval in seconds between polls of the L1 safe and finalized blocks.
     ///
-    /// A new finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can trail
-    /// L1 finality by up to this interval. op-node's flag of the same name has the same default
-    /// and also polls the L1 safe block.
+    /// It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be. A new
+    /// finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can also trail L1
+    /// finality by up to this interval. op-node's flag of the same name has the same default.
     #[arg(
         long,
         visible_alias = "l1.epoch-poll-interval",

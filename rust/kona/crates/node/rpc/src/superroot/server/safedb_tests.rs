@@ -3,8 +3,7 @@ use crate::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, SuperRootApiServer,
     SuperRootAtTimestampResponse,
     test_utils::{
-        BlockOutput, GENESIS_TIME, l1_block, l1_state_at, l2_block, recorded_query_client,
-        timestamp_of,
+        BlockOutput, GENESIS_TIME, l1_block, l2_block, recorded_query_client, timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -82,7 +81,7 @@ fn rpc(safe_db: Option<Arc<dyn SafeDb>>, timestamp: u64) -> SuperRootRpc {
     SuperRootRpc::new(
         recorded_query_client(config.clone(), block_output, record),
         state,
-        l1_state_at(Some(l1_block(CURRENT_L1))).current_l1,
+        tokio::sync::watch::channel(Some(l1_block(CURRENT_L1))).1,
         config,
         safe_db,
     )
@@ -248,7 +247,7 @@ async fn an_output_read_failure_returns_an_internal_error() {
     let rpc = SuperRootRpc::new(
         engine.query_client(),
         state,
-        l1_state_at(Some(l1_block(CURRENT_L1))).current_l1,
+        tokio::sync::watch::channel(Some(l1_block(CURRENT_L1))).1,
         config,
         database,
     );

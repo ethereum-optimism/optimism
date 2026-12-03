@@ -1,11 +1,12 @@
 //! Contains the [`RollupNode`] implementation.
 use crate::{
     ConductorClient, DelegateDerivationActor, DerivationActor, DerivationActorRequest,
-    DerivationError, EngineActor, EngineActorRequest, EngineConfig, L1Feed, L1OriginSelector,
-    L1WatcherActor, L1WatcherChain, NetworkActor, NetworkBuilder, NetworkConfig, NetworkHandler,
-    NodeActor, NodeMode, QueuedDerivationEngineClient, QueuedEngineDerivationClient,
-    QueuedL1WatcherDerivationClient, QueuedNetworkEngineClient, QueuedSequencerEngineClient,
-    RpcActor, SequencerActor, SequencerConfig, SignedPayload, SignerActor, SystemClock,
+    DerivationError, EngineActor, EngineActorRequest, EngineConfig, L1Feed, L1Feeds,
+    L1OriginSelector, L1WatcherActor, L1WatcherChain, NetworkActor, NetworkBuilder, NetworkConfig,
+    NetworkHandler, NodeActor, NodeMode, QueuedDerivationEngineClient,
+    QueuedEngineDerivationClient, QueuedL1WatcherDerivationClient, QueuedNetworkEngineClient,
+    QueuedSequencerEngineClient, RpcActor, SequencerActor, SequencerConfig, SignedPayload,
+    SignerActor, SystemClock,
     actors::{
         BlockStream, OriginPrefetcher, OriginPreparation, PreparedAttributesProvider,
         PreparedOriginProvider, QueuedUnsafePayloadGossipClient,
@@ -15,6 +16,7 @@ use crate::{
 use alloy_eips::BlockNumHash;
 use alloy_primitives::Address;
 use backon::{ExponentialBuilder, Retryable};
+use futures::Stream;
 use jsonrpsee::{
     RpcModule,
     http_client::{HttpClient, HttpClientBuilder},
@@ -67,7 +69,8 @@ pub struct L1Config {
     /// The node's L1 client. Every component holds a clone, so all share its caches and trust
     /// setting.
     pub provider: AlloyChainProvider,
-    /// How often the L1 finalized block is polled.
+    /// How often the L1 safe and finalized blocks are polled, which bounds how old `safe_l1` and
+    /// `finalized_l1` in `optimism_syncStatus` can be.
     pub epoch_poll_interval: Duration,
 }
 
@@ -313,45 +316,28 @@ impl RollupNode {
         Ok(l1_block_zero)
     }
 
-    /// Builds the L1 watcher actor along with its head, safe and finalized block streams.
+    /// Builds the L1 watcher actor over the feeds built by [`l1_feeds`].
     ///
     /// Unlike the other `build_*` helpers, this one returns `impl NodeActor` rather than a named
     /// type alias: the block-stream type produced by [`BlockStream::new_as_stream`] is
     /// `impl Stream`, so the resulting `L1WatcherActor` generic parameter cannot be written down.
     /// Using `impl Trait` here is intentional; the macro consumer only requires `NodeActor`.
-    fn build_l1_watcher(
+    fn build_l1_watcher<S>(
         &self,
         derivation_actor_request_tx: mpsc::Sender<DerivationActorRequest>,
         signer_tx: watch::Sender<Address>,
-        l1_head_updates_tx: watch::Sender<Option<BlockInfo>>,
-        l1_safe_tx: watch::Sender<Option<BlockInfo>>,
-        l1_finalized_tx: watch::Sender<Option<BlockInfo>>,
-    ) -> impl NodeActor<Error = crate::L1WatcherActorError<BlockInfo>> + 'static {
-        let poll = |label, interval| {
-            BlockStream::new_as_stream(self.l1_config.provider.clone(), label, interval)
-        };
-        let head = L1Feed {
-            blocks: poll(BlockLabel::Latest, Duration::from_secs(HEAD_STREAM_POLL_INTERVAL)),
-            latest: l1_head_updates_tx,
-        };
-        // The safe and finalized blocks change at most once per epoch; op-node polls them at the
-        // same interval.
-        let safe = L1Feed {
-            blocks: poll(BlockLabel::Safe, self.l1_config.epoch_poll_interval),
-            latest: l1_safe_tx,
-        };
-        let finalized = L1Feed {
-            blocks: poll(BlockLabel::Finalized, self.l1_config.epoch_poll_interval),
-            latest: l1_finalized_tx,
-        };
-
+        feeds: L1Feeds<S>,
+    ) -> impl NodeActor<Error = crate::L1WatcherActorError<BlockInfo>> + 'static
+    where
+        S: Stream<Item = BlockInfo> + Unpin + Send + 'static,
+    {
         let chain = L1WatcherChain::new(
             self.config.clone(),
             QueuedL1WatcherDerivationClient { derivation_actor_request_tx },
             signer_tx,
         );
 
-        L1WatcherActor::new(self.l1_config.provider.clone(), head, safe, finalized, vec![chain])
+        L1WatcherActor::new(self.l1_config.provider.clone(), feeds, vec![chain])
     }
 
     /// Builds the signer actor when the node is in sequencer mode; otherwise returns `None`.
@@ -570,20 +556,18 @@ impl RollupNode {
         // The unsafe block signer: the L1 watcher keeps it current from `SystemConfig`, starting
         // from the value read at startup.
         let (signer_tx, signer_rx) = watch::channel(self.p2p_config.unsafe_block_signer);
-        let (l1_head_updates_tx, l1_head_updates_rx) = watch::channel::<Option<BlockInfo>>(None);
-        let (l1_safe_tx, l1_safe_rx) = watch::channel::<Option<BlockInfo>>(None);
-        let (l1_finalized_tx, l1_finalized_rx) = watch::channel::<Option<BlockInfo>>(None);
         // The L1 block that derivation has reached, which the RPC serves as `current_l1`.
         let (derivation_origin_tx, derivation_origin_rx) =
             watch::channel::<Option<BlockInfo>>(None);
         // The L1 part of `optimism_syncStatus`. The RPC reads only what the L1 watcher and
         // derivation publish, so a status request never waits on L1.
-        let l1_state = L1StateReceiver {
-            current_l1: derivation_origin_rx,
-            head_l1: l1_head_updates_rx.clone(),
-            safe_l1: l1_safe_rx,
-            finalized_l1: l1_finalized_rx,
-        };
+        let (feeds, l1_state) = l1_feeds(
+            self.l1_config.provider.clone(),
+            self.l1_config.epoch_poll_interval,
+            derivation_origin_rx,
+        );
+        // Derivation and the sequencer follow the same L1 head the RPC serves.
+        let l1_head_updates_rx = l1_state.head_l1.clone();
 
         // ─── actor construction ─────────────────────────────────────────────────────────────
         let (engine_actor, l2_query_client, engine_state_rx) = self.build_engine_actor(
@@ -634,13 +618,7 @@ impl RollupNode {
             gossip_command_tx,
         );
 
-        let l1_watcher = self.build_l1_watcher(
-            derivation_actor_request_tx,
-            signer_tx,
-            l1_head_updates_tx,
-            l1_safe_tx,
-            l1_finalized_tx,
-        );
+        let l1_watcher = self.build_l1_watcher(derivation_actor_request_tx, signer_tx, feeds);
 
         let sequencing = self.build_sequencer(
             engine_actor_request_tx.clone(),
@@ -681,6 +659,33 @@ impl RollupNode {
     }
 }
 
+/// Polls L1 at the head, safe and finalized labels, and returns the L1 watcher's feeds together
+/// with the receivers of what they publish: the L1 part of `optimism_syncStatus`, with
+/// `current_l1` served from derivation's origin.
+///
+/// Each label is wired to its field here, in one place, so a swap is caught by this function's
+/// test rather than compiling silently.
+fn l1_feeds(
+    provider: AlloyChainProvider,
+    epoch_poll_interval: Duration,
+    current_l1: watch::Receiver<Option<BlockInfo>>,
+) -> (L1Feeds<impl Stream<Item = BlockInfo> + Unpin + Send + 'static>, L1StateReceiver) {
+    let feed = |label, interval| {
+        let (latest, published) = watch::channel(None);
+        let blocks = BlockStream::new_as_stream(provider.clone(), label, interval);
+        (L1Feed { blocks, latest }, published)
+    };
+    let (head, head_l1) = feed(BlockLabel::Latest, Duration::from_secs(HEAD_STREAM_POLL_INTERVAL));
+    // The safe and finalized blocks change at most once per epoch; op-node polls them at the same
+    // interval.
+    let (safe, safe_l1) = feed(BlockLabel::Safe, epoch_poll_interval);
+    let (finalized, finalized_l1) = feed(BlockLabel::Finalized, epoch_poll_interval);
+    (
+        L1Feeds { head, safe, finalized },
+        L1StateReceiver { current_l1, head_l1, safe_l1, finalized_l1 },
+    )
+}
+
 /// Builds the HTTP client the delegate derivation actor polls for the delegate's sync status.
 ///
 /// jsonrpsee accepts only `http` and `https` URLs, so any other scheme is a startup error.
@@ -694,7 +699,125 @@ fn build_derivation_delegate_client(url: &Url) -> Result<HttpClient, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_json_rpc::{RequestPacket, Response, ResponsePacket, ResponsePayload};
+    use alloy_rpc_client::ClientBuilder;
+    use alloy_transport::TransportError;
     use rstest::rstest;
+
+    /// An L1 whose latest, safe and finalized blocks are 30, 20 and 10, so a block names the label
+    /// it was polled at.
+    fn labelled_l1() -> AlloyChainProvider {
+        let transport =
+            tower::service_fn(|request: RequestPacket| -> alloy_transport::TransportFut<'static> {
+                Box::pin(async move {
+                    let RequestPacket::Single(request) = request else {
+                        panic!("unexpected batch")
+                    };
+                    let params: serde_json::Value =
+                        serde_json::from_str(request.params().unwrap().get()).unwrap();
+                    let result = match request.method() {
+                        "eth_getBlockByNumber" => {
+                            let number = match params[0].as_str().unwrap() {
+                                "latest" => 30,
+                                "safe" => 20,
+                                "finalized" => 10,
+                                label => panic!("unexpected label {label}"),
+                            };
+                            serde_json::to_string(&alloy_rpc_types_eth::Block::new(
+                                alloy_rpc_types_eth::Header::new(alloy_consensus::Header {
+                                    number,
+                                    ..Default::default()
+                                }),
+                                alloy_rpc_types_eth::BlockTransactions::<
+                                    alloy_rpc_types_eth::Transaction,
+                                >::Hashes(Vec::new()),
+                            ))
+                            .unwrap()
+                        }
+                        // The chain worker reads the unsafe block signer at each new head.
+                        "eth_getStorageAt" => {
+                            serde_json::to_string(&alloy_primitives::U256::ZERO).unwrap()
+                        }
+                        method => panic!("unexpected RPC {method}"),
+                    };
+                    Ok::<_, TransportError>(ResponsePacket::Single(Response {
+                        id: request.id().clone(),
+                        payload: ResponsePayload::Success(
+                            serde_json::value::RawValue::from_string(result).unwrap(),
+                        ),
+                    }))
+                })
+            });
+        kona_engine::test_utils::trusted_l1_provider(alloy_provider::RootProvider::new(
+            ClientBuilder::default().transport(transport, false),
+        ))
+    }
+
+    /// Each L1 label reaches its own `optimism_syncStatus` field, and derivation receives the head
+    /// and the finalized block as such. Swapping two feeds still compiles, so only this test
+    /// catches it.
+    #[tokio::test(start_paused = true)]
+    async fn l1_feeds_wire_each_label_to_its_field() {
+        let provider = labelled_l1();
+        let (derivation_tx, mut derivation_rx) = mpsc::channel(8);
+        let (signer_tx, _signer_rx) = watch::channel(Address::ZERO);
+        let (feeds, l1_state) =
+            l1_feeds(provider.clone(), Duration::from_secs(384), watch::channel(None).1);
+        let chain = L1WatcherChain::new(
+            Arc::new(RollupConfig::default()),
+            QueuedL1WatcherDerivationClient { derivation_actor_request_tx: derivation_tx },
+            signer_tx,
+        );
+        let mut watcher = L1WatcherActor::new(provider, feeds, vec![chain]);
+        let watcher = tokio::spawn(async move {
+            loop {
+                watcher.step().await.unwrap();
+            }
+        });
+
+        let (mut head, mut finalized) = (None, None);
+        while head.is_none() || finalized.is_none() {
+            match tokio::time::timeout(Duration::from_secs(1), derivation_rx.recv())
+                .await
+                .expect("derivation received no L1 update")
+                .unwrap()
+            {
+                DerivationActorRequest::ProcessL1HeadUpdateRequest(block) => head = Some(*block),
+                DerivationActorRequest::ProcessFinalizedL1Block(block) => finalized = Some(*block),
+                other => panic!("unexpected request {other:?}"),
+            }
+        }
+        assert_eq!(head.unwrap().number, 30);
+        assert_eq!(finalized.unwrap().number, 10);
+
+        let mut safe_l1 = l1_state.safe_l1.clone();
+        tokio::time::timeout(Duration::from_secs(1), safe_l1.wait_for(Option::is_some))
+            .await
+            .expect("the safe block was not published")
+            .unwrap();
+        let config = Arc::new(RollupConfig::default());
+        let (engine, _l1, _l2) = kona_engine::test_utils::test_engine_client(config.clone());
+        let rpc = RollupRpc::new(
+            "test".to_owned(),
+            config,
+            None,
+            watch::channel(EngineState::default()).1,
+            engine.query_client(),
+            l1_state,
+            None,
+        );
+        let status = rpc.op_sync_status().await.unwrap();
+        assert_eq!(
+            [
+                status.head_l1.number,
+                status.safe_l1.number,
+                status.finalized_l1.number,
+                status.current_l1_finalized.number,
+            ],
+            [30, 20, 10, 10]
+        );
+        watcher.abort();
+    }
 
     #[rstest]
     #[case::http("http://localhost:9545", true)]

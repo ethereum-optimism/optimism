@@ -1,5 +1,5 @@
 mod actor;
-pub use actor::{L1Feed, L1WatcherActor};
+pub use actor::{L1Feed, L1Feeds, L1WatcherActor};
 
 mod chain;
 pub use chain::L1WatcherChain;
