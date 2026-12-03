@@ -10025,7 +10025,11 @@ dependencies = [
  "evm2",
  "once_cell",
  "op-alloy-consensus",
+ "op-revm",
+ "proptest",
+ "revm",
  "rstest",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

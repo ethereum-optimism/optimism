@@ -31,8 +31,32 @@ once_cell = { workspace = true, features = ["alloc", "race"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+op-revm = { workspace = true, features = [
+	"std",
+	"optional_balance_check",
+	"optional_block_gas_limit",
+	"optional_eip3607",
+	"optional_fee_charge",
+	"optional_no_base_fee",
+] }
+# The reference precompiles run on the native crypto backends, and `bn` (substrate-bn) for
+# BN254, so that the default (pure-Rust) backends of `op-evm2` are compared against other
+# libraries. `--all-features` still compares the native backends of both sides on different
+# precompile code, and BN254 on mcl against substrate-bn.
+revm = { workspace = true, features = [
+	"std",
+	"secp256k1",
+	"blst",
+	"c-kzg",
+	"gmp",
+	"bn",
+	"p256-aws-lc-rs",
+	"portable",
+] }
+proptest.workspace = true
 alloy-op-hardforks.workspace = true
 rstest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
 
 [features]
 # The default crypto backends are the pure-Rust ones. The native backends below are opt-in.
