@@ -2,8 +2,8 @@
 //! of the refunded gas back, and the result of the transaction with the refund.
 use super::{OpBlockExecutionError, OpBlockExecutor};
 use crate::{
-    AsOpTx, OpTxResult,
-    constants::{BASE_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
+    AsOpTx, L1BlockInfo, OpTxResult,
+    constants::{BASE_FEE_RECIPIENT, L1_BLOCK_CONTRACT, OPERATOR_FEE_RECIPIENT},
     post_exec::PostExecAdjustment,
 };
 use alloc::vec::Vec;
@@ -20,17 +20,18 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
     /// that is neither a deposit nor a post-exec transaction.
     ///
     /// The EVM charged the sender and paid the fee recipients for `evm_gas_used`. The settlement
-    /// moves the fees of the refunded gas back. `encoded` is the encoding that the EVM computed
-    /// the operator fee from: an empty one pays no operator fee, so its refund moves none.
+    /// moves the fees of the refunded gas back, the operator fee with the parameters of
+    /// [`Self::settlement_l1_block_info`]. `encoded` is the encoding that the EVM computed the
+    /// operator fee from: an empty one pays no operator fee, so its refund moves none.
     pub(super) fn settlement_deltas(
-        &self,
+        &mut self,
         tx: &OpTxEnvelope,
         encoded: &[u8],
         evm_gas_used: u64,
         refund: u64,
-    ) -> PostExecAdjustment {
+    ) -> Result<PostExecAdjustment, BlockExecutionError> {
         if refund == 0 {
-            return PostExecAdjustment::default();
+            return Ok(PostExecAdjustment::default());
         }
 
         let refund_gas = U256::from(refund);
@@ -40,9 +41,8 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
         // transaction that pays exactly the base fee.
         let beneficiary_gas_price = effective_gas_price.saturating_sub(basefee);
 
-        // The fee parameters and the spec that the EVM charged the transaction with.
         let spec = self.evm.config_spec_id();
-        let l1_block_info = &self.evm.ext().l1_block_info;
+        let l1_block_info = self.settlement_l1_block_info()?;
         let operator_fee_balance_delta = l1_block_info
             .operator_fee_charge(encoded, U256::from(evm_gas_used), spec)
             .saturating_sub(l1_block_info.operator_fee_charge(
@@ -51,7 +51,7 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
                 spec,
             ));
 
-        PostExecAdjustment {
+        Ok(PostExecAdjustment {
             refund,
             sender_balance_delta: refund_gas
                 .saturating_mul(effective_gas_price)
@@ -60,7 +60,32 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
             base_fee_balance_delta: refund_gas.saturating_mul(basefee),
             operator_fee_balance_delta,
             refund_events: Vec::new(),
+        })
+    }
+
+    /// Returns the fee parameters that settle the refunds of the block: those that the `L1Block`
+    /// contract holds after the transactions committed before the first refunded one, read when
+    /// that one is settled and kept for the rest of the block.
+    ///
+    /// The EVM charges every transaction with the parameters that it read at the first
+    /// transaction of a user, so a write to `L1Block` between that one and the first refunded
+    /// one makes the settlement move back an operator fee of other parameters than the charged
+    /// one. This is consensus: the executor of the proof program settles with the parameters of
+    /// this read.
+    fn settlement_l1_block_info(&mut self) -> Result<&L1BlockInfo, BlockExecutionError> {
+        if self.settlement_l1_block_info.is_none() {
+            let block_number = self.evm.block().number;
+            let spec = self.evm.config_spec_id();
+            let state = self.evm.state_mut();
+            let info = L1BlockInfo::try_fetch(
+                |slot| state.storage_slot_untracked(&L1_BLOCK_CONTRACT, &slot),
+                block_number,
+                spec,
+            )
+            .map_err(map_database_error)?;
+            self.settlement_l1_block_info = Some(info);
         }
+        Ok(self.settlement_l1_block_info.as_ref().expect("read above"))
     }
 
     /// Applies the balance changes of `deltas` to the state changes `tx_state` of the

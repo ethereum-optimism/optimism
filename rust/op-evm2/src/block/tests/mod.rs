@@ -453,20 +453,6 @@ fn assert_gas_limit_exceeded(err: &BlockExecutionError, tx_gas_limit: u64, avail
     );
 }
 
-/// Loads the L1 fee parameters of the block from state, as the EVM does before it executes
-/// the first transaction other than a deposit.
-fn load_l1_block_info(executor: &mut OpBlockExecutor<'_>) {
-    let block = executor.evm().block().number;
-    let state = executor.evm_mut().state_mut();
-    let info = L1BlockInfo::try_fetch(
-        |slot| state.storage_slot_untracked(&L1_BLOCK_CONTRACT, &slot),
-        block,
-        OpSpecId::JOVIAN,
-    )
-    .unwrap();
-    executor.evm_mut().ext_mut().l1_block_info = info;
-}
-
 /// An inspector of a caller that counts the instructions it sees.
 #[derive(Debug, Default)]
 struct Tracer {

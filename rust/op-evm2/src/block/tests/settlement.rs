@@ -442,20 +442,18 @@ fn settlement_keeps_the_original_account_of_the_block() {
     assert_eq!(account.info.as_ref().unwrap().balance, U256::from(12));
 }
 
-/// The executor of the settlement tests with the L1 fee parameters loaded.
+/// The executor of the settlement tests.
 fn settlement_executor(base_fee: u64) -> OpBlockExecutor<'static> {
     let db = jovian_db(DEFAULT_DA_FOOTPRINT_GAS_SCALAR);
-    let mut executor = Block { base_fee, ..Block::jovian(DEFAULT_GAS_LIMIT) }.executor(db);
-    load_l1_block_info(&mut executor);
-    executor
+    Block { base_fee, ..Block::jovian(DEFAULT_GAS_LIMIT) }.executor(db)
 }
 
 #[test]
 fn zero_refund_settles_nothing() {
-    let executor = settlement_executor(7);
+    let mut executor = settlement_executor(7);
     let tx = legacy_call(0, TARGET, DEFAULT_GAS_LIMIT, 100);
 
-    let deltas = executor.settlement_deltas(tx.inner(), &tx.encoded_2718(), 50_000, 0);
+    let deltas = executor.settlement_deltas(tx.inner(), &tx.encoded_2718(), 50_000, 0).unwrap();
 
     assert_eq!(deltas, PostExecAdjustment::default());
 }
@@ -464,14 +462,15 @@ fn zero_refund_settles_nothing() {
 #[test]
 fn settlement_conserves_value_at_arithmetic_extremes() {
     for base_fee in [0u64, 1, 1_000_000_000, u64::MAX] {
-        let executor = settlement_executor(base_fee);
+        let mut executor = settlement_executor(base_fee);
         for refund in [1u64, 21_000, u64::MAX / 2, u64::MAX] {
             for gas_price in [u128::from(base_fee), u128::from(base_fee) + 1, u128::MAX] {
                 let tx = legacy_call(0, TARGET, 50_000, gas_price);
                 let inputs = format!("{base_fee} {refund} {gas_price}");
 
-                let deltas =
-                    executor.settlement_deltas(tx.inner(), &tx.encoded_2718(), u64::MAX, refund);
+                let deltas = executor
+                    .settlement_deltas(tx.inner(), &tx.encoded_2718(), u64::MAX, refund)
+                    .unwrap();
 
                 let refund = U256::from(refund);
                 assert_eq!(

@@ -1320,61 +1320,185 @@ fn resume_fails_like_the_reference(
     assert!(run.pre_execution.is_err());
 }
 
-/// Known intended difference: the new executor settles a refund with the fee parameters that the
-/// EVM charged the block's transactions with, while the reference reads the `L1Block` contract
-/// again at the first refunded transaction. They differ when a deposit changes the operator fee
-/// parameters after the EVM loaded them.
+/// The value of the `L1Block` slot of the operator fee parameters with `scalar` and `constant`,
+/// and the DA footprint scalar of [`base_state`]. [`base_state`] holds the scalar 2000 and the
+/// constant 1000.
+fn operator_fee_slot(scalar: u64, constant: u64) -> U256 {
+    (U256::from(400) << 96) | (U256::from(scalar) << 64) | U256::from(constant)
+}
+
+/// A user transaction from [`SENDER`] that writes `value` to the slot of the operator fee
+/// parameters of an `L1Block` contract with [`SET_SLOT_8_CODE`].
+fn fee_slot_write(nonce: u64, value: U256) -> Recovered<OpTxEnvelope> {
+    let input = B256::from(value).into();
+    user_tx(Ty::Eip1559, SENDER, nonce, TxKind::Call(L1_BLOCK_CONTRACT), input, 100_000)
+}
+
+/// A deposit that writes `value` to the slot of the operator fee parameters of an `L1Block`
+/// contract with [`SET_SLOT_8_CODE`].
+fn fee_slot_deposit(value: U256) -> Recovered<OpTxEnvelope> {
+    deposit(TxKind::Call(L1_BLOCK_CONTRACT), B256::from(value).into(), 100_000)
+}
+
+/// The settlement of a refund reads the operator fee parameters at the first refunded
+/// transaction of the block and keeps them, while the EVM charged the operator fee with the
+/// parameters at the first transaction of a user: a deposit between the two that changes them
+/// changes the operator fee that the refund moves back, and not the one that the EVM charges.
 #[rstest]
-fn settlement_uses_the_fee_parameters_that_the_evm_charged(
+fn settlement_reads_the_fee_parameters_at_the_first_refunded_transaction(
     #[values(OpHardfork::Isthmus, OpHardfork::Lagoon)] fork: OpHardfork,
 ) {
-    let refunds = [(3, 5_000)];
+    let refund = 5_000;
     let mut case = BlockCase::new(hardforks(fork, &[]), NUMBER, TIMESTAMP);
     case.state = base_state();
     case.state.get_mut(&L1_BLOCK_CONTRACT).unwrap().code = Bytes::from_static(SET_SLOT_8_CODE);
-    let operator_fee = (U256::from(9_000) << 64) | U256::from(5_000);
-    case.mode = verify(&refunds);
+    case.mode = verify(&[(3, refund)]);
     case.txs = vec![
         store_deposit(1),
         call(SENDER, 0, LOGGER),
-        deposit(TxKind::Call(L1_BLOCK_CONTRACT), B256::from(operator_fee).into(), 100_000),
+        fee_slot_deposit(operator_fee_slot(9_000, 5_000)),
         user_tx(Ty::Eip1559, SENDER, 1, TxKind::Call(STORAGE), word(9), 100_000),
-        post_exec_tx(NUMBER, entries(&refunds)),
+        post_exec_tx(NUMBER, entries(&[(3, refund)])),
     ];
-    let (new, oracle) = (run_new(&case), run_oracle(&case));
-    assert_eq!(new.output().receipts, oracle.output().receipts);
-    let new_adjustment = new.executed(3).adjustment.clone().unwrap();
-    let oracle_adjustment = oracle.executed(3).adjustment.clone().unwrap();
-    assert_ne!(new_adjustment.operator_fee, oracle_adjustment.operator_fee);
-    assert_eq!(
-        block::Adjustment {
-            operator_fee: oracle_adjustment.operator_fee,
-            ..new_adjustment.clone()
-        },
-        block::Adjustment { sender: new_adjustment.sender, ..oracle_adjustment }
-    );
+    let run = assert_block_parity(&case);
 
-    // Nothing else differs: the two accounts that the operator fee of the refund moves between
-    // end with other balances, which add up to the same.
-    let differences = diff(&new, &oracle);
-    let accounts = [SENDER, OPERATOR_FEE_RECIPIENT];
-    let headings = [
-        "transaction 3:".to_string(),
-        format!("bundle account {SENDER}:"),
-        format!("bundle account {OPERATOR_FEE_RECIPIENT}:"),
+    let refunded = run.executed(3);
+    let gas = U256::from(refunded.evm_gas_used);
+    let refund = U256::from(refund);
+    let scalar = U256::from(9_000);
+    let expected = if fork == OpHardfork::Isthmus {
+        gas * scalar / U256::from(1_000_000) - (gas - refund) * scalar / U256::from(1_000_000)
+    } else {
+        refund * scalar * U256::from(100)
+    };
+    assert_eq!(refunded.adjustment.as_ref().unwrap().operator_fee, expected);
+}
+
+/// Where in a block a write of the operator fee parameters happens, relative to the refunded
+/// transactions.
+#[derive(Clone, Copy, Debug)]
+enum FeeWrite {
+    /// The first transaction of a user, before any refunded one.
+    FirstUserTx,
+    /// After a transaction of a user, before the first refunded transaction.
+    BeforeFirstRefunded,
+    /// The first refunded transaction, after a deposit that wrote other parameters.
+    ByFirstRefunded,
+    /// Between two refunded transactions, after a deposit that wrote other parameters before
+    /// the first.
+    BetweenRefunded,
+    /// After the last refunded transaction.
+    AfterLastRefunded,
+}
+
+/// A block with refunded calls of [`LOGGER`] and a write of `value` to the operator fee
+/// parameters at `position`, by a deposit or by a user transaction.
+fn fee_write_block(
+    fork: OpHardfork,
+    position: FeeWrite,
+    by_deposit: bool,
+    value: U256,
+) -> BlockCase {
+    // Parameters that differ from those of the base state and from every `value`.
+    let earlier = operator_fee_slot(7_000, 3_000);
+    let mut nonce = 0;
+    let mut next = || {
+        nonce += 1;
+        nonce - 1
+    };
+    let mut txs = vec![store_deposit(1)];
+    let mut refunded = Vec::new();
+    let mut push_refunded = |txs: &mut Vec<_>, tx| {
+        refunded.push((txs.len() as u64, 5_000));
+        txs.push(tx);
+    };
+    let write = |nonce: u64| {
+        if by_deposit { fee_slot_deposit(value) } else { fee_slot_write(nonce, value) }
+    };
+    match position {
+        FeeWrite::FirstUserTx => {
+            txs.push(write(if by_deposit { 0 } else { next() }));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+        }
+        FeeWrite::BeforeFirstRefunded => {
+            txs.push(call(SENDER, next(), LOGGER));
+            txs.push(write(if by_deposit { 0 } else { next() }));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+        }
+        FeeWrite::ByFirstRefunded => {
+            txs.push(call(SENDER, next(), LOGGER));
+            txs.push(fee_slot_deposit(earlier));
+            push_refunded(&mut txs, fee_slot_write(next(), value));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+        }
+        FeeWrite::BetweenRefunded => {
+            txs.push(call(SENDER, next(), LOGGER));
+            txs.push(fee_slot_deposit(earlier));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+            txs.push(write(if by_deposit { 0 } else { next() }));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+        }
+        FeeWrite::AfterLastRefunded => {
+            txs.push(call(SENDER, next(), LOGGER));
+            txs.push(fee_slot_deposit(earlier));
+            push_refunded(&mut txs, call(SENDER, next(), LOGGER));
+            txs.push(write(if by_deposit { 0 } else { next() }));
+        }
+    }
+    txs.push(post_exec_tx(NUMBER, entries(&refunded)));
+
+    let mut case = BlockCase::new(hardforks(fork, &[]), NUMBER, TIMESTAMP);
+    case.state = base_state();
+    case.state.get_mut(&L1_BLOCK_CONTRACT).unwrap().code = Bytes::from_static(SET_SLOT_8_CODE);
+    case.mode = verify(&refunded);
+    case.txs = txs;
+    case
+}
+
+/// Writes of the operator fee parameters by deposits and by user transactions before, by,
+/// between and after the refunded transactions of a block, which change the scalar, the
+/// constant or nothing, settle the refunds like the reference with both operator fee formulas.
+#[test]
+fn fee_parameter_writes_settle_refunds_like_the_reference() {
+    let positions = [
+        FeeWrite::FirstUserTx,
+        FeeWrite::BeforeFirstRefunded,
+        FeeWrite::ByFirstRefunded,
+        FeeWrite::BetweenRefunded,
+        FeeWrite::AfterLastRefunded,
     ];
-    assert_eq!(differences.len(), headings.len(), "{differences:#?}");
-    for (difference, heading) in differences.iter().zip(headings) {
-        assert!(difference.starts_with(&heading), "{difference}");
+    let values = [
+        ("scalar", operator_fee_slot(9_000, 1_000)),
+        ("constant", operator_fee_slot(2_000, 5_000)),
+        ("unchanged", operator_fee_slot(2_000, 1_000)),
+    ];
+    let mut cases = Vec::new();
+    for fork in [OpHardfork::Isthmus, OpHardfork::Jovian] {
+        for position in positions {
+            // The first refunded transaction is a transaction of a user.
+            let writers: &[bool] = if matches!(position, FeeWrite::ByFirstRefunded) {
+                &[false]
+            } else {
+                &[true, false]
+            };
+            for &by_deposit in writers {
+                for (change, value) in values {
+                    let writer = if by_deposit { "deposit" } else { "user tx" };
+                    let name = format!("{fork:?} {position:?} by {writer}, {change}");
+                    cases.push((name, fee_write_block(fork, position, by_deposit, value)));
+                }
+            }
+        }
     }
-    for address in accounts {
-        let mut account = new.output().bundle.accounts[&address].clone();
-        let reference = &oracle.output().bundle.accounts[&address];
-        account.present.as_mut().unwrap().balance = reference.present.as_ref().unwrap().balance;
-        assert_eq!(&account, reference);
+    for (name, run) in assert_all(cases) {
+        let refunds = run
+            .txs
+            .iter()
+            .filter(|tx| matches!(tx, TxRun::Executed(info) if info.adjustment.is_some()));
+        assert_eq!(refunds.count(), if name.contains("AfterLast") { 1 } else { 2 }, "{name}");
     }
-    let total = |run: &Run| accounts.map(|address| run.balance(address)).iter().sum::<U256>();
-    assert_eq!(total(&new), total(&oracle));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1592,6 +1716,8 @@ fn comparison_reports_every_difference() {
 enum Spec {
     Deposit(DepositKind),
     StoreDeposit(u64),
+    /// A deposit that writes [`random_fee_slot`] of its value to the `L1Block` contract.
+    FeeDeposit(u64),
     User {
         ty: Ty,
         from: Address,
@@ -1625,6 +1751,7 @@ fn spec() -> impl Strategy<Value = Spec> {
         ])
         .prop_map(Spec::Deposit),
         1 => (0u64..4).prop_map(Spec::StoreDeposit),
+        1 => (0u64..3).prop_map(Spec::FeeDeposit),
         3 => (
             select(vec![Ty::Legacy, Ty::Eip2930, Ty::Eip1559, Ty::Eip7702]),
             select(senders.clone()),
@@ -1640,6 +1767,7 @@ fn spec() -> impl Strategy<Value = Spec> {
                 HALTING_TOUCHER,
                 RIPEMD160,
                 EMPTY,
+                L1_BLOCK_CONTRACT,
             ]),
             0u64..3,
             select(vec![25_000u64, 60_000, 100_000, 200_000]),
@@ -1658,6 +1786,12 @@ fn spec() -> impl Strategy<Value = Spec> {
         1 => (select(senders), nonce_offset)
             .prop_map(|(from, nonce_offset)| Spec::Create { from, nonce_offset }),
     ]
+}
+
+/// The operator fee parameters that a transaction of a random block writes for `value`: those of
+/// the base state for 0, other ones otherwise.
+fn random_fee_slot(value: u64) -> U256 {
+    operator_fee_slot(2_000 + 3_500 * value, 1_000 + 2_000 * value)
 }
 
 /// The accounts of a random block that the base state does not fix: the addresses that hold an
@@ -1716,6 +1850,7 @@ fn random_block(
     let prague = chain.is_isthmus_active_at_timestamp(timestamp);
     let mut case = BlockCase::new(chain, NUMBER, timestamp);
     case.state = base_state();
+    case.state.get_mut(&L1_BLOCK_CONTRACT).unwrap().code = Bytes::from_static(SET_SLOT_8_CODE);
     for address in &accounts.empty {
         let account = if accounts.with_storage { empty_account() } else { Account::default() };
         case.state.insert(*address, account);
@@ -1734,10 +1869,16 @@ fn random_block(
         let tx = match *spec {
             Spec::Deposit(kind) => deposit_of(kind),
             Spec::StoreDeposit(value) => store_deposit(value),
+            Spec::FeeDeposit(value) => fee_slot_deposit(random_fee_slot(value)),
             Spec::User { ty, from, to, input, gas_limit, nonce_offset, tip } => {
                 let ty = if ty == Ty::Eip7702 && !prague { Ty::Eip1559 } else { ty };
                 let nonce = nonce(from, nonce_offset);
-                user_tx_tipping(ty, from, nonce, TxKind::Call(to), word(input), gas_limit, tip)
+                let input = if to == L1_BLOCK_CONTRACT {
+                    B256::from(random_fee_slot(input)).into()
+                } else {
+                    word(input)
+                };
+                user_tx_tipping(ty, from, nonce, TxKind::Call(to), input, gas_limit, tip)
             }
             Spec::Create { from, nonce_offset } => {
                 let nonce = nonce(from, nonce_offset);
@@ -1772,10 +1913,37 @@ fn random_block(
     case
 }
 
+/// Whether the reference rejects a transaction of a user before it executes one, and a
+/// transaction after the rejected one writes the operator fee parameters: the EVM of the
+/// reference reads the fee parameters while it validates the rejected transaction against the
+/// state and keeps them, and `op-evm2` reads them at the next transaction that passes that
+/// validation. Only a builder that skips a rejected transaction executes such a block.
+fn rejects_before_a_fee_write(specs: &[Spec], oracle: &Run) -> bool {
+    let mut rejected = false;
+    for (spec, run) in specs.iter().zip(&oracle.txs) {
+        let writes = match spec {
+            Spec::FeeDeposit(_) => true,
+            Spec::User { to, .. } => *to == L1_BLOCK_CONTRACT,
+            _ => false,
+        };
+        if writes && rejected {
+            return true;
+        }
+        if matches!(spec, Spec::User { .. } | Spec::Create { .. }) {
+            match run {
+                TxRun::Failed(_) => rejected = true,
+                TxRun::Executed(_) | TxRun::Declined(_) => return false,
+            }
+        }
+    }
+    false
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// Random blocks of deposits and user transactions, valid or not, with or without a tip, on
+    /// Random blocks of deposits and user transactions, valid or not, with or without a tip, some
+    /// writing the operator fee parameters of the `L1Block` contract, on
     /// random forks and fork boundaries, on states with empty accounts at the RIPEMD-160
     /// precompile, the fee vaults, the beneficiary and another address, with a random
     /// beneficiary, some verifying or producing random refunds and some with declined
@@ -1793,6 +1961,7 @@ proptest! {
         let case =
             random_block(fork, position, &accounts, &specs, &refunds, refund_mode, &declined);
         if let Err(message) = compare(&case) {
+            prop_assume!(!rejects_before_a_fee_write(&specs, &run_oracle(&case)));
             prop_assert!(false, "{message}");
         }
     }

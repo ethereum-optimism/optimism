@@ -130,6 +130,8 @@ pub struct OpBlockExecutor<'a, X: AsOpTx = OpTx> {
     refund_observer: Option<Box<dyn RefundObserver<X> + 'a>>,
     refund_events_by_tx: Vec<Vec<PostExecRefundEvent>>,
     first_tx_index: u64,
+    /// The fee parameters that settle refunds, once the first refund of the block read them.
+    settlement_l1_block_info: Option<L1BlockInfo>,
 }
 
 impl<X: AsOpTx> core::fmt::Debug for OpBlockExecutor<'_, X> {
@@ -170,6 +172,7 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
             refund_observer: None,
             refund_events_by_tx: Vec::new(),
             first_tx_index: 0,
+            settlement_l1_block_info: None,
         }
     }
 
@@ -749,7 +752,7 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
         let canonical_gas_used = evm_gas_used.saturating_sub(refund);
 
         let encoded = &evm_tx.inner().op_tx().encoded;
-        let deltas = self.settlement_deltas(tx, encoded, evm_gas_used, refund);
+        let deltas = self.settlement_deltas(tx, encoded, evm_gas_used, refund)?;
         let sender = evm_tx.signer();
         let settled_created = self.settle(&mut result.pending_state, sender, &deltas)?;
         apply_refund_to_result(&mut result.result, &deltas);
