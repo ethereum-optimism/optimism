@@ -86,11 +86,11 @@ It does not vendor them. `op-alloy-consensus` holds the wire format and the sour
 | Upgrade bundle data | [L2 upgrades](https://specs.optimism.io/protocol/l2-upgrades-1-execution.html) | `op-core/nuts/bundles`: the per-fork NUT bundle JSON, shared by both clients | the same JSON files | n/a |
 | Validation and authorization | [Validation and authorization](https://specs.optimism.io/protocol/deposits.html#validation-and-authorization-of-deposited-transactions) | n/a | `op-revm`: `validate_env`, `validate_initial_tx_gas`; `op-evm2`: `handler::deposit::prepare` | `OptimismPortal2`: `depositTransaction` |
 | Mint, caller deduction, nonce | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Nonce handling](https://specs.optimism.io/protocol/deposits.html#nonce-handling) | n/a | `op-revm`: `validate_against_state_and_deduct_caller`; `op-evm2`: `handler::deposit::prepare`, `failed_deposit` | `OptimismPortal2`, `ETHLockbox` |
-| Gas result, refunds, system transactions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Regolith](https://specs.optimism.io/protocol/regolith/overview.html) | n/a | `op-revm`: `last_frame_result`, `refund`, `tx_gas`; `alloy-op-evm`: `validate_block_gas`; `op-evm2`: `handler::deposit::execute` | `ResourceMetering`: `metered`, `useGas` |
+| Gas result, refunds, system transactions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Regolith](https://specs.optimism.io/protocol/regolith/overview.html) | n/a | `op-revm`: `last_frame_result`, `refund`, `tx_gas`; `alloy-op-evm`: `validate_block_gas`; `op-evm2`: `handler::deposit::execute`, `validate_transaction_gas_limit` | `ResourceMetering`: `metered`, `useGas` |
 | Fee exemptions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution) | n/a | `op-revm`: `reward_beneficiary`, `reimburse_caller`; `op-evm2`: `handler::deposit::execute`, which runs without `OpTxHandlerHooks`, `is_fee_exempt` in `l1block.rs`, `encoded_tx_da_footprint` | n/a |
-| Post-exec refund eligibility | [Lagoon post-exec](https://specs.optimism.io/protocol/lagoon/post-exec.html), [Lagoon SDM](https://specs.optimism.io/protocol/lagoon/sdm.html) | n/a | `alloy-op-evm`: `post_exec_settlement_deltas`, `sanitize_producer_refund`, `verifier_post_exec_refund_for_tx` | n/a |
+| Post-exec refund eligibility | [Lagoon post-exec](https://specs.optimism.io/protocol/lagoon/post-exec.html), [Lagoon SDM](https://specs.optimism.io/protocol/lagoon/sdm.html) | n/a | `alloy-op-evm`: `post_exec_settlement_deltas`, `sanitize_producer_refund`, `verifier_post_exec_refund_for_tx`; `op-evm2`: `settlement_deltas`, `sanitize_producer_refund`, `verifier_refund` | n/a |
 | Failure semantics | [Execution](https://specs.optimism.io/protocol/deposits.html#execution) | n/a | `op-revm`: `execution_result`, `catch_error_failed_deposit`; `op-evm2`: `failed_deposit`, `DepositFailure` | n/a |
-| Deposit receipt fields | [Deposit receipt](https://specs.optimism.io/protocol/deposits.html#deposit-receipt), [Canyon](https://specs.optimism.io/protocol/canyon/overview.html) | `op-core/types`: `depositReceiptRLP`, `MarshalBinary` | `op-alloy-consensus`: `OpDepositReceipt`; `alloy-op-evm`: the receipt build; `reth-optimism-evm`: `strip_deposit_nonce`; `reth-optimism-rpc`: the RPC receipt build | n/a |
+| Deposit receipt fields | [Deposit receipt](https://specs.optimism.io/protocol/deposits.html#deposit-receipt), [Canyon](https://specs.optimism.io/protocol/canyon/overview.html) | `op-core/types`: `depositReceiptRLP`, `MarshalBinary` | `op-alloy-consensus`: `OpDepositReceipt`; `alloy-op-evm`: the receipt build; `op-evm2`: `execute_transaction_without_commit` (the depositor nonce lookup) and `commit_transaction` in `OpBlockExecutor`; `reth-optimism-evm`: `strip_deposit_nonce`; `reth-optimism-rpc`: the RPC receipt build | n/a |
 | Receipts-root encoding | [Deposit receipt](https://specs.optimism.io/protocol/deposits.html#deposit-receipt), [Canyon](https://specs.optimism.io/protocol/canyon/overview.html) | `op-core/types`: `Receipts.EncodeIndex` | `reth-optimism-consensus`: `calculate_receipt_root_optimism`; `kona-executor`: `compute_receipts_root` | n/a |
 | Address aliasing | [Address aliasing](https://specs.optimism.io/protocol/deposits.html#address-aliasing) | n/a | n/a | `AddressAliasHelper`: `applyL1ToL2Alias`, `undoL1ToL2Alias` |
 | Guaranteed gas | [Guaranteed gas market](https://specs.optimism.io/protocol/guaranteed-gas-market.html) | n/a | n/a | `ResourceMetering` |
@@ -99,9 +99,9 @@ It does not vendor them. `op-alloy-consensus` holds the wire format and the sour
 The fault-proof executor holds no separate deposit execution rules.
 It uses `alloy-op-evm` and `op-revm`, so an execution finding usually affects both clients.
 
-`op-evm2` implements the transaction execution rules of `op-revm` on the evm2 engine: the deposit
-handler in `rust/op-evm2/src/handler/deposit.rs`.
-A change to the execution rules in `op-revm` needs the same change in `op-evm2`.
+`op-evm2` implements the same execution rules on the evm2 engine: the deposit handler in
+`rust/op-evm2/src/handler/deposit.rs` and the block executor in `rust/op-evm2/src/block/`.
+A change to the execution rules in `op-revm` or `alloy-op-evm` needs the same change in `op-evm2`.
 
 The receipts-root encoding is the exception.
 Three implementations reproduce it: op-node in Go, `reth-optimism-consensus`, and `kona-executor`.
@@ -126,7 +126,7 @@ Check whether a change needs a new case in one of these:
 | `0x7E` encoding and hash golden vectors | `op-core/types`: `TestDepositTxGoldenVectors`, `TestBedrockSystemDepositHashGoldenVector`; `op-service/sources`: `TestRPCBlockDecodesOpRethFixtures` |
 | Execution golden vectors | `revm-ee-tests`: the deposit and halted-deposit vectors |
 | Karst cap exemption | `alloy-op-evm`: the deposit gas-cap test; `op-evm2`: `deposit_above_the_eip7825_gas_cap_is_accepted` |
-| `op-evm2` against `op-revm` | `rust/op-evm2/tests`: `parity.rs`, `regression.rs`, `recorded.rs` |
+| `op-evm2` against `op-revm` and `alloy-op-evm` | `rust/op-evm2/tests`: `parity.rs`, `regression.rs`, `recorded.rs`, `block_parity.rs` |
 | Mint on a reverted deposit | `op-e2e/system/bridge`: `TestMintOnRevertedDeposit` |
 
 ## Inherited rules
