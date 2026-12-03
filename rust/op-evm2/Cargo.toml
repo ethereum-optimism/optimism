@@ -1,0 +1,58 @@
+[package]
+name = "op-evm2"
+description = "OP Stack transaction execution on evm2"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Depends on evm2 by git revision, which crates.io does not accept.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# evm2
+evm2.workspace = true
+
+# alloy
+alloy-consensus.workspace = true
+alloy-eips.workspace = true
+alloy-primitives.workspace = true
+
+# op-alloy
+op-alloy-consensus.workspace = true
+
+# misc
+once_cell = { workspace = true, features = ["alloc", "race"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+alloy-op-hardforks.workspace = true
+rstest.workspace = true
+
+[features]
+# The default crypto backends are the pure-Rust ones. The native backends below are opt-in.
+default = ["std"]
+std = [
+	"evm2/std",
+	"alloy-consensus/std",
+	"alloy-eips/std",
+	"alloy-primitives/std",
+	"op-alloy-consensus/std",
+	"once_cell/std",
+	"thiserror/std",
+]
+
+# Native crypto backends, see the features of the same name in `evm2`.
+secp256k1 = ["evm2/secp256k1"]
+blst = ["evm2/blst"]
+c-kzg = ["evm2/c-kzg"]
+gmp = ["evm2/gmp"]
+bn254-mcl = ["std", "evm2/bn254-mcl"]
+p256-aws-lc-rs = ["evm2/p256-aws-lc-rs"]
+portable = ["evm2/portable"]
+native-crypto = ["secp256k1", "blst", "c-kzg", "gmp", "bn254-mcl", "p256-aws-lc-rs", "portable"]

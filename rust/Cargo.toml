@@ -64,6 +64,9 @@ members = [
     # Op-Revm
     "op-revm/",
 
+    # OP Stack transaction execution on evm2
+    "op-evm2/",
+
     # Revm execution-environment integration tests
     "revm-ee-tests/",
 
@@ -410,6 +413,9 @@ revm = { version = "43.0.3", default-features = false }
 revm-primitives = { version = "43.0.0", default-features = false }
 op-revm = { version = "20.0.0", path = "op-revm/", default-features = false }
 revm-inspectors = "0.44.3"
+
+# ==================== EVM2 ====================
+evm2 = { git = "https://github.com/alloy-rs/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475", default-features = false }
 
 # ==================== ALLOY ====================
 alloy-chains = { version = "0.2.33", default-features = false }

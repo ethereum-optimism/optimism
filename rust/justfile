@@ -566,6 +566,9 @@ check-no-std:
     alloy-op-evm
     alloy-op-hardforks
 
+    # evm2
+    op-evm2
+
     # op-alloy
     op-alloy
     op-alloy-consensus

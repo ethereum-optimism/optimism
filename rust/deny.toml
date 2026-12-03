@@ -76,6 +76,7 @@ allow-git = [
   # Maintenance fork carrying patches not yet included in the selected upstream release.
   "https://github.com/ethereum-optimism/reth",
   "https://github.com/sigp/discv5",
+  "https://github.com/alloy-rs/evm2",
 ]
 unknown-registry = "warn"
 unknown-git = "deny"
