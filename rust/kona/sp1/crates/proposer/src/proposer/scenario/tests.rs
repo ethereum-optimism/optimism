@@ -2508,6 +2508,127 @@ async fn superroot_recovery_does_not_adopt_a_higher_foreign_tip() {
     )));
 }
 
+/// Owned root `0`, game `1` held pending by a failed first super-root query, and valid child `2`
+/// of the pending game.
+fn add_pending_parent_branch(world: &ScenarioWorld) -> (GameTarget, GameTarget, GameTarget) {
+    let root = ScenarioGame::new(0, u32::MAX, 10, ScenarioWorld::default_prestate()).owned();
+    let pending = ScenarioGame::new(1, 0, 15, ScenarioWorld::default_prestate()).owned();
+    let child = ScenarioGame::new(2, 1, 20, ScenarioWorld::default_prestate()).owned();
+    let targets = (root.target(), pending.target(), child.target());
+    for game in [root, pending, child] {
+        world.add_game(game);
+    }
+    world.script_superroot(15, 1, SuperRootOutcome::TransportFailure);
+    targets
+}
+
+fn creates_from(world: &ScenarioWorld, parent: &GameTarget) -> bool {
+    let parent_index = parent.factory_index.to::<u32>();
+    world.action_records().iter().any(|record| {
+        matches!(record.target, ActionTarget::Create { parent_game_index, .. }
+            if parent_game_index == parent_index)
+    })
+}
+
+#[tokio::test]
+async fn valid_child_of_a_pending_game_is_never_extended() {
+    let world = ScenarioWorld::new();
+    let (root, pending, child) = add_pending_parent_branch(&world);
+    // Attempt 1 is the discovery query; each later tick revalidates once.
+    world.script_superroot(15, 2, SuperRootOutcome::TransportFailure);
+    world.script_superroot(
+        15,
+        3,
+        SuperRootOutcome::Root { root: B256::repeat_byte(0xee), current_l1: 2, required_l1: 1 },
+    );
+    world.set_horizons(30, 30);
+    let mut config = scenario_config();
+    config.proposal_interval_seconds = 10;
+    let mut scenario = ScenarioHarness::new(world.clone(), config).await.unwrap();
+
+    let discovered = scenario.tick().await.unwrap();
+    assert_eq!(
+        discovered.snapshot.pending_games.iter().map(|game| game.address).collect::<Vec<_>>(),
+        vec![pending.address]
+    );
+    assert_eq!(discovered.snapshot.canonical_head_index, Some(root.factory_index));
+    assert!(discovered.scheduled.iter().any(|scheduled| matches!(
+        scheduled.operation,
+        OperationSummary::ProposeGame { sequence_number: 20, parent_game_index: 0 }
+    )));
+    scenario.settle_scheduled(&discovered).await.unwrap();
+
+    // Revalidation fails again: the child stays blocked behind its still-pending parent.
+    world.mine_block();
+    let still_pending = scenario.tick().await.unwrap();
+    assert_eq!(
+        still_pending.snapshot.pending_games.iter().map(|game| game.address).collect::<Vec<_>>(),
+        vec![pending.address]
+    );
+    assert_ne!(still_pending.snapshot.canonical_head_index, Some(child.factory_index));
+    scenario.settle_scheduled(&still_pending).await.unwrap();
+
+    // The parent turns out invalid, so the child must never have been extended.
+    world.mine_block();
+    let invalidated = scenario.tick().await.unwrap();
+    assert!(invalidated.snapshot.pending_games.is_empty());
+    assert_ne!(invalidated.snapshot.canonical_head_index, Some(child.factory_index));
+    scenario.settle_scheduled(&invalidated).await.unwrap();
+    assert_eq!(
+        world
+            .superroot_journal()
+            .iter()
+            .filter(|record| {
+                record.kind == SuperRootQueryKind::AtTimestamp && record.requested_timestamp == 15
+            })
+            .map(|record| record.outcome.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            SuperRootQueryOutcome::TransportFailure,
+            SuperRootQueryOutcome::TransportFailure,
+            SuperRootQueryOutcome::Trusted(B256::repeat_byte(0xee)),
+        ]
+    );
+
+    assert!(!creates_from(&world, &pending));
+    assert!(!creates_from(&world, &child));
+}
+
+#[tokio::test]
+async fn valid_child_of_a_pending_game_is_extended_once_the_parent_validates() {
+    let world = ScenarioWorld::new();
+    let (root, _, child) = add_pending_parent_branch(&world);
+    // The child validates against the safe horizon; the finalized horizon holds creation back.
+    world.set_horizons(20, 19);
+    let mut config = scenario_config();
+    config.proposal_interval_seconds = 10;
+    let mut scenario = ScenarioHarness::new(world.clone(), config).await.unwrap();
+
+    let blocked = scenario.tick().await.unwrap();
+    assert_eq!(blocked.snapshot.pending_games.len(), 1);
+    assert_eq!(blocked.snapshot.canonical_head_index, Some(root.factory_index));
+    assert!(
+        !blocked
+            .scheduled
+            .iter()
+            .any(|scheduled| matches!(scheduled.operation, OperationSummary::ProposeGame { .. }))
+    );
+    scenario.settle_scheduled(&blocked).await.unwrap();
+
+    world.set_horizons(30, 30);
+    world.mine_block();
+    let validated = scenario.tick().await.unwrap();
+    assert!(validated.snapshot.pending_games.is_empty());
+    assert_eq!(validated.snapshot.canonical_head_index, Some(child.factory_index));
+    assert!(validated.scheduled.iter().any(|scheduled| matches!(
+        scheduled.operation,
+        OperationSummary::ProposeGame { sequence_number: 30, parent_game_index: 2 }
+    )));
+    scenario.settle_scheduled(&validated).await.unwrap();
+    let extension = ActionTarget::Create { sequence_number: 30, parent_game_index: 2 };
+    assert_eq!(world.action_record(&extension, 1).unwrap().lifecycle, ActionLifecycle::Confirmed);
+}
+
 #[tokio::test]
 async fn rejected_topology_never_becomes_a_create_parent() {
     let world = ScenarioWorld::new();
