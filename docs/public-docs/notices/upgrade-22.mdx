@@ -34,7 +34,7 @@ OP Mainnet and Unichain (and their Sepolia counterparts) are upgraded in two ste
 <Info>
   This notice is provisional.
   Mainnet dates depend on Optimism Governance approval.
-  Node, fault proof, and proposer releases are published. Prestate hashes will be added when they are published.
+  Node, fault proof, and proposer releases and their absolute prestates are published.
 </Info>
 
 {/* TODO: Confirm whether Ink and Soneium also receive an L1 contract upgrade in Upgrade 22. */}
@@ -184,7 +184,7 @@ Upgrade your sequencer and other nodes to the Lagoon releases listed in [Node op
 | `op-dispute-mon` | [v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) | Anyone monitoring dispute games on OP Mainnet and Unichain | Required before the ZK switch. No configuration change is needed on the shared factory: it finds ZK games there. |
 | `op-proposer` | [v1.18.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-proposer%2Fv1.18.0) | Chain operators of OP Mainnet and Unichain | From the migration until the ZK switch, run one shared `op-proposer` for both chains on the shared factory, with game type `9` and the op-supernode's root endpoint. See [Cut Over to a Single Shared op-proposer](/chain-operators/tutorials/merge-shared-dispute-game#cut-over-to-a-single-shared-op-proposer). |
 | `op-zk-proposer` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-zk-proposer%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | Runs the ZK proposer from the ZK switch. See [Configure op-zk-proposer](/chain-operators/guides/configuration/zk-proposer). |
-| `kona-sp1-program` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/kona-sp1-program%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | ZK guest program, the ZK equivalent of `kona-client`. Run it with `op-zk-proposer` v1.0.0. Its super-aggregation vkey, listed in the release notes, is the ZK dispute game's absolute prestate. |
+| `kona-sp1-program` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/kona-sp1-program%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | ZK guest program, the ZK equivalent of `kona-client`. Run it with `op-zk-proposer` v1.0.0. Its super-aggregation vkey, `0x0073def5ff73ea4fa3adb828fa0839943e1fbf439e669779c66dcea387d71562`, is the ZK dispute game's absolute prestate. |
 
 * To issue SDM rebates after activation, follow the [SDM operator guide](/chain-operators/guides/features/sequencer-defined-metering).
 * To change a withdrawal delay after the upgrade, have the L1 ProxyAdmin owner call the setters listed in [Per-chain withdrawal delays](#per-chain-withdrawal-delays). The `StandardValidator` accepts any value within the bounds. On OP Mainnet and Unichain, the finality and bond withdrawal delays are shared by both chains.
@@ -202,16 +202,16 @@ The hardfork does not change the respected game type. `OP_PROPOSER_GAME_TYPE` st
   <Warning>
     An `op-challenger` or `op-dispute-mon` configured with `--network` and no `--game-factory-address` reads the factory address from the superchain-registry compiled into the binary. Once a release ships with the registry updated to the shared factory, it moves there without any configuration change, and the old factory's in-flight games are no longer watched. Set `--game-factory-address` explicitly on every old-factory instance.
   </Warning>
-* **Other permissionless chains in the superchain registry** use the standard `cannon64-kona-interop` prestate for the Lagoon `kona-client` release. `SUPER_CANNON_KONA` games use the interop prestate even on chains without interop; do not use the `cannon64-kona` hash. Update `op-challenger` and confirm it can fetch the new prestate.
+* **Other permissionless chains in the superchain registry** use the standard `cannon64-kona-interop` prestate for the Lagoon `kona-client` release, `0x034589520fac03115a1d2f1dc8ae3632c15593d4b084a6bbb985966f20fed93d`. `SUPER_CANNON_KONA` games use the interop prestate even on chains without interop; do not use the `cannon64-kona` hash. Update `op-challenger` and confirm it can fetch the new prestate.
 * **Permissionless chains outside the superchain registry** that adopt Lagoon need a custom prestate. Build it, host it for `op-challenger`, and set it onchain in your OPCM upgrade by following the steps below.
 
-{/* TODO: fill in the reviewed `cannon64-kona-interop` prestate hash for kona-client v1.10.0 once the prestate review is Compatible. Confirm how Ink and Soneium receive the standard prestate. */}
+{/* TODO: Confirm how Ink and Soneium receive the standard prestate onchain. The prestate review lists all four Ink and Soneium networks as up to date in the kona-client v1.10.0 `cannon64-kona-interop` prestate. */}
 
 <Steps>
   <Step title="Build or verify the absolute prestate">
     <Tabs>
       <Tab title="Standard chain configuration">
-        The standard `cannon64-kona-interop` prestate hash for the Lagoon `kona-client` release will be listed here and in [`standard-prestates.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/validation/standard/standard-prestates.toml) when the release is published.
+        The standard `cannon64-kona-interop` prestate for `kona-client` v1.10.0 is `0x034589520fac03115a1d2f1dc8ae3632c15593d4b084a6bbb985966f20fed93d`, as listed in [`standard-prestates.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/validation/standard/standard-prestates.toml).
 
         Check out the Lagoon `kona-client` tag in the monorepo, reproduce the prestate, and confirm the hash matches the published value:
 
