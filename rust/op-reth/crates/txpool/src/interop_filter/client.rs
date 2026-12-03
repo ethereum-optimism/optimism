@@ -151,9 +151,9 @@ impl InteropFilterClient {
         if valid + invalid < self.inner.min_responses {
             // Every endpoint has answered here, and there are at least `min_responses` of them,
             // so at least one non-response was recorded.
-            let cause = cause.unwrap_or(NoQuorumCause::Unavailable);
+            let cause = cause.unwrap_or(NoQuorumCause::FilterUnavailable);
             // A filter that has not yet seen a fresh message is healthy, not a degraded quorum.
-            if cause != NoQuorumCause::NotYetKnown {
+            if cause != NoQuorumCause::MessageNotYetSeen {
                 self.log_degraded_quorum(valid + invalid, cause);
             }
             return Err(InteropTxValidatorError::QuorumNotReached {
@@ -898,7 +898,7 @@ mod tests {
                     received: 0,
                     required: 3,
                     // An uninitialized filter outranks the out-of-sync answers.
-                    cause: NoQuorumCause::NotReady,
+                    cause: NoQuorumCause::FilterInitializing,
                 }
             ),
             "all endpoints out of sync must fail closed, got {err:?}"
@@ -994,7 +994,7 @@ mod tests {
                 InteropTxValidatorError::QuorumNotReached {
                     received: 1,
                     required: 2,
-                    cause: NoQuorumCause::Timeout,
+                    cause: NoQuorumCause::FilterTimeout,
                 }
             ),
             "expected fail-closed quorum-not-reached, got {err:?}"
@@ -1014,7 +1014,7 @@ mod tests {
                 InteropTxValidatorError::QuorumNotReached {
                     received: 1,
                     required: 2,
-                    cause: NoQuorumCause::Unavailable,
+                    cause: NoQuorumCause::FilterUnavailable,
                 }
             ),
             "expected quorum-not-reached, got {err:?}"
@@ -1029,27 +1029,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn data_not_yet_available_is_not_yet_known() {
+    async fn data_not_yet_available_is_message_not_yet_seen() {
         // Filters that answer but have not yet seen the message: not an outage.
         for verdict in [Verdict::OutOfSyncOutOfScope, Verdict::OutOfSyncFutureData] {
             let a = MockEndpoint::start(verdict, Failsafe::Reply(false)).await;
             let client = client_for(&[&a], None).await;
             assert_eq!(
                 no_quorum_cause(check(&client).await.unwrap_err()),
-                NoQuorumCause::NotYetKnown,
+                NoQuorumCause::MessageNotYetSeen,
                 "{verdict:?}"
             );
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn worst_cause_wins_over_not_yet_known() {
+    async fn worst_cause_wins_over_message_not_yet_seen() {
         // One filter that has not caught up and one that is down: report the outage.
         let behind =
             MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
         let down = MockEndpoint::start(Verdict::InternalError, Failsafe::Reply(false)).await;
         let client = client_for(&[&behind, &down], None).await;
-        assert_eq!(no_quorum_cause(check(&client).await.unwrap_err()), NoQuorumCause::Unavailable);
+        assert_eq!(
+            no_quorum_cause(check(&client).await.unwrap_err()),
+            NoQuorumCause::FilterUnavailable
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

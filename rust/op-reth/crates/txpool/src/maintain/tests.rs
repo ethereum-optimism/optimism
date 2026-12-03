@@ -119,7 +119,7 @@ fn transient_failure() -> InvalidCrossTx {
     InvalidCrossTx::ValidationError(InteropTxValidatorError::QuorumNotReached {
         received: 0,
         required: 1,
-        cause: crate::interop_filter::NoQuorumCause::Unavailable,
+        cause: crate::interop_filter::NoQuorumCause::FilterUnavailable,
     })
 }
 

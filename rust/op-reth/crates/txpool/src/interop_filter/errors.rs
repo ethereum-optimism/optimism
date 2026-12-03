@@ -24,30 +24,33 @@ const OUT_OF_SCOPE_CODE: i32 = -321100;
 
 /// Why a quorum check failed: the most severe non-response among the endpoints that did not return
 /// a verdict. Variants are ordered least to most severe; the aggregator keeps the maximum, so
-/// [`NotYetKnown`](Self::NotYetKnown) is reported only when every non-response was a filter that
-/// answered but had not yet seen the initiating message.
+/// [`MessageNotYetSeen`](Self::MessageNotYetSeen) is reported only when every non-response was a
+/// filter that answered but had not yet seen the initiating message.
+///
+/// The label prefix carries the meaning: `message_*` is expected for a promptly relayed message,
+/// `filter_*` is a problem with a filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoQuorumCause {
     /// The filter has not yet ingested or cross-validated the initiating message. Expected for a
     /// promptly relayed message. A filter whose progress stalls reports it through its own
     /// metrics, not through this answer.
-    NotYetKnown,
+    MessageNotYetSeen,
     /// The filter has not finished initializing.
-    NotReady,
-    /// The request to the endpoint timed out.
-    Timeout,
-    /// Transport failure or a filter-internal error.
-    Unavailable,
+    FilterInitializing,
+    /// The request to the filter timed out.
+    FilterTimeout,
+    /// Transport failure, a filter-internal error, or an answer this client does not recognize.
+    FilterUnavailable,
 }
 
 impl NoQuorumCause {
     /// Stable label value, used for the `reason` label of `rejected_no_quorum` decisions.
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::NotYetKnown => "not_yet_known",
-            Self::NotReady => "not_ready",
-            Self::Timeout => "timeout",
-            Self::Unavailable => "unavailable",
+            Self::MessageNotYetSeen => "message_not_yet_seen",
+            Self::FilterInitializing => "filter_initializing",
+            Self::FilterTimeout => "filter_timeout",
+            Self::FilterUnavailable => "filter_unavailable",
         }
     }
 }
@@ -150,13 +153,16 @@ impl InteropTxValidatorError {
     }
 
     /// Classifies a non-response for [`QuorumNotReached`](Self::QuorumNotReached) by the filter's
-    /// answer.
+    /// answer. Only the codes named here count as the expected case; anything unrecognized is a
+    /// filter problem.
     pub(crate) const fn no_quorum_cause(&self) -> NoQuorumCause {
         match self {
-            Self::Timeout(_) => NoQuorumCause::Timeout,
-            Self::DataUnavailable { code: UNINITIALIZED_CODE } => NoQuorumCause::NotReady,
-            Self::DataUnavailable { .. } => NoQuorumCause::NotYetKnown,
-            _ => NoQuorumCause::Unavailable,
+            Self::Timeout(_) => NoQuorumCause::FilterTimeout,
+            Self::DataUnavailable { code: UNINITIALIZED_CODE } => NoQuorumCause::FilterInitializing,
+            Self::DataUnavailable { code: OUT_OF_SCOPE_CODE | FUTURE_DATA_CODE } => {
+                NoQuorumCause::MessageNotYetSeen
+            }
+            _ => NoQuorumCause::FilterUnavailable,
         }
     }
 
@@ -243,6 +249,51 @@ mod tests {
         );
     }
 
+    /// Only the answers named as expected are labelled as such. A soft code this client does not
+    /// recognize is a filter problem, so it is never left out of an alert by default.
+    #[rstest]
+    #[case::out_of_scope(
+        InteropTxValidatorError::DataUnavailable { code: OUT_OF_SCOPE_CODE },
+        NoQuorumCause::MessageNotYetSeen
+    )]
+    #[case::future_data(
+        InteropTxValidatorError::DataUnavailable { code: FUTURE_DATA_CODE },
+        NoQuorumCause::MessageNotYetSeen
+    )]
+    #[case::uninitialized(
+        InteropTxValidatorError::DataUnavailable { code: UNINITIALIZED_CODE },
+        NoQuorumCause::FilterInitializing
+    )]
+    #[case::unrecognized_soft_code(
+        InteropTxValidatorError::DataUnavailable { code: -1 },
+        NoQuorumCause::FilterUnavailable
+    )]
+    #[case::timeout(InteropTxValidatorError::Timeout(1), NoQuorumCause::FilterTimeout)]
+    #[case::transport(
+        InteropTxValidatorError::other(std::io::Error::other("connection refused")),
+        NoQuorumCause::FilterUnavailable
+    )]
+    fn no_quorum_cause_by_answer(
+        #[case] err: InteropTxValidatorError,
+        #[case] expected: NoQuorumCause,
+    ) {
+        assert_eq!(err.no_quorum_cause(), expected);
+    }
+
+    /// The alert selects `filter_*`, so the prefix must match the severity split.
+    #[test]
+    fn label_prefix_separates_expected_from_filter_problems() {
+        assert_eq!(NoQuorumCause::MessageNotYetSeen.as_str(), "message_not_yet_seen");
+        for cause in [
+            NoQuorumCause::FilterInitializing,
+            NoQuorumCause::FilterTimeout,
+            NoQuorumCause::FilterUnavailable,
+        ] {
+            assert!(cause > NoQuorumCause::MessageNotYetSeen);
+            assert!(cause.as_str().starts_with("filter_"), "{cause}");
+        }
+    }
+
     /// RPC clients see only the message, and match this exact text.
     #[rstest]
     #[case::invalid_entry(InteropTxValidatorError::InvalidEntry(
@@ -253,7 +304,7 @@ mod tests {
     #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached {
         received: 0,
         required: 1,
-        cause: NoQuorumCause::Unavailable,
+        cause: NoQuorumCause::FilterUnavailable,
     })]
     fn message_prefix_marks_definitive_rejections(#[case] err: InteropTxValidatorError) {
         assert_eq!(

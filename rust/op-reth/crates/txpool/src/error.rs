@@ -106,7 +106,7 @@ mod tests {
         InvalidCrossTx::ValidationError(InteropTxValidatorError::QuorumNotReached {
             received: 1,
             required: 2,
-            cause: crate::interop_filter::NoQuorumCause::Unavailable,
+            cause: crate::interop_filter::NoQuorumCause::FilterUnavailable,
         }),
         false,
         false
