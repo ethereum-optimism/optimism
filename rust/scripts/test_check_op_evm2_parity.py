@@ -15,6 +15,7 @@ GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 OP_REVM = "rust/op-revm/src/handler.rs"
+ALLOY_OP_EVM = "rust/alloy-op-evm/src/block/mod.rs"
 OP_EVM2 = "rust/op-evm2/src/handler/deposit.rs"
 
 
@@ -24,7 +25,7 @@ class ParityCheckTest(unittest.TestCase):
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "develop")
-        for path in (OP_REVM, OP_EVM2, "rust/op-revm/README.md"):
+        for path in (OP_REVM, ALLOY_OP_EVM, OP_EVM2, "rust/op-revm/README.md"):
             self.write(path, "base\n")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "init")
@@ -82,6 +83,10 @@ class ParityCheckTest(unittest.TestCase):
     def test_old_crate_change_alone_fails(self):
         self.commit(OP_REVM)
         self.assertIn(OP_REVM, self.assert_fails())
+
+    def test_alloy_op_evm_change_alone_fails(self):
+        self.commit(ALLOY_OP_EVM)
+        self.assertIn(ALLOY_OP_EVM, self.assert_fails())
 
     def test_deleted_old_crate_file_fails(self):
         self.git("rm", "-q", OP_REVM)

@@ -30,11 +30,11 @@ Stack carries on top of upstream Ethereum execution.
   precompiles in `src/precompiles.rs` and fees in `src/l1block.rs`. Its tests check it against
   op-revm.
 
-A transaction execution rule lives in both op-evm2 and op-revm, so a change to one side needs the
-same change on the other. The required `rust-op-evm2-parity` check fails a PR that changes
-`rust/op-revm/src/` without changing `rust/op-evm2/`. For a change with no op-evm2 counterpart,
-add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit of the PR. Run it locally with
-`just check-op-evm2-parity` from `rust/`.
+An execution rule lives in both op-evm2 and the op-revm / alloy-op-evm pair, so a change to one
+side needs the same change on the other. The required `rust-op-evm2-parity` check fails a PR that
+changes `rust/op-revm/src/` or `rust/alloy-op-evm/src/` without changing `rust/op-evm2/`. For a
+change with no op-evm2 counterpart, add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit
+of the PR. Run it locally with `just check-op-evm2-parity` from `rust/`.
 
 ## Scope
 
