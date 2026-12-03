@@ -65,16 +65,8 @@ impl TestAttributesBuilder {
     }
 
     /// Sets the transactions
-    #[allow(dead_code)]
     pub fn with_transactions(mut self, txs: Vec<alloy_primitives::Bytes>) -> Self {
         self.transactions = Some(txs);
-        self
-    }
-
-    /// Sets the gas limit
-    #[allow(dead_code)]
-    pub const fn with_gas_limit(mut self, gas_limit: u64) -> Self {
-        self.gas_limit = Some(gas_limit);
         self
     }
 

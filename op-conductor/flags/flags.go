@@ -7,14 +7,16 @@ import (
 	"github.com/urfave/cli/v2"
 
 	opservice "github.com/ethereum-optimism/optimism/op-service"
-	opflags "github.com/ethereum-optimism/optimism/op-service/flags"
 	"github.com/ethereum-optimism/optimism/op-service/log/logcli"
 	opmetrics "github.com/ethereum-optimism/optimism/op-service/metrics"
 	"github.com/ethereum-optimism/optimism/op-service/oppprof"
 	oprpc "github.com/ethereum-optimism/optimism/op-service/rpc"
 )
 
-const EnvVarPrefix = "OP_CONDUCTOR"
+const (
+	EnvVarPrefix                    = "OP_CONDUCTOR"
+	DefaultExecutionHeaderCacheSize = 1000
+)
 
 var (
 	ConsensusAddr = &cli.StringFlag{
@@ -75,6 +77,12 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_HEARTBEAT_TIMEOUT"),
 		Value:   1000 * time.Millisecond,
 	}
+	RaftElectionTimeout = &cli.DurationFlag{
+		Name:    "raft.election-timeout",
+		Usage:   "Time a candidate waits for votes before starting a new election. Must be at least --raft.heartbeat-timeout.",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_ELECTION_TIMEOUT"),
+		Value:   time.Second,
+	}
 	RaftLeaderLeaseTimeout = &cli.DurationFlag{
 		Name:    "raft.lease-timeout",
 		Usage:   "Leader lease timeout",
@@ -90,6 +98,12 @@ var (
 		Name:    "execution.rpc",
 		Usage:   "HTTP provider URL for execution layer",
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "EXECUTION_RPC"),
+	}
+	ExecutionHeaderCacheSize = &cli.IntFlag{
+		Name:    "execution.header-cache-size",
+		Usage:   "Number of execution layer headers to cache. Zero uses the default.",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "EXECUTION_HEADER_CACHE_SIZE"),
+		Value:   DefaultExecutionHeaderCacheSize,
 	}
 	RollupBoostEnabled = &cli.BoolFlag{
 		Name:    "rollup-boost.enabled",
@@ -210,6 +224,12 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_ROUND_ROBIN_LEADER_TRANSFER"),
 		Value:   false,
 	}
+	HTTPBodyLimitMB = &cli.IntFlag{
+		Name:    "rpc.http-body-limit-mb",
+		Usage:   "HTTP request body size limit in MB for RPC server (default: 5MB, recommended: 64MB for high throughput)",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RPC_HTTP_BODY_LIMIT_MB"),
+		Value:   5,
+	}
 )
 
 var requiredFlags = []cli.Flag{
@@ -217,6 +237,9 @@ var requiredFlags = []cli.Flag{
 	ConsensusPort,
 	RaftServerID,
 	RaftStorageDir,
+}
+
+var requiredSequencerFlags = []cli.Flag{
 	NodeRPC,
 	ExecutionRPC,
 	HealthCheckInterval,
@@ -225,6 +248,7 @@ var requiredFlags = []cli.Flag{
 }
 
 var optionalFlags = []cli.Flag{
+	ExecutionHeaderCacheSize,
 	AdvertisedFullAddr,
 	Paused,
 	RPCEnableProxy,
@@ -235,6 +259,7 @@ var optionalFlags = []cli.Flag{
 	RaftSnapshotThreshold,
 	RaftTrailingLogs,
 	RaftHeartbeatTimeout,
+	RaftElectionTimeout,
 	RaftLeaderLeaseTimeout,
 	RollupBoostEnabled,
 	RollupBoostHealthcheckTimeout,
@@ -247,6 +272,7 @@ var optionalFlags = []cli.Flag{
 	HealthCheckRollupBoostPartialHealthinessToleranceLimit,
 	HealthCheckRollupBoostPartialHealthinessToleranceIntervalSeconds,
 	RoundRobinLeaderTransfer,
+	HTTPBodyLimitMB,
 }
 
 func init() {
@@ -254,19 +280,36 @@ func init() {
 	optionalFlags = append(optionalFlags, logcli.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, opmetrics.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, oppprof.CLIFlags(EnvVarPrefix)...)
-	optionalFlags = append(optionalFlags, opflags.CLIFlags(EnvVarPrefix, "")...)
+	optionalFlags = append(optionalFlags, deprecatedFlags...)
 	optionalFlags = append(optionalFlags, RollupBoostWsURL)
 	optionalFlags = append(optionalFlags, WebsocketServerPort)
-	Flags = append(requiredFlags, optionalFlags...)
+	Flags = append(Flags, requiredFlags...)
+	Flags = append(Flags, requiredSequencerFlags...)
+	Flags = append(Flags, optionalFlags...)
 }
 
 var Flags []cli.Flag
 
 func CheckRequired(ctx *cli.Context) error {
-	for _, f := range requiredFlags {
+	if err := CheckRequiredConsensus(ctx); err != nil {
+		return err
+	}
+	return CheckRequiredSequencer(ctx)
+}
+
+func CheckRequiredConsensus(ctx *cli.Context) error {
+	return checkRequired(ctx, requiredFlags)
+}
+
+func CheckRequiredSequencer(ctx *cli.Context) error {
+	return checkRequired(ctx, requiredSequencerFlags)
+}
+
+func checkRequired(ctx *cli.Context, flags []cli.Flag) error {
+	for _, f := range flags {
 		if !ctx.IsSet(f.Names()[0]) {
 			return fmt.Errorf("flag %s is required", f.Names()[0])
 		}
 	}
-	return opflags.CheckRequiredXor(ctx)
+	return nil
 }

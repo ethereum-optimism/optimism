@@ -11,9 +11,10 @@ use crate::{
     interop::InteropFailsafe,
     interop_filter::{
         ExecutingDescriptor, InteropTxValidatorError,
+        access_list::dedup_inbox_entries,
         metrics::{
             EndpointMetrics, InteropMetrics, REASON_NONE, RESULT_ALLOWED, RESULT_REJECTED_FAILSAFE,
-            RESULT_REJECTED_PRE_INTEROP, decision_for_error,
+            RESULT_REJECTED_PRE_INTEROP, RESULT_REJECTED_TOO_MANY_ENTRIES, decision_for_error,
         },
         parse_access_list_items_to_inbox_entries,
     },
@@ -204,6 +205,11 @@ impl InteropFilterClient {
             self.inner.metrics.record_decision(RESULT_REJECTED_FAILSAFE, REASON_NONE);
             return Some(Err(InvalidCrossTx::FailsafeEnabled));
         }
+
+        let Some(inbox_entries) = dedup_inbox_entries(&inbox_entries) else {
+            self.inner.metrics.record_decision(RESULT_REJECTED_TOO_MANY_ENTRIES, REASON_NONE);
+            return Some(Err(InvalidCrossTx::TooManyAccessEntries));
+        };
 
         if let Err(err) = self
             .check_access_list(
@@ -1113,5 +1119,28 @@ mod tests {
     #[should_panic(expected = "at least one endpoint")]
     async fn builder_rejects_no_endpoints() {
         let _ = InteropFilterClient::builder(Vec::new(), 10).build().await;
+    }
+
+    /// An access list over the cap is rejected locally: a slow endpoint would otherwise hold the
+    /// validation worker until the client timeout.
+    #[tokio::test]
+    async fn over_cap_access_list_is_rejected_without_calling_the_filter() {
+        let slow = MockEndpoint::start(Verdict::Slow, Failsafe::Reply(false)).await;
+        let client = client_for(&[&slow], None).await;
+        let mut checksum = B256::ZERO;
+        checksum[0] = 3;
+        let access = [B256::with_last_byte(1), checksum];
+        let access_list = AccessList(vec![AccessListItem {
+            address: CROSS_L2_INBOX_ADDRESS,
+            storage_keys: access.repeat(crate::interop_filter::MAX_ACCESS_ENTRIES + 1),
+        }]);
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, true).await;
+
+        assert!(
+            matches!(outcome, Some(Err(InvalidCrossTx::TooManyAccessEntries))),
+            "got {outcome:?}"
+        );
     }
 }

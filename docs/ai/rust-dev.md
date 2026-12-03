@@ -13,7 +13,7 @@ All Rust code lives under `rust/`. This is a unified Cargo workspace — always 
 
 Check `rust/Cargo.toml` for the full workspace member list, dependency versions, and lint configuration. The Rust toolchain version is pinned in `rust/rust-toolchain.toml`.
 
-Workspace tool config lives at **`rust/.config/`** — `nextest.toml` (test settings, JUnit output) and `zepter.yaml` (feature-propagation lint). `nextest`, `zepter`, and `cargo-release` discover config **only from the workspace root**, so per-component `rust/<crate>/.config/*.toml` files are *not* read and have no effect — put new test/lint config at `rust/.config/`.
+Workspace tool config lives at **`rust/.config/`** — `nextest.toml` (test settings, JUnit output) and `zepter.yaml` (feature-propagation lint). `nextest` and `zepter` discover config **only from the workspace root**, so per-component `rust/<crate>/.config/*.toml` files are *not* read and have no effect — put new test/lint config at `rust/.config/`.
 
 ### Migrated, not vendored
 
@@ -205,7 +205,7 @@ Op-reth requires `clang` / `libclang-dev` for reth-mdbx-sys bindgen. CI installs
 services run the same formats through `op-core/*`. A change to a wire format or hash
 rule on either side has to agree with the other, pinned by a shared golden vector asserted in both
 suites. The rule and the current
-example live in [opgeth-decoupling.md](opgeth-decoupling.md#cross-implementation-parity);
+example live in [upstream-go-ethereum.md](upstream-go-ethereum.md#cross-implementation-parity);
 batcher-controlled decoders are covered in [derivation.md](derivation.md).
 
 ## Hardforks

@@ -429,6 +429,11 @@ var (
 
 // ParseAccess parses some access-list entries into an Access, and returns the remaining entries.
 // This process can be repeated until no entries are left, to parse an access-list.
+//
+// op-reth deduplicates accesses before querying op-interop-filter by splitting entries at each
+// checksum entry (rust/op-reth/crates/txpool/src/interop_filter/access_list.rs), which relies on
+// an access always ending at its checksum entry. TestAccessListGroupingGoldenVector pins this
+// split in both languages; change both if the encoding changes.
 func ParseAccess(entries []common.Hash) ([]common.Hash, Access, error) {
 	if len(entries) == 0 {
 		return nil, Access{}, errExpectedEntry

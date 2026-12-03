@@ -1,7 +1,4 @@
 SOURCE := source_directory()
-CURRENT_DIR := `pwd`
-DEFAULT_DEVNET_PATH := source_directory() + "/devnets/simple-kona.yaml"
-DEFAULT_OP_PACKAGE_PATH := "github.com/ethpandaops/optimism-package@998796c0f3bb478d63d729e65f0b76e24112e00d"
 
 build-devnet BINARY:
     #!/usr/bin/env bash

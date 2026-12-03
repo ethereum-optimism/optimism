@@ -122,3 +122,16 @@ func TestNewConfig_BackfillShorterThanMessageExpiryWindow(t *testing.T) {
 	require.NoError(t, app.Run([]string{"op-interop-filter", "--backfill-duration=24h"}))
 	require.ErrorContains(t, cfgErr, "backfill-duration 24h0m0s must be at least message-expiry-window 168h0m0s")
 }
+
+func TestNewConfig_MaxAccessEntriesMustBePositive(t *testing.T) {
+	app := cli.NewApp()
+	app.Flags = flags.Flags
+	var cfgErr error
+	app.Action = func(ctx *cli.Context) error {
+		_, cfgErr = NewConfig(ctx, "test")
+		return nil
+	}
+	// Zero must not silently fall back to the default.
+	require.NoError(t, app.Run([]string{"op-interop-filter", "--max-access-entries=0"}))
+	require.ErrorContains(t, cfgErr, "max-access-entries must be positive, got 0")
+}

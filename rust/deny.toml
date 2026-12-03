@@ -13,6 +13,7 @@ unmaintained = "none" # not vulnerabilities
 # Each ignore on one line, reason ending "Review by YYYY-MM-DD." (checked daily by rust-deny-advisories).
 ignore = [
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via elliptic-curve 0.13.8, no fixed 0.5.x release. Review by 2026-12-16." },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via ed25519-dalek 2.x, snow, sp1-curves) has no 4.x fix; affected AVX-512 backend is nightly-only and not enabled here. 5.x bumped to 5.1.0. Review by 2026-12-30." },
 ]
 
 # This section is considered when running `cargo deny check bans`.
@@ -51,22 +52,9 @@ allow = [
 ]
 
 exceptions = [
-  # CC0 is a permissive license but somewhat unclear status for source code
-  # https://tldrlegal.com/license/creative-commons-cc0-1.0-universal
-  { allow = ["CC0-1.0"], name = "secp256k1" },
-  { allow = ["CC0-1.0"], name = "aurora-engine-modexp" },
-  { allow = ["CC0-1.0"], name = "secp256k1-sys" },
-  { allow = ["CC0-1.0"], name = "tiny-keccak" },
-  { allow = ["CC0-1.0"], name = "notify" },
-  # aws-lc-sys includes OpenSSL in its composite license expression
-  { allow = ["OpenSSL"], name = "aws-lc-sys" },
   # gmp feature (optional, LGPL-licensed)
   # gmp-mpfr-sys uses deprecated "LGPL-3.0+" identifier; equivalent to "LGPL-3.0-or-later"
-  { allow = ["LGPL-3.0-or-later"], crate = "rug" },
   { allow = ["LGPL-3.0-or-later", "LGPL-3.0"], crate = "gmp-mpfr-sys" },
-  # Grandfathered MPL-2.0 exceptions from op-reth
-  { allow = ["MPL-2.0"], name = "option-ext" },
-  { allow = ["MPL-2.0"], name = "webpki-root-certs" },
 ]
 
 [[licenses.clarify]]
@@ -79,28 +67,14 @@ name = "rustls-webpki"
 expression = "LicenseRef-rustls-webpki"
 license-files = [{ path = "LICENSE", hash = 0x001c7e6c }]
 
-[[licenses.clarify]]
-name = "webpki"
-expression = "LicenseRef-webpki"
-license-files = [{ path = "LICENSE", hash = 0x001c7e6c }]
-
 [licenses.private]
 ignore = false
 registries = []
 
 [sources]
 allow-git = [
-  "https://github.com/paradigmxyz/reth",
   # Maintenance fork carrying patches not yet included in the selected upstream release.
   "https://github.com/ethereum-optimism/reth",
-  "https://github.com/alloy-rs/alloy",
-  "https://github.com/alloy-rs/hardforks",
-  "https://github.com/alloy-rs/evm",
-  "https://github.com/bluealloy/revm",
-  "https://github.com/paritytech/jsonrpsee",
-  "https://github.com/paradigmxyz/jsonrpsee",
-  "https://github.com/paradigmxyz/revm-inspectors",
-  "https://github.com/foundry-rs/block-explorers",
   "https://github.com/sigp/discv5",
 ]
 unknown-registry = "warn"

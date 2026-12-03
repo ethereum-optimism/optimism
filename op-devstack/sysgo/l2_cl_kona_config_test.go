@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum-optimism/optimism/op-core/forks"
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
+	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	nodeSync "github.com/ethereum-optimism/optimism/op-node/rollup/sync"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/testreq"
@@ -225,5 +227,24 @@ func TestKonaL2CLEnvVerifierL1Confs(t *testing.T) {
 				require.Contains(t, konaL2CLEnv(cfg, false), fmt.Sprintf("KONA_NODE_VERIFIER_L1_CONFS=%d", confirmations))
 			})
 		}
+	}
+}
+
+func TestKonaForkOverrides(t *testing.T) {
+	jovian, karst := uint64(100), uint64(200)
+	cfg := &rollup.Config{JovianTime: &jovian, KarstTime: &karst}
+
+	stripped, env, err := konaForkOverrides(cfg, []forks.Name{forks.Karst})
+	require.NoError(t, err)
+	require.Equal(t, []string{"KONA_NODE_OVERRIDE_KARST=200"}, env)
+	require.Nil(t, stripped.KarstTime, "the overridden fork must be left out of the config file")
+	require.Equal(t, &jovian, stripped.JovianTime, "other forks must be kept")
+	require.Equal(t, &karst, cfg.KarstTime, "the source config must not change")
+
+	_, _, err = konaForkOverrides(cfg, []forks.Name{forks.Lagoon})
+	require.ErrorContains(t, err, "not scheduled")
+	for _, fork := range []forks.Name{forks.Regolith, forks.PectraBlobSchedule} {
+		_, _, err = konaForkOverrides(cfg, []forks.Name{fork})
+		require.ErrorContains(t, err, "not a mainline fork", "fork %s", fork)
 	}
 }

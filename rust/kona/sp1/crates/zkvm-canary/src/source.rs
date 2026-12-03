@@ -1157,11 +1157,12 @@ mod tests {
             max_jitter: Duration::ZERO,
             attempt_deadline: Duration::from_secs(60),
             rpc_request_timeout: Duration::from_secs(2),
-            artifact: ArtifactConfig {
-                url: Url::parse("https://artifacts.example/develop.bin.gz").unwrap(),
-                fetch_timeout: Duration::from_secs(2),
-                allow_file: false,
-            },
+            artifact: ArtifactConfig::new(
+                Url::parse("https://artifacts.example/develop.range.bin.gz").unwrap(),
+                Duration::from_secs(2),
+                false,
+            )
+            .unwrap(),
             metrics_listen: MetricsListen::Disabled,
             max_parent_response_bytes: NonZeroU32::new(1024 * 1024).unwrap(),
             max_parent_response_entries: NonZeroUsize::new(8).unwrap(),

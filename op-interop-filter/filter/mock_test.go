@@ -275,15 +275,21 @@ var _ ChainIngester = (*mockChainIngester)(nil)
 
 // mockCrossValidator is a minimal mock for backend tests that don't need real validation.
 type mockCrossValidator struct {
-	validateErr error
-	errState    *ValidatorError
-	resetTs     uint64
-	resetOK     bool
+	validateErr   error
+	errState      *ValidatorError
+	resetTs       uint64
+	resetOK       bool
+	validateCalls int
+	onValidate    func()
 }
 
 func (m *mockCrossValidator) Start() error { return nil }
 func (m *mockCrossValidator) Stop() error  { return nil }
 func (m *mockCrossValidator) ValidateAccessEntry(access messages.Access, minSafety safety.Level, execDescriptor messages.ExecutingDescriptor) error {
+	m.validateCalls++
+	if m.onValidate != nil {
+		m.onValidate()
+	}
 	return m.validateErr
 }
 func (m *mockCrossValidator) CrossValidatedTimestamp() (uint64, bool) { return 0, false }

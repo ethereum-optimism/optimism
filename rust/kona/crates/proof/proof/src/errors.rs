@@ -93,16 +93,6 @@ pub enum OracleProviderError {
     /// mismatches between expected and actual data structures.
     #[error("Serde error: {0}")]
     Serde(serde_json::Error),
-    /// Unknown or unsupported chain ID.
-    ///
-    /// This error occurs when encountering a chain ID that is not recognized
-    /// by the system. It typically happens when trying to load rollup
-    /// configurations for networks that are not supported or configured.
-    ///
-    /// # Argument
-    /// * `0` - The unknown chain ID that was encountered
-    #[error("Unknown chain ID: {0}")]
-    UnknownChainId(u64),
     /// Output-root preimage carries an unrecognized version word.
     /// Only `OutputVersionV0` (the zero word) is currently defined.
     #[error("Unknown L2 output version: {0}")]

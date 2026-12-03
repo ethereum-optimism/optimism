@@ -153,6 +153,9 @@ abstract contract TimelockGuard is BaseGuard {
     /// @notice Error for invalid timelock delay
     error TimelockGuard_InvalidTimelockDelay();
 
+    /// @notice Error for when a transaction nonce is below the Safe's current nonce.
+    error TimelockGuard_InvalidNonce();
+
     /// @notice Error for when a transaction is already scheduled
     error TimelockGuard_TransactionAlreadyScheduled();
 
@@ -486,9 +489,10 @@ abstract contract TimelockGuard is BaseGuard {
     ///      1. Safe disables the guard via GuardManager.setGuard(address(0)).
     ///      2. Safe calls this clearTimelockGuard() function to remove stored configuration.
     ///      3. If Safe later re-enables the guard, it must call configureTimelockGuard() again.
-    ///      Warning: Clearing the configuration allows all transactions previously scheduled to be
-    ///      scheduled again, including cancelled transactions. It is strongly recommended to
-    ///      manually increment the Safe's nonce when a scheduled transaction is cancelled.
+    ///      Warning: Clearing the configuration allows previously scheduled transactions, including
+    ///      cancelled ones, to be scheduled again if their nonce is at or above the Safe's current
+    ///      nonce. It is strongly recommended to manually increment the Safe's nonce when a
+    ///      scheduled transaction is cancelled.
     function clearTimelockGuard() external {
         Safe callingSafe = Safe(payable(msg.sender));
 
@@ -516,7 +520,7 @@ abstract contract TimelockGuard is BaseGuard {
     ///      recommended that the safe nonce is manually incremented when a scheduled transaction
     ///      is cancelled.
     /// @param _safe The Safe address to schedule the transaction for.
-    /// @param _nonce The nonce of the Safe for the transaction being scheduled.
+    /// @param _nonce The transaction nonce, which must be at least the Safe's current nonce.
     /// @param _params The parameters of the transaction being scheduled.
     /// @param _signatures The signatures of the owners who are scheduling the transaction.
     function scheduleTransaction(
@@ -577,6 +581,11 @@ abstract contract TimelockGuard is BaseGuard {
         //    extending the delay for the original transaction.
         if (_currentSafeState(_safe).scheduledTransactions[txHash].executionTime != 0) {
             revert TimelockGuard_TransactionAlreadyScheduled();
+        }
+
+        // Only transactions with the current or a future Safe nonce can be scheduled.
+        if (_nonce < _safe.nonce()) {
+            revert TimelockGuard_InvalidNonce();
         }
 
         // Verify signatures using the Safe's signature checking logic

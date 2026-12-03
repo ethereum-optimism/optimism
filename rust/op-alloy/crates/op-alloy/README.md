@@ -23,7 +23,7 @@ Notice, provider crates do not support `no_std` compatibility.
 - [`op-alloy-rpc-types`][op-alloy-rpc-types]
 
 If you would like to add `no_std` support to a crate,
-please make sure to update [scripts/check_no_std.sh][check-no-std].
+please make sure to add it to the `check-no-std` recipe in [rust/justfile][check-no-std].
 
 
 ### Credits
@@ -45,7 +45,7 @@ shall be dual licensed as above, without any additional terms or conditions.
 
 <!-- Hyperlinks -->
 
-[check-no-std]: https://github.com/ethereum-optimism/optimism/blob/develop/rust/op-alloy/scripts/check_no_std.sh
+[check-no-std]: https://github.com/ethereum-optimism/optimism/blob/develop/rust/justfile
 
 [kona]: https://github.com/ethereum-optimism/optimism/tree/develop/rust/kona
 [alloy]: https://github.com/alloy-rs/alloy

@@ -54,6 +54,10 @@ pub(crate) const RESULT_REJECTED_PRE_INTEROP: &str = "rejected_pre_interop";
 /// Rejected because failsafe is active (fast-path cached gate, or an endpoint reported failsafe
 /// during the check). All interop txs are rejected while failsafe is on.
 pub(crate) const RESULT_REJECTED_FAILSAFE: &str = "rejected_failsafe";
+/// Rejected because the tx declares more than
+/// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES) accesses. A local gate — the
+/// filter is not contacted.
+pub(crate) const RESULT_REJECTED_TOO_MANY_ENTRIES: &str = "rejected_too_many_entries";
 /// The filter reached quorum and the verdict was invalid (a genuine invalid-entry verdict). The
 /// `reason` label carries the DA reason.
 pub(crate) const RESULT_REJECTED_INVALID: &str = "rejected_invalid";

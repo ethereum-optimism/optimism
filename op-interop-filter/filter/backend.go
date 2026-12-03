@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/ethereum-optimism/optimism/op-interop-filter/flags"
 	"github.com/ethereum-optimism/optimism/op-interop-filter/metrics"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 
@@ -52,6 +53,8 @@ type Backend struct {
 	// Compatibility mode for legacy clients that omit executing chainID.
 	legacyCheckAccessListFormat bool
 
+	maxAccessEntries int
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -72,6 +75,8 @@ type BackendParams struct {
 	CrossValidator              CrossValidator
 	Passthrough                 bool
 	LegacyCheckAccessListFormat bool
+	// MaxAccessEntries caps the entries in one request; zero means flags.DefaultMaxAccessEntries.
+	MaxAccessEntries int
 
 	ReorgRecoveryEnabled bool
 	FailsafeLogInterval  time.Duration
@@ -119,6 +124,11 @@ type failsafeObserver interface {
 func NewBackend(parentCtx context.Context, params BackendParams) *Backend {
 	ctx, cancel := context.WithCancel(parentCtx)
 
+	maxAccessEntries := params.MaxAccessEntries
+	if maxAccessEntries <= 0 {
+		maxAccessEntries = flags.DefaultMaxAccessEntries
+	}
+
 	b := &Backend{
 		log:                         params.Logger,
 		metrics:                     params.Metrics,
@@ -126,6 +136,7 @@ func NewBackend(parentCtx context.Context, params BackendParams) *Backend {
 		crossValidator:              params.CrossValidator,
 		passthrough:                 params.Passthrough,
 		legacyCheckAccessListFormat: params.LegacyCheckAccessListFormat,
+		maxAccessEntries:            maxAccessEntries,
 		ctx:                         ctx,
 		cancel:                      cancel,
 		reorgRecoveryEnabled:        params.ReorgRecoveryEnabled,
@@ -456,6 +467,9 @@ func (b *Backend) CheckAccessList(ctx context.Context, inboxEntries []common.Has
 		b.log.Debug("Supporting legacy check access list format", "executing_chain", execDescriptor.ChainID)
 	}
 
+	// Each entry can cost a read of a whole block record, so parse and count every entry before
+	// validating any, validate repeats once, and stop as soon as the caller gives up.
+	var accesses []messages.Access
 	remaining := inboxEntries
 	for len(remaining) > 0 {
 		var access messages.Access
@@ -466,6 +480,25 @@ func (b *Backend) CheckAccessList(ctx context.Context, inboxEntries []common.Has
 			b.metrics.RecordCheckAccessListRejection("parse_error")
 			return fmt.Errorf("failed to parse access entry: %w", err)
 		}
+		if len(accesses) == b.maxAccessEntries {
+			b.metrics.RecordCheckAccessList(false)
+			b.metrics.RecordCheckAccessListRejection("too_many_entries")
+			return fmt.Errorf("more than %d access entries: %w", b.maxAccessEntries, ErrTooManyAccessEntries)
+		}
+		accesses = append(accesses, access)
+	}
+
+	seen := make(map[messages.Access]struct{}, len(accesses))
+	for _, access := range accesses {
+		if err := ctx.Err(); err != nil {
+			// Nobody receives this answer, so it is neither a failed check nor a rejection.
+			b.metrics.RecordCheckAccessListCancelled()
+			return err
+		}
+		if _, dup := seen[access]; dup {
+			continue
+		}
+		seen[access] = struct{}{}
 
 		if err := b.crossValidator.ValidateAccessEntry(access, minSafety, execDescriptor); err != nil {
 			b.metrics.RecordCheckAccessList(false)
