@@ -110,6 +110,23 @@ jobs:
           working_directory: rust
           command: python3 scripts/upstream-mirrors.py --check-tag-pin
 
+  # Fails a change to the op-revm sources that does not also change op-evm2, unless a commit
+  # carries an `Op-Evm2-Parity: n/a (<reason>)` trailer.
+  rust-op-evm2-parity:
+    docker:
+      - image: <<pipeline.parameters.c-rust_base_image>>
+    resource_class: small.gen2
+    steps:
+      - checkout-with-mise:
+          checkout-method: blobless
+      - get-target-branch
+      - run:
+          name: Check op-evm2 parity
+          working_directory: rust
+          # In the merge queue, the files come from the queue entry and the trailers from the
+          # queued PR's head, because the squash drops them.
+          command: just check-op-evm2-parity --base "origin/$TARGET_BRANCH" --branch "${CIRCLE_BRANCH:-}"
+
   # Shared clippy lint job
   rust-ci-clippy:
     parameters:
@@ -1064,6 +1081,10 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
 
+      - rust-op-evm2-parity:
+          context:
+            - circleci-repo-readonly-authenticated-github-token
+
       - rust-ci-clippy:
           name: rust-clippy
           directory: rust
@@ -1202,6 +1223,7 @@ workflows:
           requires:
             - rust-fmt: terminal
             - rust-reth-tag-pin: terminal
+            - rust-op-evm2-parity: terminal
             - rust-clippy: terminal
             - rust-deny: terminal
             - rust-typos: terminal

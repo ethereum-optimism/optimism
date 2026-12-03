@@ -159,6 +159,16 @@ check-upstream-mirrors: test-upstream-mirrors
 check-reth-tag-pin:
   scripts/upstream-mirrors.py --check-tag-pin
 
+# Run the tests of the op-evm2 parity check.
+test-op-evm2-parity:
+  python3 -m unittest scripts/test_check_op_evm2_parity.py
+
+# Fail if the branch changes rust/op-revm/src but not rust/op-evm2, unless a commit carries the
+# trailer `Op-Evm2-Parity: n/a (<reason>)`. Takes `--base <rev>` (default origin/develop), `--head
+# <rev>` and `--branch <ci-branch>`.
+check-op-evm2-parity *ARGS: test-op-evm2-parity
+  scripts/check-op-evm2-parity.py "$@"
+
 # Check formatting (requires nightly)
 fmt-check:
   cargo +{{NIGHTLY}} fmt --all -- --check
