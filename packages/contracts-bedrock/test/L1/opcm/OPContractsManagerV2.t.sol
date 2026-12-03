@@ -68,6 +68,14 @@ contract OPContractsManagerV2_TestInit is CommonTest {
         super.setUp();
     }
 
+    /// @notice Creates a hook address with code. OPCM only checks that a hook has code.
+    /// @param _name The label for the hook address.
+    /// @return hook_ The hook address.
+    function _mockBridgeHook(string memory _name) internal returns (address hook_) {
+        hook_ = makeAddr(_name);
+        vm.etch(hook_, hex"00");
+    }
+
     function _deployGasLimit() internal view returns (uint64) {
         return Config.isUnoptimized() ? UNOPTIMIZED_DEPLOY_GAS_LIMIT : OPTIMIZED_DEPLOY_GAS_LIMIT;
     }
@@ -1105,6 +1113,27 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         assertEq(vm.load(address(optimismPortal2), bytes32(publishedSlot)), published, "count changed");
     }
 
+    /// @notice Tests that the upgrade attaches a bridge hook to the forked chain.
+    function test_upgrade_bridgeHookOverride_succeeds() public {
+        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
+        skipIfSysFeatureEnabled(Features.INTEROP);
+
+        // This also runs on OP Mainnet for completeness, but for now never set a hook on a chain
+        // that carries migrated pre-Bedrock withdrawals. See
+        // https://github.com/ethereum-optimism/optimism/issues/24397
+        address hook = _mockBridgeHook("bridgeHook");
+        v2UpgradeInput.extraInstructions
+            .push(
+                IOPContractsManagerUtils.ExtraInstruction({
+                    key: "overrides.cfg.bridgeHook", data: abi.encode(IBridgeHook(hook))
+                })
+            );
+
+        runCurrentUpgradeV2(chainPAO, hex"", "PORTAL-110");
+
+        assertEq(address(optimismPortal2.bridgeHook()), hook, "bridge hook not set");
+    }
+
     /// @notice Tests that overriding to a disabled game type reverts during upgrade.
     function test_upgrade_respectedGameTypeOverrideToDisabled_reverts() public {
         v2UpgradeInput.disputeGameConfigs[4].enabled = false;
@@ -1963,14 +1992,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
         });
     }
 
-    /// @notice Creates a hook address with code. OPCM only checks that a hook has code.
-    /// @param _name The label for the hook address.
-    /// @return hook_ The hook address.
-    function _mockBridgeHook(string memory _name) internal returns (address hook_) {
-        hook_ = makeAddr(_name);
-        vm.etch(hook_, hex"00");
-    }
-
     /// @notice Returns the chain contracts a deploy of deployConfig would create, by deploying and
     ///         then reverting to the prior state.
     /// @return cts_ The predicted chain contracts.
@@ -1996,8 +2017,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that an upgrade carrying the bridge hook override attaches a hook to a chain
     ///         that has none.
     function test_upgrade_bridgeHookOverrideSetsHook_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         assertEq(address(cts.optimismPortal.bridgeHook()), address(0), "chain started with a hook");
 
@@ -2012,8 +2031,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
 
     /// @notice Tests that the bridge hook override replaces a hook the chain already has.
     function test_upgrade_bridgeHookOverrideReplacesHook_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         address oldHook = makeAddr("oldBridgeHook");
         _forceSetBridgeHook(cts.optimismPortal, oldHook);
@@ -2029,8 +2046,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
 
     /// @notice Tests that an upgrade rejects a bridge hook with no code.
     function test_upgrade_bridgeHookNoCode_reverts() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
 
         _assertUpgradeRejectsBridgeHook(cts, makeAddr("bridgeHook"));
@@ -2039,8 +2054,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that an upgrade attaches any hook with code, without calling it to check how
     ///         it is wired.
     function test_upgrade_bridgeHookNotInspected_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         address hook = _mockBridgeHook("bridgeHook");
 
@@ -2112,8 +2125,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that replacing the hook preserves existing held-item records. Preserving
     ///         these records does not transfer value from the former hook.
     function test_upgrade_bridgeHookReplacedKeepsHeldItems_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
 
         _forceSetBridgeHook(cts.optimismPortal, makeAddr("oldBridgeHook"));
@@ -2167,8 +2178,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that the bridge hook override sent with another permitted instruction sets the
     ///         hook and applies the other instruction.
     function test_upgrade_bridgeHookWithOtherInstructions_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         // Move the respected game type to a disabled one, so the upgrade only passes validation if
         // the startingRespectedGameType override is applied.
@@ -2198,8 +2207,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that the bridge hook override attaches a hook again after the ProxyAdmin owner
     ///         removed it.
     function test_upgrade_bridgeHookReattachAfterRemove_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         address hook = _mockBridgeHook("bridgeHook");
         prankDelegateCall(cts.proxyAdmin.owner());
@@ -2222,8 +2229,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that an upgrade carrying the bridge hook override emits BridgeHookSet from the
     ///         portal.
     function test_upgrade_bridgeHookOverrideEmitsEvent_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         address hook = _mockBridgeHook("bridgeHook");
 
@@ -2319,20 +2324,8 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
         assertEq(IDelayedWETH(payable(impls.delayedWETHImpl)).delay(), 0);
     }
 
-    /// @notice Tests that deployment with a bridge hook reverts when BRIDGE_HOOK is disabled.
-    function test_deploy_bridgeHookDevFeatureDisabled_reverts() public {
-        skipIfDevFeatureEnabled(DevFeatures.BRIDGE_HOOK);
-
-        deployConfig.bridgeHook = IBridgeHook(makeAddr("bridgeHook"));
-
-        vm.expectRevert(IOPContractsManagerV2.OPContractsManagerV2_BridgeHookNotSupported.selector);
-        opcmV2.deploy(deployConfig);
-    }
-
     /// @notice Tests that custom gas token chains cannot configure a bridge hook.
     function test_deploy_bridgeHookWithCustomGasToken_reverts() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         deployConfig.bridgeHook = IBridgeHook(makeAddr("bridgeHook"));
         deployConfig.useCustomGasToken = true;
 
@@ -2340,29 +2333,8 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
         opcmV2.deploy(deployConfig);
     }
 
-    /// @notice Tests that an upgrade carrying the bridge hook override reverts when BRIDGE_HOOK is
-    ///         disabled.
-    function test_upgrade_bridgeHookDevFeatureDisabled_reverts() public {
-        skipIfDevFeatureEnabled(DevFeatures.BRIDGE_HOOK);
-
-        IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
-        address hook = _mockBridgeHook("bridgeHook");
-
-        prankDelegateCall(cts.proxyAdmin.owner());
-        (bool success, bytes memory reason) = address(opcmV2)
-            .delegatecall(abi.encodeCall(IOPContractsManagerV2.upgrade, (_bridgeHookUpgradeInput(cts, hook))));
-
-        assertFalse(success, "upgrade should have reverted");
-        // nosemgrep: sol-style-use-abi-encodecall
-        assertEq(
-            reason, abi.encodeWithSelector(IOPContractsManagerV2.OPContractsManagerV2_BridgeHookNotSupported.selector)
-        );
-    }
-
     /// @notice Tests that an upgrade cannot attach a bridge hook to a custom gas token chain.
     function test_upgrade_bridgeHookWithCustomGasToken_reverts() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         deployConfig.useCustomGasToken = true;
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         address hook = _mockBridgeHook("bridgeHook");
@@ -2382,8 +2354,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     ///         is already in an interop set. The set would need the same hook on every chain and
     ///         nothing enforces that, which is why the Migrator refuses a hooked chain outright.
     function test_upgrade_bridgeHookWithInterop_reverts() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);
         vm.mockCall(
             address(cts.systemConfig),
@@ -2416,8 +2386,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
 
     /// @notice Tests that a deploy rejects a bridge hook with no code.
     function test_deploy_bridgeHookNoCode_reverts() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         deployConfig.bridgeHook = IBridgeHook(makeAddr("bridgeHook"));
 
         vm.expectRevert(IOPContractsManagerV2.OPContractsManagerV2_InvalidBridgeHook.selector);
@@ -2427,8 +2395,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that a deploy accepts any hook with code, without calling it to check how it
     ///         is wired.
     function test_deploy_bridgeHookNotInspected_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         address hook = _mockBridgeHook("bridgeHook");
         deployConfig.bridgeHook = IBridgeHook(hook);
 
@@ -2440,8 +2406,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
 
     /// @notice Tests that a deploy configuring a bridge hook stores it on the portal.
     function test_deploy_bridgeHookSet_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         address hook = _mockBridgeHook("bridgeHook");
         deployConfig.bridgeHook = IBridgeHook(hook);
 
@@ -2457,8 +2421,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
     /// @notice Tests that configuring a bridge hook does not change the chain contract addresses
     ///         that a deploy produces.
     function test_deploy_bridgeHookKeepsAddresses_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         IOPContractsManagerV2.ChainContracts memory expected = _predictChainContracts();
         deployConfig.bridgeHook = IBridgeHook(_mockBridgeHook("bridgeHook"));
         IOPContractsManagerV2.ChainContracts memory cts = opcmV2.deploy(deployConfig);

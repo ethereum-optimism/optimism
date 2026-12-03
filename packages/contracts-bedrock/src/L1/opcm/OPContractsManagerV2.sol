@@ -187,9 +187,9 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
     ///         - Major bump: New required sequential upgrade
     ///         - Minor bump: Replacement OPCM for same upgrade
     ///         - Patch bump: Development changes (expected for normal dev work)
-    /// @custom:semver 11.0.1
+    /// @custom:semver 11.0.2
     function version() public pure returns (string memory) {
-        return "11.0.1";
+        return "11.0.2";
     }
 
     /// @param _standardValidator The standard validator for this OPCM release.
@@ -765,10 +765,6 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
         view
     {
         if (address(_cfg.bridgeHook) != address(0)) {
-            // The feature is still behind its dev flag.
-            if (!isDevFeatureEnabled(DevFeatures.BRIDGE_HOOK)) {
-                revert OPContractsManagerV2_BridgeHookNotSupported();
-            }
             if (_cfg.useCustomGasToken) {
                 revert OPContractsManagerV2_BridgeHookNotSupported();
             }
