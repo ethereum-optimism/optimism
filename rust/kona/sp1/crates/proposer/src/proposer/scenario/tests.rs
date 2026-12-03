@@ -2565,14 +2565,14 @@ async fn valid_child_of_a_pending_game_is_never_extended() {
         still_pending.snapshot.pending_games.iter().map(|game| game.address).collect::<Vec<_>>(),
         vec![pending.address]
     );
-    assert_ne!(still_pending.snapshot.canonical_head_index, Some(child.factory_index));
+    assert_eq!(still_pending.snapshot.canonical_head_index, Some(U256::from(3)));
     scenario.settle_scheduled(&still_pending).await.unwrap();
 
     // The parent turns out invalid, so the child must never have been extended.
     world.mine_block();
     let invalidated = scenario.tick().await.unwrap();
     assert!(invalidated.snapshot.pending_games.is_empty());
-    assert_ne!(invalidated.snapshot.canonical_head_index, Some(child.factory_index));
+    assert_eq!(invalidated.snapshot.canonical_head_index, Some(U256::from(4)));
     scenario.settle_scheduled(&invalidated).await.unwrap();
     assert_eq!(
         world
@@ -2605,7 +2605,10 @@ async fn valid_child_of_a_pending_game_is_extended_once_the_parent_validates() {
     let mut scenario = ScenarioHarness::new(world.clone(), config).await.unwrap();
 
     let blocked = scenario.tick().await.unwrap();
-    assert_eq!(blocked.snapshot.pending_games.len(), 1);
+    assert_eq!(
+        blocked.snapshot.pending_games.iter().map(|game| game.factory_index).collect::<Vec<_>>(),
+        vec![U256::from(1)]
+    );
     assert_eq!(blocked.snapshot.canonical_head_index, Some(root.factory_index));
     assert!(
         !blocked
