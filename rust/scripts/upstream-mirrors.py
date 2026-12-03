@@ -10,9 +10,10 @@ Tag grammar, in the doc comment of the mirroring item:
     /// UPSTREAM-MIRROR(<kind>): <crate>@<version> <upstream::symbol::path>
 
   <kind>     override | copy | delegate | set | port   (see docs/ai/reth-upstream-mirrors.md)
-  <crate>    crates.io package name, or `reth` for the git-pinned family
-  <version>  exact semver for crates.io; `rev:<sha7>`, `v<semver>`, `op-<base>-<n>` or
-             `pre-<pr>` for reth
+  <crate>    crates.io package name, the name of a package resolved from git (`evm2`), or
+             `reth` for the git-pinned family
+  <version>  exact semver for crates.io; `rev:<sha7>` for a package resolved from git;
+             `rev:<sha7>`, `v<semver>`, `op-<base>-<n>` or `pre-<pr>` for reth
   <symbol>   full upstream path, used to locate the item in upstream sources
 
 Usage:
@@ -260,6 +261,33 @@ def locked_versions(lock_path: Path | None = None) -> dict[str, set[str]]:
     return versions
 
 
+def is_reth_source(source: str) -> bool:
+    """Whether a lockfile `git+` source is a reth repository, whatever its host or scheme."""
+    path = urlsplit(source.split("#", 1)[0].removeprefix("git+")).path.removesuffix("/")
+    return path.removesuffix(".git").endswith("/reth")
+
+
+def locked_git_revisions(lock_path: Path | None = None) -> dict[str, set[str]]:
+    """Every commit the main workspace resolves a git package to, grouped by package name.
+
+    The reth family is left out: its tags name the family's one pin, not a member package.
+    """
+    path = lock_path or RUST_ROOT / "Cargo.lock"
+    with path.open("rb") as lock_file:
+        packages = tomllib.load(lock_file).get("package", [])
+
+    revisions: dict[str, set[str]] = {}
+    for package in packages:
+        source = package.get("source", "")
+        if not source.startswith("git+") or is_reth_source(source):
+            continue
+        commit = source.rpartition("#")[2]
+        if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+            raise ConfigError(f"git source of {package['name']} has no locked commit: {source!r}")
+        revisions.setdefault(package["name"], set()).add(commit)
+    return revisions
+
+
 def reth_pin(manifest_path: Path | None = None) -> tuple[str, str]:
     """Return the one consistent (pin token, source repo) used by the reth family."""
     path = manifest_path or RUST_ROOT / "Cargo.toml"
@@ -314,21 +342,15 @@ def tracked_lockfiles(root: Path | None = None) -> list[Path]:
 
 
 def locked_reth_sources(lock_path: Path) -> dict[str, int]:
-    """Crate count per reth git source in a lockfile, keyed by the source without its commit.
-
-    A reth source is any `git+` source whose path ends in `/reth`, whatever its host or scheme.
-    """
+    """Crate count per reth git source in a lockfile, keyed by the source without its commit."""
     with lock_path.open("rb") as lock_file:
         packages = tomllib.load(lock_file).get("package", [])
 
     sources: dict[str, int] = {}
     for package in packages:
         source = package.get("source", "")
-        if not source.startswith("git+"):
-            continue
-        source = source.split("#", 1)[0]
-        path = urlsplit(source.removeprefix("git+")).path.removesuffix("/")
-        if path.removesuffix(".git").endswith("/reth"):
+        if source.startswith("git+") and is_reth_source(source):
+            source = source.split("#", 1)[0]
             sources[source] = sources.get(source, 0) + 1
     return sources
 
@@ -490,8 +512,10 @@ def classify(
     locked: dict[str, set[str]] | None = None,
     reth_info: tuple[str, str] | None = None,
     requirements: dict[str, str] | None = None,
+    git_revisions: dict[str, set[str]] | None = None,
 ) -> list[Mirror]:
     locked = locked if locked is not None else locked_versions()
+    git_revisions = git_revisions if git_revisions is not None else locked_git_revisions()
     requirements = requirements if requirements is not None else workspace_requirements()
     reth, reth_repo = reth_info if reth_info is not None else reth_pin()
     for mirror in mirrors:
@@ -532,6 +556,23 @@ def classify(
                 # Git revisions, deleted pre-PR sources and tokens of different kinds have
                 # no total ordering. A differing valid token is review work, never silently
                 # current; an older fork tag lands here too.
+                mirror.status = Status.STALE
+            freeze_port(mirror)
+            continue
+
+        if (revisions := git_revisions.get(mirror.crate)) is not None:
+            if re.fullmatch(r"rev:[0-9a-f]{7}", mirror.verified) is None:
+                mirror.status = Status.MALFORMED
+                mirror.note = "a package resolved from git takes `rev:<sha7>`"
+                continue
+            mirror.pinned = ",".join(sorted(f"rev:{commit[:7]}" for commit in revisions))
+            if len(revisions) != 1:
+                mirror.status = Status.AMBIGUOUS_VERSION
+                mirror.note = "multiple resolved commits; the tag does not identify which one it mirrors"
+            elif mirror.verified == mirror.pinned:
+                mirror.status = Status.CURRENT
+            else:
+                # Commits have no ordering: a differing one is review work.
                 mirror.status = Status.STALE
             freeze_port(mirror)
             continue

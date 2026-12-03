@@ -109,6 +109,44 @@ class WorkspaceParsingTests(unittest.TestCase):
             """))
             self.assertEqual(mirrors.locked_versions(lock), {"example": {"1.0.0"}})
 
+    def test_lockfile_git_revisions_leave_out_cratesio_and_reth(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "Cargo.lock"
+            commit = "66687c18b34d3bdbb899f5eb7605070615c03475"
+            lock.write_text(textwrap.dedent(f"""
+                [[package]]
+                name = "example"
+                version = "1.0.0"
+                source = "registry+https://github.com/rust-lang/crates.io-index"
+
+                [[package]]
+                name = "evm2"
+                version = "0.1.0"
+                source = "git+https://github.com/example/evm2?rev={commit}#{commit}"
+
+                [[package]]
+                name = "reth-evm"
+                version = "2.4.0"
+                source = "git+https://github.com/paradigmxyz/reth?tag=v2.4.0#{commit}"
+
+                [[package]]
+                name = "local"
+                version = "0.1.0"
+            """))
+            self.assertEqual(mirrors.locked_git_revisions(lock), {"evm2": {commit}})
+
+    def test_lockfile_git_source_requires_a_locked_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "Cargo.lock"
+            lock.write_text(textwrap.dedent("""
+                [[package]]
+                name = "evm2"
+                version = "0.1.0"
+                source = "git+https://github.com/example/evm2?rev=66687c1"
+            """))
+            with self.assertRaisesRegex(mirrors.ConfigError, "no locked commit"):
+                mirrors.locked_git_revisions(lock)
+
     def test_reth_pin_requires_one_consistent_source(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             manifest = Path(temp) / "Cargo.toml"
@@ -452,14 +490,40 @@ class ClassificationTests(unittest.TestCase):
     def mirror(version: str, *, crate: str = "revm-handler", kind: str = "override"):
         return mirrors.Mirror(kind, crate, version, "upstream::symbol", "src/file.rs", 10)
 
-    def classify(self, mirror, locked=None, requirements=None):
+    EVM2_COMMIT = "66687c18b34d3bdbb899f5eb7605070615c03475"
+
+    def classify(self, mirror, locked=None, requirements=None, git_revisions=None):
         mirrors.classify(
             [mirror],
             locked=locked or {"revm-handler": {"41.0.0"}},
             reth_info=self.RETH_INFO,
             requirements=requirements or {},
+            git_revisions=git_revisions or {"evm2": {self.EVM2_COMMIT}},
         )
         return mirror
+
+    def test_git_package_statuses(self) -> None:
+        for version, kind, status in (
+            ("rev:66687c1", "copy", "current"),
+            ("rev:aef8d3e", "copy", "stale"),
+            ("rev:aef8d3e", "port", "frozen"),
+            ("rev:66687c18", "copy", "malformed"),
+            ("0.1.0", "copy", "malformed"),
+            ("v0.1.0", "copy", "malformed"),
+        ):
+            with self.subTest(version=version, kind=kind):
+                mirror = self.mirror(version, crate="evm2", kind=kind)
+                self.assertEqual(self.classify(mirror).status, status)
+                if status in ("stale", "frozen"):
+                    self.assertEqual(mirror.pinned, "rev:66687c1")
+
+    def test_git_package_with_two_locked_commits_is_ambiguous(self) -> None:
+        mirror = self.mirror("rev:66687c1", crate="evm2")
+        revisions = {"evm2": {self.EVM2_COMMIT, "aef8d3e" + "0" * 33}}
+        self.assertEqual(self.classify(mirror, git_revisions=revisions).status, "ambiguous-version")
+
+    def test_rev_token_of_a_cratesio_crate_is_malformed(self) -> None:
+        self.assertEqual(self.classify(self.mirror("rev:66687c1")).status, "malformed")
 
     def test_invalid_cratesio_version_is_malformed(self) -> None:
         self.assertEqual(self.classify(self.mirror("banana")).status, "malformed")
