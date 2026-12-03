@@ -640,3 +640,46 @@ func TestDecodeAccessList(t *testing.T) {
 		require.ErrorIs(t, err, errExpectedEntry)
 	})
 }
+
+// accessListGroupingGoldenVector is shared with dedup_matches_go_parse_access_golden_vector in
+// rust/op-reth/crates/txpool/src/interop_filter/access_list.rs. It holds access A, access B (with
+// a chain-ID extension entry), both repeated, then a lookup entry with no checksum.
+var accessListGroupingGoldenVector = []common.Hash{
+	common.HexToHash("0x010000000000000000000384000000000000000a000000000000006400000001"), // A
+	common.HexToHash("0x03a418307418e6e69c1dc27733da847421e82ab751a94fa56c2abb38f7e8a929"),
+	common.HexToHash("0x0100000023e20ce5d3c83df8000000000000000b000000000000006500000002"), // B
+	common.HexToHash("0x0200000000000000000000000000000000000000000000000000000087bf8321"),
+	common.HexToHash("0x03611ccd97dc8ea691bf70776249814631a07051d7c6a069f0462c4248bbc066"),
+	common.HexToHash("0x010000000000000000000384000000000000000a000000000000006400000001"), // A
+	common.HexToHash("0x03a418307418e6e69c1dc27733da847421e82ab751a94fa56c2abb38f7e8a929"),
+	common.HexToHash("0x0100000023e20ce5d3c83df8000000000000000b000000000000006500000002"), // B
+	common.HexToHash("0x0200000000000000000000000000000000000000000000000000000087bf8321"),
+	common.HexToHash("0x03611ccd97dc8ea691bf70776249814631a07051d7c6a069f0462c4248bbc066"),
+	common.HexToHash("0x010000000000000000000384000000000000000a000000000000006400000001"), // partial
+}
+
+// TestAccessListGroupingGoldenVector pins that ParseAccess ends each access at its checksum entry,
+// the boundary op-reth splits on, so op-reth's deduplicated list (asserted on the Rust side) holds
+// exactly the distinct accesses of the original, in order, with the same unparseable remainder.
+func TestAccessListGroupingGoldenVector(t *testing.T) {
+	entries := accessListGroupingGoldenVector
+	var ends []int
+	var accesses []Access
+	remaining := entries
+	for len(remaining) > 1 {
+		var access Access
+		var err error
+		remaining, access, err = ParseAccess(remaining)
+		require.NoError(t, err)
+		ends = append(ends, len(entries)-len(remaining))
+		accesses = append(accesses, access)
+		require.Equal(t, byte(PrefixChecksum), entries[len(entries)-len(remaining)-1][0])
+	}
+	require.Equal(t, []int{2, 5, 7, 10}, ends)
+	_, _, err := ParseAccess(remaining)
+	require.ErrorIs(t, err, errExpectedEntry)
+
+	require.Equal(t, accesses[0], accesses[2])
+	require.Equal(t, accesses[1], accesses[3])
+	require.NotEqual(t, accesses[0], accesses[1])
+}
