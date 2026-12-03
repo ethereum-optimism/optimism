@@ -29,7 +29,14 @@ func (m *MockL1Client) HeaderByNumber(ctx context.Context, number *big.Int) (*ty
 	return nil, args.Error(1)
 }
 
+func withoutRetryDelay(t *testing.T) {
+	prev := checkRecentTxsRetryDelay
+	checkRecentTxsRetryDelay = 0
+	t.Cleanup(func() { checkRecentTxsRetryDelay = prev })
+}
+
 func TestTransactions_checkRecentTxs(t *testing.T) {
+	withoutRetryDelay(t)
 	tests := []struct {
 		name             string
 		currentBlock     int64
@@ -159,6 +166,7 @@ func TestCheckRecentTxsInvalidHeader(t *testing.T) {
 }
 
 func TestCheckRecentTxsPersistentReorg(t *testing.T) {
+	withoutRetryDelay(t)
 	l1Client := new(MockL1Client)
 	ctx := context.Background()
 	errExtraAttempt := errors.New("unexpected extra attempt")
@@ -172,4 +180,19 @@ func TestCheckRecentTxsPersistentReorg(t *testing.T) {
 	_, _, err := CheckRecentTxs(ctx, l1Client, 5, common.Address{})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errExtraAttempt)
+}
+
+func TestCheckRecentTxsRetryStopsWithContext(t *testing.T) {
+	l1Client := new(MockL1Client)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	l1Client.On("HeaderByNumber", ctx, (*big.Int)(nil)).Return(&types.Header{Number: big.NewInt(500), BaseFee: big.NewInt(1)}, nil).Once()
+	l1Client.On("NonceAt", ctx, common.Address{}, big.NewInt(500)).Return(uint64(6), nil)
+	l1Client.On("NonceAt", ctx, common.Address{}, big.NewInt(495)).Return(uint64(5), nil)
+	l1Client.On("NonceAt", ctx, common.Address{}, big.NewInt(497)).Return(uint64(7), nil)
+
+	_, _, err := CheckRecentTxs(ctx, l1Client, 5, common.Address{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, errNonceReorg)
+	l1Client.AssertExpectations(t)
 }

@@ -61,7 +61,7 @@ func TestWatchHeadChanges(t *testing.T) {
 	for name, header := range invalid {
 		t.Run(name, func(t *testing.T) {
 			_, err := watch(t, header)
-			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidHead)
 		})
 	}
 }
