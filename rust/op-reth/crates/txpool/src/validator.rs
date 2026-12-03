@@ -329,9 +329,6 @@ where
     async fn validate_remote(&self, transaction: &Tx) -> Result<(), InvalidPoolTransactionError> {
         match self.is_valid_cross_tx(transaction).await {
             None | Some(Ok(())) => Ok(()),
-            Some(Err(InvalidCrossTx::CrossChainTxPreInterop)) => {
-                Err(InvalidTransactionError::TxTypeNotSupported.into())
-            }
             Some(Err(err)) => Err(InvalidPoolTransactionError::Other(Box::new(err))),
         }
     }
@@ -1053,7 +1050,9 @@ mod tests {
         use crate::{
             InvalidCrossTx, OpL1BlockInfo, OpPooledTransaction, OpTransactionValidator,
             interop::MaybeInteropTransaction,
-            interop_filter::{CROSS_L2_INBOX_ADDRESS, InteropFilterClient},
+            interop_filter::{
+                CROSS_L2_INBOX_ADDRESS, InteropFilterClient, InteropTxValidatorError,
+            },
         };
         use alloy_consensus::{SignableTransaction, TxEip1559, transaction::Recovered};
         use alloy_eips::{
@@ -1067,11 +1066,11 @@ mod tests {
         use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
         use reth_optimism_evm::OpEvmConfig;
         use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
-        use reth_primitives_traits::transaction::error::InvalidTransactionError;
         use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
         use reth_transaction_pool::{
-            PoolTransaction, TransactionOrigin, TransactionValidationOutcome,
-            blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
+            PoolTransaction, TransactionOrigin, TransactionValidationOutcome, TransactionValidator,
+            blobstore::InMemoryBlobStore,
+            error::{InvalidPoolTransactionError, PoolError, PoolErrorKind},
             validate::EthTransactionValidatorBuilder,
         };
         use std::{
@@ -1167,12 +1166,14 @@ mod tests {
             filter_url: String,
             interop_active: bool,
         ) -> TestValidator {
-            validator_for(provider(balance), filter_url, interop_active).await
+            validator_for(provider(balance), vec![filter_url], interop_active).await
         }
 
+        /// A validator checking interop txs with the filters at `filter_urls`, or, with none, with
+        /// the client that stands in for an unconfigured filter.
         async fn validator_for(
             client: MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
-            filter_url: String,
+            filter_urls: Vec<String>,
             interop_active: bool,
         ) -> TestValidator {
             let inner = EthTransactionValidatorBuilder::new(
@@ -1180,7 +1181,7 @@ mod tests {
                 OpEvmConfig::optimism(OP_MAINNET.clone()),
             )
             .build(InMemoryBlobStore::default());
-            let interop = InteropFilterClient::builder(vec![filter_url], 10).build().await;
+            let interop = InteropFilterClient::builder(filter_urls, 10).build().await;
             let validator = OpTransactionValidator::with_block_info(
                 inner,
                 OpL1BlockInfo {
@@ -1194,6 +1195,62 @@ mod tests {
         }
 
         const FUNDED: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+
+        /// A tx from [`SIGNER`] with `access_list`.
+        fn tx_with_access_list(access_list: AccessList) -> OpPooledTransaction {
+            let tx: OpTransactionSigned = TxEip1559 {
+                chain_id: 10,
+                gas_limit: 50_000,
+                max_fee_per_gas: 1_000_000_000,
+                to: TxKind::Call(Address::with_last_byte(0x42)),
+                access_list,
+                ..Default::default()
+            }
+            .into_signed(Signature::test_signature())
+            .into();
+            let recovered = Recovered::new_unchecked(tx, SIGNER);
+            let len = recovered.encode_2718_len();
+            OpPooledTransaction::new(recovered, len)
+        }
+
+        /// Without a filter, a node rejects interop txs on the batch path the pool takes too, and
+        /// doesn't penalize the peer that relayed them: one with a filter may accept them.
+        #[tokio::test]
+        async fn no_filter_rejects_interop_txs_in_a_batch() {
+            let validator = validator_for(provider(FUNDED), Vec::new(), true).await;
+            // Naming `CrossL2Inbox` without a storage key doesn't make a tx an interop tx.
+            let not_interop = tx_with_access_list(AccessList(vec![AccessListItem {
+                address: CROSS_L2_INBOX_ADDRESS,
+                storage_keys: Vec::new(),
+            }]));
+
+            let outcomes = TransactionValidator::validate_transactions(
+                &validator,
+                [
+                    (TransactionOrigin::External, interop_tx()),
+                    (TransactionOrigin::External, not_interop),
+                ],
+            )
+            .await;
+
+            let [rejected, admitted]: [_; 2] = outcomes.try_into().expect("two outcomes");
+            assert!(admitted.is_valid(), "got {admitted:?}");
+            let TransactionValidationOutcome::Invalid(_, err) = rejected else {
+                panic!("expected the interop tx to be rejected, got {rejected:?}");
+            };
+            assert!(
+                matches!(
+                    err.downcast_other_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::ValidationError(
+                        InteropTxValidatorError::NoFilterConfigured
+                    ))
+                ),
+                "got {err:?}"
+            );
+            let penalizes_peer = PoolError::new(B256::ZERO, PoolErrorKind::InvalidTransaction(err))
+                .is_bad_transaction();
+            assert!(!penalizes_peer, "must not penalize the relaying peer");
+        }
 
         #[tokio::test]
         async fn unfunded_interop_tx_is_rejected_without_calling_the_filter() {
@@ -1248,7 +1305,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn funded_cross_chain_tx_before_interop_is_unsupported() {
+        async fn funded_cross_chain_tx_before_interop_is_rejected_without_penalty() {
             let calls = Arc::new(AtomicUsize::new(0));
             let (url, _server) = counting_filter(calls.clone(), true).await;
             let validator = validator(FUNDED, url, false).await;
@@ -1260,13 +1317,14 @@ mod tests {
             };
             assert!(
                 matches!(
-                    err,
-                    InvalidPoolTransactionError::Consensus(
-                        InvalidTransactionError::TxTypeNotSupported
-                    )
+                    err.downcast_other_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::CrossChainTxPreInterop)
                 ),
                 "got {err:?}"
             );
+            let penalizes_peer = PoolError::new(B256::ZERO, PoolErrorKind::InvalidTransaction(err))
+                .is_bad_transaction();
+            assert!(!penalizes_peer, "an older or filterless peer may relay it");
             assert_eq!(calls.load(Ordering::SeqCst), 0);
         }
 
@@ -1281,7 +1339,7 @@ mod tests {
                 during_check.add_account(SIGNER, ExtendedAccount::new(1, FUNDED));
             })
             .await;
-            let validator = validator_for(client, url, true).await;
+            let validator = validator_for(client, vec![url], true).await;
 
             let outcome =
                 validator.validate_one(TransactionOrigin::External, interop_tx_with_nonce(1)).await;
@@ -1306,7 +1364,7 @@ mod tests {
                 during_check.add_account(SIGNER, ExtendedAccount::new(0, U256::ZERO));
             })
             .await;
-            let validator = validator_for(client, url, true).await;
+            let validator = validator_for(client, vec![url], true).await;
 
             let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
 

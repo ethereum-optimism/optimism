@@ -1139,8 +1139,8 @@ pub struct OpPoolBuilder<
     pub pool_config_overrides: PoolBuilderConfigOverrides,
     /// Enable transaction conditionals.
     pub enable_tx_conditional: bool,
-    /// Interop filter endpoints for txpool-level interop validation. When empty, interop
-    /// transaction validation in the txpool is disabled.
+    /// Interop filter endpoints for txpool-level interop validation. When empty on a chain that
+    /// schedules Lagoon, the txpool rejects interop transactions.
     pub interop_endpoints: Vec<String>,
     /// Minimum number of definitive verdicts required to decide an interop check. When None,
     /// defaults to the number of endpoints (unanimity).
@@ -1209,9 +1209,9 @@ impl<T, O, W> OpPoolBuilder<T, O, W> {
         self
     }
 
-    /// Sets the interop filter endpoints and quorum. Pass an empty vec to disable interop
-    /// transaction validation. `interop_min_responses` defaults to the number of endpoints
-    /// (unanimity) when None.
+    /// Sets the interop filter endpoints and quorum. With an empty vec on a chain that schedules
+    /// Lagoon, the txpool rejects interop transactions. `interop_min_responses` defaults to the
+    /// number of endpoints (unanimity) when None.
     pub fn with_interop(
         mut self,
         interop_endpoints: Vec<String>,
@@ -1293,33 +1293,17 @@ where
     ) -> eyre::Result<Self::Pool> {
         let Self { pool_config_overrides, ordering, validator_wrapper, .. } = self;
 
-        // Interop filter used for txpool validation.
-        let interop_client = if self.interop_endpoints.is_empty() {
-            if ctx.chain_spec().is_interop_active_at_timestamp(ctx.head().timestamp) {
-                info!(target: "reth::cli",
-                    "No interop filter URL configured (--rollup.interop-http), interop transaction validation disabled."
-                );
-            }
-            None
-        } else {
-            let endpoint_count = self.interop_endpoints.len();
-            let effective_min_responses = self.interop_min_responses.unwrap_or(endpoint_count);
-            info!(target: "reth::cli",
-                endpoints = endpoint_count,
-                min_responses = effective_min_responses,
-                "Interop filter configured: a tx is accepted only when {effective_min_responses} of {endpoint_count} endpoints return a definitive verdict and all agree it is valid"
-            );
-            let mut builder = InteropFilterClient::builder(
-                self.interop_endpoints.clone(),
-                ctx.chain_spec().chain_id(),
-            )
-            .minimum_safety(self.interop_safety_level)
-            .failsafe(self.interop_failsafe.clone());
-            if let Some(min) = self.interop_min_responses {
-                builder = builder.min_responses(min);
-            }
-            Some(builder.build().await)
-        };
+        let lagoon_scheduled =
+            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
+        let interop_client = interop_filter_client(
+            self.interop_endpoints.clone(),
+            self.interop_min_responses,
+            self.interop_safety_level,
+            self.interop_failsafe.clone(),
+            ctx.chain_spec().chain_id(),
+            lagoon_scheduled,
+        )
+        .await;
 
         let blob_store = reth_node_builder::components::create_blob_store(ctx)?;
         let validator =
@@ -1377,8 +1361,7 @@ where
         );
 
         // Enable the interop filter on reorg whenever interop is scheduled or already active
-        let interop_filter_enabled =
-            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
+        let interop_filter_enabled = lagoon_scheduled;
         let transaction_pool = OpPool::new(inner_pool, interop_filter_enabled);
 
         reth_node_builder::components::spawn_maintenance_tasks(
@@ -1390,11 +1373,9 @@ where
         info!(target: "reth::cli", "Transaction pool initialized (interop filter enabled = {interop_filter_enabled})");
         debug!(target: "reth::cli", "Spawned txpool maintenance task");
 
-        // The Op txpool maintenance task is only spawned when interop is scheduled/active and an
-        // interop filter is configured.
-        if ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never &&
-            let Some(ref interop) = interop_client
-        {
+        // The Op txpool maintenance task is only spawned when interop is scheduled/active; without
+        // a configured filter it runs against the client that rejects every interop tx.
+        if lagoon_scheduled && let Some(ref interop) = interop_client {
             // Spawn failsafe polling task (shares interop filter client via clone).
             ctx.task_executor().spawn_critical_task(
                 "Op txpool failsafe polling task",
@@ -1433,6 +1414,49 @@ where
 
         Ok(transaction_pool)
     }
+}
+
+/// The interop filter client the txpool checks interop transactions with.
+///
+/// On a chain that schedules Lagoon, a node with no endpoints gets a client that behaves like a
+/// filter rejecting every interop tx: without a filter it can't check their executing messages,
+/// and a block builder would otherwise include invalid ones. Forwarding to the sequencer
+/// (`--rollup.sequencer`) happens before, and regardless of, the pool.
+async fn interop_filter_client(
+    endpoints: Vec<String>,
+    min_responses: Option<usize>,
+    safety_level: SafetyLevel,
+    failsafe: InteropFailsafe,
+    chain_id: u64,
+    lagoon_scheduled: bool,
+) -> Option<InteropFilterClient> {
+    if endpoints.is_empty() {
+        if !lagoon_scheduled {
+            return None;
+        }
+        warn!(target: "reth::cli",
+            "Interop is scheduled and no interop filter is configured (--rollup.interop-http): the \
+             txpool rejects interop transactions. Forwarding to the sequencer \
+             (--rollup.sequencer) is unaffected. A node that builds blocks needs an interop \
+             filter to include them."
+        );
+    } else {
+        let endpoint_count = endpoints.len();
+        let effective_min_responses = min_responses.unwrap_or(endpoint_count);
+        info!(target: "reth::cli",
+            endpoints = endpoint_count,
+            min_responses = effective_min_responses,
+            "Interop filter configured: a tx is accepted only when {effective_min_responses} of {endpoint_count} endpoints return a definitive verdict and all agree it is valid"
+        );
+    }
+    let has_endpoints = !endpoints.is_empty();
+    let mut builder = InteropFilterClient::builder(endpoints, chain_id)
+        .minimum_safety(safety_level)
+        .failsafe(failsafe);
+    if has_endpoints && let Some(min) = min_responses {
+        builder = builder.min_responses(min);
+    }
+    Some(builder.build().await)
 }
 
 /// A basic optimism payload service builder
@@ -1670,7 +1694,9 @@ pub type OpNetworkPrimitives = BasicNetworkPrimitives<OpPrimitives, OpPooledTran
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_primitives::B256;
     use jsonrpsee::{RpcModule, types::ErrorObjectOwned};
+    use reth_optimism_txpool::interop_filter::{ExecutingDescriptor, InteropTxValidatorError};
     use reth_rpc_api::IntoEngineApiRpcModule;
 
     /// Lets a plain [`RpcModule`] stand in for the engine API when building an [`AuthRpcModule`].
@@ -1756,6 +1782,35 @@ mod tests {
                 "{method} is still served over the auth server"
             );
         }
+    }
+
+    /// On a chain that schedules interop, a node with no filter gets a client that rejects every
+    /// interop tx. Elsewhere it gets none: there, a tx naming `CrossL2Inbox` is an ordinary tx.
+    #[tokio::test]
+    async fn interop_filter_client_without_endpoints_fails_closed_once_lagoon_is_scheduled() {
+        let client = |endpoints: Vec<String>, lagoon_scheduled| {
+            interop_filter_client(
+                endpoints,
+                Some(2),
+                SafetyLevel::CrossUnsafe,
+                InteropFailsafe::default(),
+                10,
+                lagoon_scheduled,
+            )
+        };
+
+        assert!(client(Vec::new(), false).await.is_none());
+
+        let unconfigured = client(Vec::new(), true).await.expect("Lagoon is scheduled");
+        let verdict = unconfigured
+            .check_access_list(&[B256::ZERO], ExecutingDescriptor::new(10, 0, None))
+            .await;
+        assert!(matches!(verdict, Err(InteropTxValidatorError::NoFilterConfigured)), "{verdict:?}");
+
+        let endpoints =
+            vec!["http://interop.local".to_string(), "http://interop2.local".to_string()];
+        assert!(client(endpoints.clone(), false).await.is_some());
+        assert!(client(endpoints, true).await.is_some());
     }
 
     #[test]

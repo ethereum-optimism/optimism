@@ -213,10 +213,10 @@ pub struct RollupArgs {
     /// HTTP endpoint(s) for the interop filter, used to validate the interop messages referenced
     /// by incoming transactions. Repeat the flag to configure multiple endpoints; each check is
     /// fanned out to all of them and combined by quorum agreement (see
-    /// `--rollup.interop-min-responses`). When none are set, interop transaction validation is
-    /// disabled: a node that builds blocks will then include transactions carrying invalid
-    /// interop messages, producing invalid blocks. It is only safe to leave this unset on nodes
-    /// that do not build blocks.
+    /// `--rollup.interop-min-responses`). When none are set and the chain schedules interop, the
+    /// txpool rejects interop transactions, as a filter that rejects all of them would. Forwarding
+    /// to `--rollup.sequencer` is unaffected. A node that builds blocks needs this set to include
+    /// interop transactions.
     #[arg(long = "rollup.interop-http", value_name = "INTEROP_HTTP_URL")]
     pub interop_http: Vec<String>,
 

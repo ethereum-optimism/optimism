@@ -30,6 +30,9 @@ type OpRethConfig struct {
 	// runtime otherwise enables proofs-history on every op-reth node; some CLI-superset binaries
 	// reject --proofs-history in the mode under test.
 	DisableProofsHistory bool
+	// InteropURLs are the interop filter HTTP endpoints, combined by quorum. With none, on a chain
+	// that schedules interop, the node gets a filter that accepts every interop tx.
+	InteropURLs []string
 }
 
 // DefaultOpRethConfig returns a zero-valued OpRethConfig that callers can mutate via OpRethOptions.
@@ -99,7 +102,7 @@ func OpRethWithInteropURL(interopURL string) OpRethOption {
 		if interopURL == "" {
 			return
 		}
-		cfg.ExtraArgs = append(cfg.ExtraArgs, "--rollup.interop-http="+interopURL)
+		cfg.InteropURLs = append(cfg.InteropURLs, interopURL)
 	})
 }
 

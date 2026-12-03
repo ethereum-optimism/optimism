@@ -127,6 +127,11 @@ pub enum InteropTxValidatorError {
         invalid: usize,
     },
 
+    /// No interop filter is configured, so the client rejects every interop tx, as a filter that
+    /// never accepts one would.
+    #[error("no interop filter configured")]
+    NoFilterConfigured,
+
     /// Catch-all variant.
     #[error("interop filter server error: {0}")]
     Other(Box<dyn error::Error + Send + Sync>),
