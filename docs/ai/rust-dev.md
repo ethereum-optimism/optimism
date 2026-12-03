@@ -86,6 +86,9 @@ just test
 # Unit tests only (excludes online tests)
 just test-unit
 
+# op-evm2 with default features (pure-Rust crypto backends)
+just test-op-evm2-pure-rust
+
 # Doc tests only
 just test-docs
 ```

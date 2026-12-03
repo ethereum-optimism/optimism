@@ -341,6 +341,11 @@ jobs:
       - store_test_results:
           path: <<parameters.directory>>/target/nextest/default
           when: always
+      # `just test` also runs op-evm2 under the op-evm2-pure-rust profile. Other recipes leave
+      # this directory absent, which only logs that no results were found.
+      - store_test_results:
+          path: <<parameters.directory>>/target/nextest/op-evm2-pure-rust
+          when: always
       # Raw JUnit as an artifact, for debugging when store_test_results reports 0
       # results (see ethereum-optimism/optimism#19577).
       - store_artifacts:
