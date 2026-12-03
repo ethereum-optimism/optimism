@@ -159,6 +159,12 @@ check-upstream-mirrors: test-upstream-mirrors
 check-reth-tag-pin:
   scripts/upstream-mirrors.py --check-tag-pin
 
+# Fail unless every evm2 git dependency, `[patch]` entries included, pins one full `rev` of a
+# repository GitHub resolves to alloy-rs/evm2, every tracked Cargo.lock resolves evm2 to it, and
+# the commit is on the upstream default branch (asks the GitHub API).
+check-evm2-pin:
+  scripts/upstream-mirrors.py --check-evm2-pin
+
 # Run the tests of the op-evm2 parity check.
 test-op-evm2-parity:
   python3 -m unittest scripts/test_check_op_evm2_parity.py

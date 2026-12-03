@@ -36,6 +36,13 @@ changes `rust/op-revm/src/` or `rust/alloy-op-evm/src/` without changing `rust/o
 change with no op-evm2 counterpart, add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit
 of the PR. Run it locally with `just check-op-evm2-parity` from `rust/`.
 
+`rust/Cargo.toml` pins evm2 by a full `rev`. The required `rust-reth-tag-pin` job also runs
+`just check-evm2-pin`, which fails unless every evm2 git dependency and `[patch]` entry pins that
+one `rev` from a repository GitHub resolves to `alloy-rs/evm2`, every tracked `Cargo.lock`
+resolves evm2 to it, and the commit is on the upstream default branch. GitHub serves fork-only
+commits through the upstream URL, so a repository allow-list alone does not catch them. Locally
+it uses `GITHUB_TOKEN` or `GH_TOKEN` when set.
+
 ## Scope
 
 The execution layer: EVM execution, state transitions, block processing, and the L2-specific
