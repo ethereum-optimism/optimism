@@ -1293,11 +1293,17 @@ where
     ) -> eyre::Result<Self::Pool> {
         let Self { pool_config_overrides, ordering, validator_wrapper, .. } = self;
 
+        let interop_scheduled =
+            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
+
         // Interop filter used for txpool validation.
         let interop_client = if self.interop_endpoints.is_empty() {
-            if ctx.chain_spec().is_interop_active_at_timestamp(ctx.head().timestamp) {
-                info!(target: "reth::cli",
-                    "No interop filter URL configured (--rollup.interop-http), interop transaction validation disabled."
+            if interop_scheduled {
+                warn!(target: "reth::cli",
+                    "Interop is scheduled but no interop filter is configured (--rollup.interop-http): \
+                     the txpool admits interop transactions without checking their executing \
+                     messages. A node that builds blocks will include invalid executing messages, \
+                     and those blocks will be replaced. Set --rollup.interop-http on block builders."
                 );
             }
             None
@@ -1377,9 +1383,7 @@ where
         );
 
         // Enable the interop filter on reorg whenever interop is scheduled or already active
-        let interop_filter_enabled =
-            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
-        let transaction_pool = OpPool::new(inner_pool, interop_filter_enabled);
+        let transaction_pool = OpPool::new(inner_pool, interop_scheduled);
 
         reth_node_builder::components::spawn_maintenance_tasks(
             ctx,
@@ -1387,14 +1391,11 @@ where
             &final_pool_config,
         )?;
 
-        info!(target: "reth::cli", "Transaction pool initialized (interop filter enabled = {interop_filter_enabled})");
         debug!(target: "reth::cli", "Spawned txpool maintenance task");
 
         // The Op txpool maintenance task is only spawned when interop is scheduled/active and an
         // interop filter is configured.
-        if ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never &&
-            let Some(ref interop) = interop_client
-        {
+        if interop_scheduled && let Some(ref interop) = interop_client {
             // Spawn failsafe polling task (shares interop filter client via clone).
             ctx.task_executor().spawn_critical_task(
                 "Op txpool failsafe polling task",
