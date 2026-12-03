@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/raft"
 	boltdb "github.com/hashicorp/raft-boltdb/v2"
 
-	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 )
@@ -23,11 +22,11 @@ var _ Consensus = (*RaftConsensus)(nil)
 
 // RaftConsensus implements Consensus using raft protocol.
 type RaftConsensus struct {
-	log       log.Logger
-	rollupCfg *rollup.Config
+	log log.Logger
 
-	serverID raft.ServerID
-	r        *raft.Raft
+	serverID   raft.ServerID
+	r          *raft.Raft
+	leadership *raftLeadership
 
 	transport *raft.NetworkTransport
 	// advertisedAddr is the host & port to contact this server.
@@ -55,11 +54,11 @@ type RaftConsensusConfig struct {
 
 	StorageDir         string
 	Bootstrap          bool
-	RollupCfg          *rollup.Config
 	SnapshotInterval   time.Duration
 	SnapshotThreshold  uint64
 	TrailingLogs       uint64
 	HeartbeatTimeout   time.Duration
+	ElectionTimeout    time.Duration
 	LeaderLeaseTimeout time.Duration
 }
 
@@ -81,6 +80,9 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 	rc.TrailingLogs = cfg.TrailingLogs
 	rc.SnapshotThreshold = cfg.SnapshotThreshold
 	rc.HeartbeatTimeout = cfg.HeartbeatTimeout
+	if cfg.ElectionTimeout != 0 {
+		rc.ElectionTimeout = cfg.ElectionTimeout
+	}
 	rc.LeaderLeaseTimeout = cfg.LeaderLeaseTimeout
 	rc.LocalID = raft.ServerID(cfg.ServerID)
 	// Don't shutdown raft when the leader removes itself from the cluster.
@@ -89,6 +91,15 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 	// cannot rejoin without a restart. With this set to false, the node transitions
 	// to follower state and can be re-added to the cluster immediately.
 	rc.ShutdownOnRemove = false
+	if err := raft.ValidateConfig(rc); err != nil {
+		return nil, fmt.Errorf("invalid raft config: %w", err)
+	}
+
+	// NotifyCh delivers every transition in order. LeaderCh may coalesce them.
+	// Raft waits for the receiver, so the observer must stay responsive and
+	// never wait for the conductor's control loop to consume an update.
+	notifications := make(chan bool)
+	rc.NotifyCh = notifications
 
 	baseDir := filepath.Join(cfg.StorageDir, cfg.ServerID)
 	if _, err := os.Stat(baseDir); os.IsNotExist(err) {
@@ -148,6 +159,7 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 		log.Error("failed to create raft", "err", err)
 		return nil, fmt.Errorf("failed to create raft: %w", err)
 	}
+	leadership := observeRaftLeadership(r, log, notifications, rc.HeartbeatTimeout)
 
 	// If bootstrap = true, start raft in bootstrap mode, this will allow the current node to elect itself as leader when there's no other participants
 	// and allow other nodes to join the cluster.
@@ -176,6 +188,9 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 			if errors.Is(err, raft.ErrCantBootstrap) {
 				log.Warn("Raft cluster already exists, skipping bootstrap")
 			} else {
+				shutdownErr := r.Shutdown().Error()
+				leadership.stop()
+				err = errors.Join(err, shutdownErr)
 				return nil, fmt.Errorf("failed to bootstrap raft cluster: %w", err)
 			}
 		}
@@ -184,9 +199,9 @@ func NewRaftConsensus(log log.Logger, cfg *RaftConsensusConfig) (*RaftConsensus,
 	return &RaftConsensus{
 		log:           log,
 		r:             r,
+		leadership:    leadership,
 		serverID:      raft.ServerID(cfg.ServerID),
 		unsafeTracker: fsm,
-		rollupCfg:     cfg.RollupCfg,
 		transport:     transport,
 	}, err
 }
@@ -262,7 +277,7 @@ func (rc *RaftConsensus) LeaderWithID() *ServerInfo {
 
 // LeaderCh implements Consensus, it returns a channel that will be notified when leadership status changes (true = leader, false = follower).
 func (rc *RaftConsensus) LeaderCh() <-chan bool {
-	return rc.r.LeaderCh()
+	return rc.leadership.updates
 }
 
 // ServerID implements Consensus, it returns the server ID of the current server.
@@ -295,6 +310,7 @@ func (rc *RaftConsensus) TransferLeaderTo(id string, addr string) error {
 
 // Shutdown implements Consensus, it shuts down the consensus protocol client.
 func (rc *RaftConsensus) Shutdown() error {
+	defer rc.leadership.stop()
 	if err := rc.r.Shutdown().Error(); err != nil {
 		rc.log.Error("failed to shutdown raft", "err", err)
 		return err
@@ -327,6 +343,11 @@ func (rc *RaftConsensus) LatestUnsafePayload() (*eth.ExecutionPayloadEnvelope, e
 	}
 
 	return rc.unsafeTracker.UnsafeHead(), nil
+}
+
+// LocalUnsafePayload implements Consensus, it returns the latest unsafe payload applied to the local FSM.
+func (rc *RaftConsensus) LocalUnsafePayload() *eth.ExecutionPayloadEnvelope {
+	return rc.unsafeTracker.UnsafeHead()
 }
 
 // ClusterMembership implements Consensus, it returns the current cluster membership configuration.

@@ -308,10 +308,9 @@ async fn finalize_task_stops_on_block_at_unrequested_height(
     assert_eq!(state, original_state);
 }
 
-/// While the execution layer catches up, it answers null for a pinned target's height, and the
-/// target is skipped until its upstream resubmits it. An error response or a transport failure is a
-/// failed lookup and is retried for either kind of target. A by-number target is below the safe
-/// head, so the engine must have it: its absence stops the node.
+/// While the execution layer catches up or after it restarted, it answers null for the target's
+/// height, and the target is skipped until its upstream resubmits it. An error response or a
+/// transport failure is a failed lookup and is retried for either kind of target.
 #[rstest]
 #[case::pinned_null(pinned_target(), Unavailable::Null, is_not_yet_available, Skip)]
 #[case::pinned_error_response(
@@ -326,7 +325,7 @@ async fn finalize_task_stops_on_block_at_unrequested_height(
     is_transport_error,
     Temporary
 )]
-#[case::by_number_null(numbered_target(), Unavailable::Null, is_block_not_found, Critical)]
+#[case::by_number_null(numbered_target(), Unavailable::Null, is_block_not_found, Skip)]
 #[case::by_number_error_response(
     numbered_target(),
     Unavailable::ErrorResponse,

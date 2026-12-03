@@ -1,10 +1,11 @@
 //! Helpers for optimism specific RPC implementations.
 
 use crate::{SequencerClientError, SequencerMetrics};
-use alloy_json_rpc::{RpcRecv, RpcSend};
+use alloy_json_rpc::{RpcError, RpcRecv, RpcSend};
 use alloy_primitives::{B256, hex};
 use alloy_rpc_client::{BuiltInConnectionString, ClientBuilder, RpcClient as Client};
 use alloy_rpc_types_eth::erc4337::TransactionConditional;
+use alloy_transport::TransportErrorKind;
 use alloy_transport_http::{Http, reqwest as alloy_reqwest};
 use std::{
     str::FromStr,
@@ -20,9 +21,6 @@ const SEQUENCER_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Sequencer client error
 #[derive(Error, Debug)]
 pub enum Error {
-    /// Invalid scheme
-    #[error("Invalid scheme of sequencer url: {0}")]
-    InvalidScheme(String),
     /// Invalid header or value provided.
     #[error("Invalid header: {0}")]
     InvalidHeader(String),
@@ -151,7 +149,7 @@ impl SequencerClient {
         let resp = tokio::time::timeout(SEQUENCER_REQUEST_TIMEOUT, request)
             .await
             .map_err(|_| SequencerClientError::Timeout(SEQUENCER_REQUEST_TIMEOUT))
-            .and_then(|resp| resp.map_err(SequencerClientError::from))
+            .and_then(|resp| resp.map_err(|err| SequencerClientError::from(without_url(err))))
             .inspect_err(|err| {
                 warn!(
                     target: "rpc::sequencer",
@@ -201,6 +199,19 @@ impl SequencerClient {
     }
 }
 
+/// Strips the endpoint url from an error raised by the http transport.
+fn without_url(err: RpcError<TransportErrorKind>) -> RpcError<TransportErrorKind> {
+    match err {
+        RpcError::Transport(TransportErrorKind::Custom(err)) => {
+            match err.downcast::<alloy_reqwest::Error>() {
+                Ok(err) => TransportErrorKind::custom(err.without_url()),
+                Err(err) => RpcError::Transport(TransportErrorKind::Custom(err)),
+            }
+        }
+        err => err,
+    }
+}
+
 #[derive(Debug)]
 struct SequencerClientInner {
     /// The endpoint of the sequencer
@@ -214,7 +225,13 @@ struct SequencerClientInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OpEthApiError;
     use alloy_primitives::U64;
+    use jsonrpsee_types::error::{ErrorObject, INTERNAL_ERROR_CODE};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
 
     #[tokio::test]
     async fn test_http_body_str() {
@@ -256,7 +273,7 @@ mod tests {
     async fn test_request_times_out_on_unresponsive_sequencer() {
         // The kernel completes the handshake for a bound listener, but nothing ever reads the
         // request or replies.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let client = SequencerClient::new(url).await.unwrap();
 
@@ -268,6 +285,81 @@ mod tests {
         .expect("forwarding to an unresponsive sequencer must not hang");
 
         assert!(matches!(result, Err(SequencerClientError::Timeout(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn test_forward_error_without_url() {
+        let client = SequencerClient::new("http://127.0.0.1:1/api-key/FOO123").await.unwrap();
+
+        let err = client.forward_raw_transaction(&[0x01]).await.unwrap_err();
+        let err = ErrorObject::from(OpEthApiError::from(err));
+        assert_eq!(err.code(), INTERNAL_ERROR_CODE);
+        assert_eq!(err.message(), "error sending request");
+
+        let err = client
+            .forward_raw_transaction_conditional(&[0x01], TransactionConditional::default())
+            .await
+            .unwrap_err();
+        let err = ErrorObject::from(OpEthApiError::from(err));
+        assert_eq!(err.code(), INTERNAL_ERROR_CODE);
+        assert!(!err.message().contains("FOO123"), "{}", err.message());
+        assert!(!err.message().contains("127.0.0.1"), "{}", err.message());
+    }
+
+    fn serve(status: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+            }
+        });
+        format!("http://{addr}/api-key/FOO123")
+    }
+
+    async fn forward_error(status: &'static str, body: &'static str) -> ErrorObject<'static> {
+        let client = SequencerClient::new(serve(status, body)).await.unwrap();
+        let err = client.forward_raw_transaction(&[0x01]).await.unwrap_err();
+        ErrorObject::from(OpEthApiError::from(err))
+    }
+
+    #[tokio::test]
+    async fn test_forward_http_error_without_body() {
+        let err = forward_error("404 Not Found", "Cannot POST /api-key/FOO123").await;
+        assert_eq!(err.code(), INTERNAL_ERROR_CODE);
+        assert_eq!(err.message(), "sequencer returned HTTP status 404");
+
+        let err = forward_error(
+            "502 Bad Gateway",
+            "<html>upstream http://127.0.0.1:1/api-key/FOO123 failed</html>",
+        )
+        .await;
+        assert_eq!(err.code(), INTERNAL_ERROR_CODE);
+        assert_eq!(err.message(), "sequencer returned HTTP status 502");
+    }
+
+    #[tokio::test]
+    async fn test_forward_deser_error_without_body() {
+        let err = forward_error("200 OK", "not json for /api-key/FOO123").await;
+        assert_eq!(err.code(), INTERNAL_ERROR_CODE);
+        assert!(err.message().starts_with("deserialization error"), "{}", err.message());
+        assert!(!err.message().contains("FOO123"), "{}", err.message());
+    }
+
+    #[tokio::test]
+    async fn test_forward_error_resp() {
+        let body = r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"nonce too low"}}"#;
+        for status in ["200 OK", "400 Bad Request"] {
+            let err = forward_error(status, body).await;
+            assert_eq!(err.code(), -32000);
+            assert_eq!(err.message(), "nonce too low");
+        }
     }
 
     #[tokio::test]

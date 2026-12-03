@@ -29,6 +29,7 @@ use std::{
     num::NonZeroUsize,
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 use strum::IntoEnumIterator;
 use tracing::{debug, error, info};
@@ -83,7 +84,9 @@ pub(super) enum JwtValidationError {
 ///           --l1-beacon http://localhost:5052 \
 ///           --l2-engine-rpc http://localhost:8551
 ///
-/// # Run as sequencer with custom JWT secret
+/// # Run as sequencer with custom JWT secret. The sequencer boots stopped and builds no
+/// # blocks until it is started with the `admin_startSequencer` RPC, unless
+/// # `--sequencer.start` is set.
 /// kona node --mode sequencer \
 ///           --l1-eth-rpc http://localhost:8545 \
 ///           --l1-beacon http://localhost:5052 \
@@ -260,13 +263,19 @@ impl NodeCommand {
         Self::is_jwt_signature_error(error.as_ref() as &dyn std::error::Error)
     }
 
+    /// Builds the node's one authenticated engine connection, bounding each request by
+    /// `--l2-engine-timeout`.
+    fn engine_connection(&self) -> anyhow::Result<RootProvider<Optimism>> {
+        let jwt_secret = self.l2_jwt_secret()?;
+        let timeout = Duration::from_millis(self.l2_client_args.l2_engine_timeout);
+        Ok(rpc::engine(self.l2_client_args.l2_engine_rpc.clone(), jwt_secret, timeout))
+    }
+
     /// Builds the node's one authenticated engine connection and validates the JWT secret by
     /// exchanging capabilities over it. Since the engine rejects a request signed with the wrong
     /// secret, this ensures that the secret passed as a cli arg is correct before the node starts.
     pub async fn connect_engine(&self) -> anyhow::Result<RootProvider<Optimism>> {
-        let jwt_secret = self.l2_jwt_secret()?;
-
-        let engine = rpc::engine(self.l2_client_args.l2_engine_rpc.clone(), jwt_secret);
+        let engine = self.engine_connection()?;
 
         let exchange = || async {
             match engine.exchange_capabilities(vec![]).await {
@@ -301,6 +310,7 @@ impl NodeCommand {
 
     /// Run the Node subcommand.
     pub async fn run(self, args: &GlobalArgs) -> anyhow::Result<()> {
+        let sequencer_config = self.sequencer_flags.config()?;
         let cfg = self.get_l2_config(args)?;
         if cfg.is_alt_da_enabled() {
             bail!("kona-node does not support alt-DA chains");
@@ -325,6 +335,7 @@ impl NodeCommand {
             provider: l1_provider.clone(),
             beacon: self.l1_rpc_args.l1_beacon.clone(),
             slot_duration_override: self.l1_rpc_args.l1_slot_duration_override,
+            epoch_poll_interval: Duration::from_secs(self.l1_rpc_args.l1_epoch_poll_interval),
         };
 
         // If metrics are enabled, initialize the global cli metrics.
@@ -344,9 +355,8 @@ impl NodeCommand {
         let derivation_delegate_url = self.derivation_delegate_args.l2_follow_source;
         if safe_db.is_some() && derivation_delegate_url.is_some() {
             bail!(
-                "--safedb.path cannot be combined with derivation delegation: a delegated node \
-                 derives nothing itself, so the record would never be written and would be \
-                 served stale"
+                "--safedb.path cannot be combined with --l2-follow-source: a Light CL derives \
+                 nothing itself, so the record would never be written and would be served stale"
             );
         }
 
@@ -358,7 +368,7 @@ impl NodeCommand {
             p2p_config,
             rpc_config,
         )
-        .with_sequencer_config(self.sequencer_flags.config())
+        .with_sequencer_config(sequencer_config)
         .with_derivation_delegate_url(derivation_delegate_url)
         .with_dependency_set(dependency_set)
         .with_safe_db(safe_db)
@@ -455,8 +465,16 @@ impl NodeCommand {
         }
     }
 
-    /// Get the L2 rollup config, either from a file or the superchain registry.
+    /// Get the L2 rollup config, either from a file or the superchain registry, with the fork
+    /// override flags applied. Fails if the resulting forks are out of order, as op-node does.
     pub fn get_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
+        let cfg = args.apply_overrides(self.load_l2_config(args)?);
+        cfg.check_fork_order().context("Invalid hardfork schedule")?;
+        Ok(cfg)
+    }
+
+    /// Loads the L2 rollup config, either from a file or the superchain registry.
+    fn load_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
         match &self.l2_config_file {
             Some(path) => {
                 debug!("Loading l2 config from file: {:?}", path);
@@ -519,8 +537,9 @@ impl NodeCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_provider::Provider;
     use kona_providers_alloy::BlockLabel;
-    use std::{net::TcpListener, time::Duration};
+    use std::net::TcpListener;
     use tokio::time::{self, Instant};
 
     #[tokio::test(start_paused = true)]
@@ -545,5 +564,33 @@ mod tests {
             waited >= rpc::TIMEOUT && waited <= rpc::TIMEOUT + Duration::from_millis(1),
             "{waited:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_requests_to_a_stalled_endpoint_fail_at_the_configured_deadline() {
+        // Nothing ever answers, as in the L1 test above. The configured deadline exceeds
+        // `rpc::TIMEOUT`, so the test also fails if that constant still caps engine requests.
+        let deadline = Duration::from_secs(30);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let command = NodeCommand::parse_from([
+            "node",
+            "--l1=http://localhost:8545",
+            "--l1.beacon=http://localhost:5052",
+            &format!("--l2=http://{}", listener.local_addr().unwrap()),
+            &format!("--l2.jwt-secret-encoded={}", "11".repeat(32)),
+            "--l2.timeout=30000",
+        ]);
+        let engine = command.engine_connection().unwrap();
+
+        let started = Instant::now();
+        let result = time::timeout(deadline * 2, engine.get_block_number())
+            .await
+            .expect("engine request did not fail within twice its deadline");
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("deadline has elapsed"), "{error}");
+        // Timers round up to the next millisecond.
+        let waited = started.elapsed();
+        assert!(waited >= deadline && waited <= deadline + Duration::from_millis(1), "{waited:?}");
     }
 }

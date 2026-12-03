@@ -4,7 +4,6 @@ use crate::{
     cache::{BuildApplyOutcome, BuildTicket, SequenceManager},
     pending_state::PendingStateRegistry,
     tx_cache::TransactionCache,
-    validation::{CanonicalBlockFingerprint, ReconciliationStrategy},
     worker::{BuildResult, FlashBlockBuilder, FlashblockCachedReceipt},
 };
 use alloy_primitives::B256;
@@ -21,32 +20,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{oneshot, watch},
     time::sleep,
 };
 use tracing::*;
 
 const CONNECTION_BACKOUT_PERIOD: Duration = Duration::from_secs(5);
-
-/// Default maximum depth for pending blocks ahead of canonical.
-const DEFAULT_MAX_DEPTH: u64 = 64;
-
-/// Capacity for the canonical block notification channel.
-/// This bounds memory usage while allowing for some buffering during catch-up.
-const CANONICAL_BLOCK_CHANNEL_CAPACITY: usize = 128;
-
-/// Notification about a new canonical block for reconciliation.
-#[derive(Debug, Clone)]
-pub struct CanonicalBlockNotification {
-    /// The canonical block number.
-    pub block_number: u64,
-    /// Canonical block hash.
-    pub block_hash: B256,
-    /// Canonical parent hash.
-    pub parent_hash: B256,
-    /// Transaction hashes in the canonical block.
-    pub tx_hashes: Vec<B256>,
-}
 
 /// The `FlashBlockService` maintains an in-memory [`PendingFlashBlock`] built out of a sequence of
 /// [`FlashBlock`]s.
@@ -59,8 +38,6 @@ pub struct FlashBlockService<
 > {
     /// Incoming flashblock stream.
     incoming_flashblock_rx: S,
-    /// Receiver for canonical block notifications (bounded to prevent OOM).
-    canonical_block_rx: Option<mpsc::Receiver<CanonicalBlockNotification>>,
     /// Signals when a block build is in progress.
     in_progress_tx: watch::Sender<Option<FlashBlockBuildInfo>>,
     /// Broadcast channel to forward received flashblocks from the subscription.
@@ -78,16 +55,6 @@ pub struct FlashBlockService<
     pending_states: PendingStateRegistry<N>,
     /// Transaction execution cache for incremental flashblock building.
     tx_cache: TransactionCache<N>,
-
-    /// Epoch counter for state invalidation.
-    ///
-    /// Incremented whenever speculative state is cleared (reorg, catch-up, depth limit).
-    /// Used to detect and discard stale build results from in-flight jobs that were
-    /// started before the state was invalidated.
-    state_epoch: u64,
-
-    /// Maximum depth for pending blocks ahead of canonical before clearing.
-    max_depth: u64,
     /// `FlashBlock` service's metrics
     metrics: FlashBlockServiceMetrics,
 }
@@ -122,7 +89,6 @@ where
         let (received_flashblocks_tx, _) = tokio::sync::broadcast::channel(128);
         Self {
             incoming_flashblock_rx,
-            canonical_block_rx: None,
             in_progress_tx,
             received_flashblocks_tx,
             builder: FlashBlockBuilder::new(evm_config, provider),
@@ -131,34 +97,8 @@ where
             sequences: SequenceManager::new(compute_state_root),
             pending_states: PendingStateRegistry::new(),
             tx_cache: TransactionCache::new(),
-            state_epoch: 0,
-            max_depth: DEFAULT_MAX_DEPTH,
             metrics: FlashBlockServiceMetrics::default(),
         }
-    }
-
-    /// Sets the canonical block receiver for reconciliation.
-    ///
-    /// When canonical blocks are received, the service will reconcile the pending
-    /// flashblock state to handle catch-up and reorg scenarios.
-    ///
-    /// The channel should be bounded to prevent unbounded memory growth. Use
-    /// [`create_canonical_block_channel`] to create a properly sized channel.
-    pub fn with_canonical_block_rx(
-        mut self,
-        rx: mpsc::Receiver<CanonicalBlockNotification>,
-    ) -> Self {
-        self.canonical_block_rx = Some(rx);
-        self
-    }
-
-    /// Sets the maximum depth for pending blocks ahead of canonical.
-    ///
-    /// If pending blocks get too far ahead of the canonical chain, the pending
-    /// state will be cleared to prevent unbounded memory growth.
-    pub const fn with_max_depth(mut self, max_depth: u64) -> Self {
-        self.max_depth = max_depth;
-        self
     }
 
     /// Returns the sender half for the received flashblocks broadcast channel.
@@ -190,8 +130,7 @@ where
     /// This loop:
     /// 1. Checks if any build job has completed and processes results
     /// 2. Receives and batches all immediately available flashblocks
-    /// 3. Processes canonical block notifications for reconciliation
-    /// 4. Attempts to build a block from the complete sequence
+    /// 3. Attempts to build a block from the complete sequence
     ///
     /// Note: this should be spawned
     pub async fn run(mut self, tx: watch::Sender<Option<PendingFlashBlock<N>>>) {
@@ -220,24 +159,7 @@ where
                         continue;
                     };
 
-                    // Check if the state epoch has changed since this job started.
-                    // If so, the speculative state has been invalidated (e.g., by a reorg)
-                    // and we should discard the build result AND the returned cache to avoid
-                    // reintroducing stale state that was cleared during reconciliation.
-                    if job.epoch != self.state_epoch {
-                        trace!(
-                            target: "flashblocks",
-                            job_epoch = job.epoch,
-                            current_epoch = self.state_epoch,
-                            "Discarding stale build result and cache (state was invalidated)"
-                        );
-                        self.metrics.stale_builds_discarded.increment(1);
-                        // Don't restore the returned cache - keep the cleared cache from reconciliation
-                        self.schedule_followup_build();
-                        continue;
-                    }
-
-                    // Restore the transaction cache from the spawned task (only if epoch matched)
+                    // Restore the transaction cache from the spawned task
                     self.tx_cache = returned_cache;
 
                     match result {
@@ -348,18 +270,6 @@ where
                         }
                     }
                 }
-
-                // Event 3: Canonical block notification for reconciliation
-                Some(notification) = async {
-                    match self.canonical_block_rx.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    self.process_canonical_block(notification);
-                    // Try to build after reconciliation in case we can now build
-                    self.try_start_build_job();
-                }
             }
         }
     }
@@ -371,43 +281,6 @@ where
             self.metrics.drain_followup_started.increment(1);
         } else {
             self.metrics.drain_followup_noop.increment(1);
-        }
-    }
-
-    /// Processes a canonical block notification and reconciles pending state.
-    fn process_canonical_block(&mut self, notification: CanonicalBlockNotification) {
-        let canonical_fingerprint = CanonicalBlockFingerprint {
-            block_number: notification.block_number,
-            block_hash: notification.block_hash,
-            parent_hash: notification.parent_hash,
-            tx_hashes: notification.tx_hashes,
-        };
-
-        let strategy =
-            self.sequences.process_canonical_block(canonical_fingerprint, self.max_depth);
-
-        // Record metrics based on strategy
-        if matches!(strategy, ReconciliationStrategy::HandleReorg) {
-            self.metrics.reorg_count.increment(1);
-        }
-
-        // Clear pending states and transaction cache for strategies that invalidate speculative
-        // state. Also increment the state epoch to invalidate any in-flight build jobs.
-        if matches!(
-            strategy,
-            ReconciliationStrategy::HandleReorg |
-                ReconciliationStrategy::CatchUp |
-                ReconciliationStrategy::DepthLimitExceeded { .. }
-        ) {
-            self.pending_states.clear();
-            self.tx_cache.clear();
-            self.state_epoch = self.state_epoch.wrapping_add(1);
-            trace!(
-                target: "flashblocks",
-                new_epoch = self.state_epoch,
-                ?strategy,
-                "State invalidated, incremented epoch"
-            );
         }
     }
 
@@ -478,12 +351,7 @@ where
             let result = builder.execute(args, Some(&mut tx_cache));
             let _ = result_tx.send((result, tx_cache));
         });
-        self.job = Some(BuildJob {
-            start_time: Instant::now(),
-            epoch: self.state_epoch,
-            ticket,
-            result_rx,
-        });
+        self.job = Some(BuildJob { start_time: Instant::now(), ticket, result_rx });
         true
     }
 }
@@ -499,33 +367,16 @@ pub struct FlashBlockBuildInfo {
     pub block_number: u64,
 }
 
-/// A running build job with metadata for tracking and invalidation.
+/// A running build job with metadata for tracking.
 #[derive(Debug)]
 struct BuildJob<N: NodePrimitives> {
     /// When the job was started.
     start_time: Instant,
-    /// The state epoch when this job was started.
-    ///
-    /// If the service's `state_epoch` has changed by the time this job completes,
-    /// the result should be discarded as the speculative state has been invalidated.
-    epoch: u64,
     /// Opaque ticket identifying the exact sequence snapshot targeted by this build job.
     ticket: BuildTicket,
     /// Receiver for the build result and returned transaction cache.
     #[allow(clippy::type_complexity)]
     result_rx: oneshot::Receiver<(eyre::Result<Option<BuildResult<N>>>, TransactionCache<N>)>,
-}
-
-/// Creates a bounded channel for canonical block notifications.
-///
-/// This returns a sender/receiver pair with a bounded capacity to prevent
-/// unbounded memory growth. If the receiver falls behind, senders will
-/// block until space is available.
-///
-/// Returns `(sender, receiver)` tuple for use with [`FlashBlockService::with_canonical_block_rx`].
-pub fn create_canonical_block_channel()
--> (mpsc::Sender<CanonicalBlockNotification>, mpsc::Receiver<CanonicalBlockNotification>) {
-    mpsc::channel(CANONICAL_BLOCK_CHANNEL_CAPACITY)
 }
 
 #[derive(Metrics)]
@@ -541,10 +392,6 @@ struct FlashBlockServiceMetrics {
     current_index: Gauge,
     /// Number of errors from the subblocks stream, idle-timeout reconnects included.
     stream_errors: Counter,
-    /// Number of reorgs detected during canonical block reconciliation.
-    reorg_count: Counter,
-    /// Number of build results discarded due to state invalidation (reorg during build).
-    stale_builds_discarded: Counter,
     /// Number of completions rejected because pending sequence identity no longer matched.
     build_reject_pending_sequence_mismatch: Counter,
     /// Number of completions rejected because pending revision no longer matched.

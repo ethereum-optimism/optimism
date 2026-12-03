@@ -38,7 +38,7 @@ git tag -l '<component>/v*' --sort=-v:refname | head -5
 Notes written against an RC carry `-rc.N` in the heading, compare link and image tag, and
 have to be retargeted later (step 8) — a retarget that refuses because the finalized tag
 sits on a different commit means regenerating from scratch. So ask the release manager
-whether they want to finalize with `just release` first. It is their call, and it is slow,
+whether they want to finalize the RC first. It is their call, and it is slow,
 so do not stall on it — write the RC notes if they say no.
 
 ## 2. Get the draft

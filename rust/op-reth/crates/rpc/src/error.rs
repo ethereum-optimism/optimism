@@ -171,7 +171,22 @@ impl From<SequencerClientError> for jsonrpsee_types::error::ErrorObject<'static>
                 message,
                 data,
             })) => jsonrpsee_types::error::ErrorObject::owned(code as i32, message, data),
-            err => jsonrpsee_types::error::ErrorObject::owned(
+            SequencerClientError::HttpError(err) => {
+                let message = match &err {
+                    RpcError::Transport(kind) => kind.as_http_error().map_or_else(
+                        || kind.to_string(),
+                        |http| format!("sequencer returned HTTP status {}", http.status),
+                    ),
+                    RpcError::DeserError { err, .. } => format!("deserialization error: {err}"),
+                    err => err.to_string(),
+                };
+                jsonrpsee_types::error::ErrorObject::owned(
+                    INTERNAL_ERROR_CODE,
+                    message,
+                    None::<String>,
+                )
+            }
+            err @ SequencerClientError::Timeout(_) => jsonrpsee_types::error::ErrorObject::owned(
                 INTERNAL_ERROR_CODE,
                 err.to_string(),
                 None::<String>,

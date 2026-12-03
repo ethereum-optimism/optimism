@@ -42,7 +42,7 @@ func testSetMaxDASize(t *testing.T, compliantSequencer bool, sequencerDown bool)
 	sequencer := mockrpc.NewMockRPC(t, testlog.Logger(t, slog.LevelDebug), mockrpc.WithExpectationsFile(t, expectationsFile))
 	endpoint := sequencer.Endpoint()
 
-	config := mockConfig(t)
+	config := mockConfig()
 	config.ExecutionRPC = endpoint
 	config.NodeRPC = endpoint // this won't be used but needs to be set to get the conductor to init properly
 	config.RPCEnableProxy = true
@@ -50,6 +50,10 @@ func testSetMaxDASize(t *testing.T, compliantSequencer bool, sequencerDown bool)
 	config.RPC.ListenPort = 0 // Let the system pick a random port, which we will inspect later
 
 	logger, logs := testlog.CaptureLogger(t, slog.LevelDebug)
+	cons := &consensusmocks.Consensus{}
+	cons.EXPECT().LeaderCh().Return(nil)
+	hmon := &healthmocks.HealthMonitor{}
+	hmon.EXPECT().Subscribe().Return(nil)
 
 	conductor, err := NewOpConductor(
 		ctx,
@@ -58,8 +62,8 @@ func testSetMaxDASize(t *testing.T, compliantSequencer bool, sequencerDown bool)
 		&metrics.NoopMetricsImpl{},
 		"test-version",
 		&clientmocks.SequencerControl{}, // not used in this test
-		&consensusmocks.Consensus{},     // not used in this test
-		&healthmocks.HealthMonitor{},    // not used in this test
+		cons,
+		hmon,
 	)
 	require.NoError(t, err)
 

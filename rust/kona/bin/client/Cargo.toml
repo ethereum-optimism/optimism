@@ -10,7 +10,6 @@ repository.workspace = true
 
 [dependencies]
 # Proof
-kona-mpt.workspace = true
 kona-preimage.workspace = true
 kona-executor.workspace = true
 kona-proof.workspace = true
@@ -23,7 +22,6 @@ kona-derive.workspace = true
 kona-driver.workspace = true
 kona-interop.workspace = true
 kona-registry.workspace = true
-kona-protocol.workspace = true
 kona-genesis = { workspace = true, features = ["serde"] }
 
 # Alloy
@@ -31,11 +29,9 @@ alloy-rlp.workspace = true
 alloy-eips.workspace = true
 alloy-consensus.workspace = true
 alloy-primitives.workspace = true
-alloy-rpc-types-engine.workspace = true
 
 # Op Alloy
 op-alloy-consensus.workspace = true
-op-alloy-rpc-types-engine = { workspace = true, features = ["serde"] }
 
 # Execution
 revm.workspace = true
@@ -44,9 +40,7 @@ alloy-op-evm.workspace = true
 alloy-evm = { workspace = true }
 
 # General
-lru.workspace = true
-spin.workspace = true
-serde.workspace = true
+# `#[client_entry]` expands to `cfg_if::cfg_if!`.
 cfg-if.workspace = true
 tracing.workspace = true
 serde_json.workspace = true

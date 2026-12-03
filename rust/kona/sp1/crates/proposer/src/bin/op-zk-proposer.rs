@@ -21,10 +21,15 @@ use op_zk_proposer::{
     proposer::Proposer,
     prover::{LocalCudaProofProvider, MockProofProvider, NetworkProofProvider, ProofProvider},
     signer::{Signer, SignerLock},
+    version,
 };
 
 #[derive(Debug, Parser)]
-#[command(version, about = env!("CARGO_PKG_DESCRIPTION"))]
+#[command(
+    version = version::short_version(),
+    long_version = version::long_version(),
+    about = env!("CARGO_PKG_DESCRIPTION")
+)]
 struct Cli {
     /// Predefined network name recognized by OP Stack services, such as `op-mainnet`.
     ///
@@ -164,5 +169,34 @@ async fn main() -> Result<()> {
             err = local_cuda.fatal() => Err(err.context("local CUDA prover failed")),
         },
         None => proposer.run().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    // Tests build without a release's injected `GIT_VERSION` and `GIT_COMMIT`,
+    // so both version flags report the unreleased fallbacks.
+
+    /// `-V` prints the short version.
+    #[test]
+    fn short_version_flag_reports_the_build_version() {
+        assert_eq!(Cli::command().render_version(), "op-zk-proposer 0.0.0-dev (unknown)\n");
+    }
+
+    /// `--version`, which the image smoke test runs, prints the full build metadata.
+    #[test]
+    fn long_version_flag_reports_the_build_metadata() {
+        assert_eq!(
+            Cli::command().render_long_version(),
+            "op-zk-proposer Version: 0.0.0-dev\n\
+             Commit SHA: unknown\n\
+             Build Timestamp: unknown\n\
+             Build Features: unknown\n\
+             Build Profile: unknown\n"
+        );
     }
 }

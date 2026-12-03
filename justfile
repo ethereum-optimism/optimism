@@ -352,8 +352,12 @@ _go-tests-ci-internal go_test_flags="": build-superchain-go
       # concrete import path per line; `circleci tests split` reads
       # CIRCLE_NODE_TOTAL/INDEX itself and falls back to name-based splitting
       # for packages with no timing data yet.
+      # The develop merge queue's timings, when shard-timings fetched them (see shard-tests.sh).
+      TIMINGS_FILE="_shard-timings/${CIRCLE_JOB:-}.json"
+      set --
+      if [ -s "$TIMINGS_FILE" ]; then set -- --timings-file "$TIMINGS_FILE"; fi
       PARALLEL_PACKAGES=$(printf '%s\n' $ALL_PACKAGES \
-          | circleci tests split --split-by=timings --timings-type=classname \
+          | circleci tests split --split-by=timings --timings-type=classname "$@" \
           | tr '\n' ' ')
       # An empty share for one node is a legitimate timing-bucketing outcome;
       # the packages run on the other nodes. Only an empty package list
@@ -505,6 +509,11 @@ shfmt-check:
 shfmt-fix:
   {{SHELL_SCRIPTS}} -exec shfmt --write {} \;
 
+# Serves a live preview of docs/public-docs at http://localhost:3000. Extra args go to `mint dev`.
+[positional-arguments]
+public-docs *args:
+  cd docs/public-docs && bun install --frozen-lockfile && bun run dev "$@"
+
 # Generates a table of contents for the README.md file.
 toc:
   md_toc -p github README.md
@@ -557,6 +566,11 @@ release-paths component:
         op-node|op-proposer|op-dispute-mon)
             specs=("{{ component }}/" "$go_shared")
             ;;
+        op-interop-filter)
+            # op-interop-filter stores logs in op-supernode's logs DB and reads
+            # chain config through op-node's rollup config.
+            specs=("op-interop-filter/" "linked=op-supernode/supernode/activity/interop/raftwallogdb/,op-node/chaincfg/,op-node/rollup/types.go,op-node/rollup/chain_spec.go,op-node/rollup/toggles.go" "$go_shared")
+            ;;
         op-batcher)
             # op-batcher builds channels with op-node's derivation code, against
             # op-node's rollup config.
@@ -593,7 +607,7 @@ release-paths component:
             specs=("packages/contracts-bedrock/")
             ;;
         *)
-            echo "error: component must be one of: op-node, op-batcher, op-proposer, op-challenger, op-dispute-mon, op-reth, op-deployer, op-contracts, op-supernode, kona-*, op-zk-proposer; is {{ component }}" >&2
+            echo "error: component must be one of: op-node, op-batcher, op-proposer, op-challenger, op-dispute-mon, op-reth, op-deployer, op-contracts, op-supernode, op-interop-filter, kona-*, op-zk-proposer; is {{ component }}" >&2
             exit 1
             ;;
     esac

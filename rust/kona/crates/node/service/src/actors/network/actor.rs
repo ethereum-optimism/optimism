@@ -113,9 +113,6 @@ pub enum NetworkActorError {
     /// Network driver error.
     #[error(transparent)]
     NetworkDriver(#[from] NetworkDriverError),
-    /// The network driver was missing its unsafe block receiver.
-    #[error("Missing unsafe block receiver in network driver")]
-    MissingUnsafeBlockReceiver,
     /// Channel closed unexpectedly.
     #[error("Channel closed unexpectedly")]
     ChannelClosed,
