@@ -16,7 +16,6 @@ Active flags:
 | Flag | Gates |
 |------|-------|
 | `DeployV2DisputeGames` | Legacy, no longer used; constant kept for historical reasons |
-| `BridgeHook` | Bridge hook configuration on OptimismPortal2, currently planned only for the compliance module |
 | `OPPrivate` | The OP Private `ChainConfig` predeploy in L2 genesis, holding the chain's settlement chain ID (op-deployer chain override `settlementChainId`, per chain only). A chain whose `settlementChainId` names an earlier chain of the same intent is a private chain: op-deployer reuses that chain's L1 contracts for it and skips it in `validate` and `verify` |
 | `SuperRootGamesMigration` | Super-root games migration path in OPCM upgrade — **enabled by default** |
 
@@ -59,10 +58,9 @@ What it gates is **runtime activation timing** in op-node (when NUT bundle depos
 
 A separate, **test-only** assembler exists for Foundry tests and fork scripts. It reads env vars for opt-in features and hardcodes default-on features. It is isolated from the production path — no `src/` contract and no production deploy script reads these controls.
 
-- `DEV_FEATURE__BRIDGE_HOOK`
 - `DEV_FEATURE__OP_PRIVATE`
 
-Bridge hook and OP Private are read via `vm.envOr(..., false)` in `packages/contracts-bedrock/scripts/libraries/Config.sol`; `devFeatureSuperRootGamesMigration()` returns `true` unconditionally. The only callers are under `test/`:
+OP Private is read via `vm.envOr(..., false)` in `packages/contracts-bedrock/scripts/libraries/Config.sol`; `devFeatureSuperRootGamesMigration()` returns `true` unconditionally. The only callers are under `test/`:
 
 - `test/setup/FeatureFlags.sol` — `resolveFeaturesFromEnv()` OR-s each enabled flag into `devFeatureBitmap`
 - `test/setup/ForkL1Live.s.sol` — branches on individual `Config.devFeature*` returns

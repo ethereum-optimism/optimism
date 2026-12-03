@@ -37,10 +37,6 @@ abstract contract FeatureFlags {
     /// @notice Resolves the development feature bitmap.
     /// @dev When updating this function, make sure to also update the getFeatureName function.
     function resolveFeaturesFromEnv() public {
-        if (Config.devFeatureBridgeHook()) {
-            console.log("Setup: DEV_FEATURE__BRIDGE_HOOK is enabled");
-            devFeatureBitmap |= DevFeatures.BRIDGE_HOOK;
-        }
         if (Config.devFeatureOpPrivate()) {
             console.log("Setup: DEV_FEATURE__OP_PRIVATE is enabled");
             devFeatureBitmap |= DevFeatures.OP_PRIVATE;
@@ -57,8 +53,6 @@ abstract contract FeatureFlags {
     function getFeatureName(bytes32 _feature) public pure returns (string memory) {
         if (_feature == DevFeatures.SUPER_ROOT_GAMES_MIGRATION) {
             return "DEV_FEATURE__SUPER_ROOT_GAMES_MIGRATION";
-        } else if (_feature == DevFeatures.BRIDGE_HOOK) {
-            return "DEV_FEATURE__BRIDGE_HOOK";
         } else if (_feature == DevFeatures.OP_PRIVATE) {
             return "DEV_FEATURE__OP_PRIVATE";
         } else if (_feature == Features.CUSTOM_GAS_TOKEN) {
