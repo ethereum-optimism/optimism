@@ -18,6 +18,9 @@ use revm::{
 mod traits;
 pub use traits::{NoopTrieDBProvider, TrieDBProvider};
 
+#[cfg(feature = "evm2")]
+mod evm2;
+
 /// A Trie DB that caches open state in-memory.
 ///
 /// When accounts that don't already exist within the cached [`TrieNode`] are queried, the database

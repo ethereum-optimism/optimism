@@ -37,6 +37,9 @@ revm.workspace = true
 alloy-op-evm.workspace = true
 alloy-evm = { workspace = true }
 
+# evm2
+evm2 = { workspace = true, optional = true }
+
 # General
 thiserror.workspace = true
 tracing.workspace = true
@@ -70,7 +73,14 @@ serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 
+# Runs the fixtures on `op-evm2`.
+kona-executor = { path = ".", features = ["evm2"] }
+evm2 = { workspace = true, features = ["block"] }
+op-evm2 = { workspace = true, features = ["std"] }
+
 [features]
+# Implements the evm2 database for `TrieDB`.
+evm2 = ["dep:evm2"]
 test-utils = [
 	"dep:alloy-provider",
 	"dep:alloy-rpc-client",
