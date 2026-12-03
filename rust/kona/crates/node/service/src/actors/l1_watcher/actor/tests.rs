@@ -7,13 +7,12 @@ use alloy_rpc_client::ClientBuilder;
 use alloy_transport::{TransportError, TransportErrorKind};
 use kona_genesis::RollupConfig;
 use kona_providers_alloy::AlloyChainProvider;
-use kona_rpc::L1WatcherQueries;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, mpsc},
     time::{self, Duration},
 };
 use tokio_stream::wrappers::ReceiverStream;
@@ -60,18 +59,6 @@ fn provider(state: Arc<RpcState>) -> AlloyChainProvider {
                         let signer = Address::repeat_byte(hash[0] + address[0]);
                         serde_json::to_string(&U256::from_be_slice(signer.as_slice())).unwrap()
                     }
-                    "eth_getBlockByNumber" => {
-                        let mut block = alloy_rpc_types_eth::Block::<
-                            alloy_rpc_types_eth::Transaction,
-                        >::default();
-                        block.header.inner.number = match params[0].as_str().unwrap() {
-                            "latest" => 100,
-                            "finalized" => 80,
-                            "safe" => 90,
-                            tag => panic!("unexpected tag {tag}"),
-                        };
-                        serde_json::to_string(&block).unwrap()
-                    }
                     method => panic!("unexpected RPC {method}"),
                 };
                 Ok::<_, TransportError>(ResponsePacket::Single(Response {
@@ -95,10 +82,8 @@ fn provider(state: Arc<RpcState>) -> AlloyChainProvider {
 }
 
 struct ChainHandles {
-    queries: Option<mpsc::Sender<L1WatcherQueries>>,
     signer: watch::Receiver<Address>,
     derivation: mpsc::Receiver<DerivationActorRequest>,
-    derivation_origin: watch::Sender<Option<BlockInfo>>,
 }
 impl ChainHandles {
     /// Waits for the next signer the watcher publishes for this chain.
@@ -109,7 +94,10 @@ impl ChainHandles {
 }
 struct Harness {
     heads: mpsc::Sender<BlockInfo>,
+    safe: mpsc::Sender<BlockInfo>,
     finalized: mpsc::Sender<BlockInfo>,
+    /// The latest head, safe and finalized blocks the watcher publishes.
+    published: [watch::Receiver<Option<BlockInfo>>; 3],
     chains: Vec<ChainHandles>,
     tasks: JoinSet<Result<(), L1WatcherActorError<BlockInfo>>>,
     rpc: Arc<RpcState>,
@@ -124,9 +112,7 @@ impl Harness {
         let mut chains = Vec::new();
         for index in 0..count {
             let (signer_tx, signer) = watch::channel(Address::ZERO);
-            let (query_tx, queries) = mpsc::channel(4);
             let (derivation_tx, derivation) = mpsc::channel(1);
-            let (derivation_origin, derivation_origin_rx) = watch::channel(None);
             configs.push(L1WatcherChain::new(
                 Arc::new(RollupConfig {
                     l2_chain_id: u64::from(index).into(),
@@ -135,24 +121,22 @@ impl Harness {
                 }),
                 QueuedL1WatcherDerivationClient { derivation_actor_request_tx: derivation_tx },
                 signer_tx,
-                derivation_origin_rx,
-                queries,
             ));
-            chains.push(ChainHandles {
-                queries: Some(query_tx),
-                signer,
-                derivation,
-                derivation_origin,
-            });
+            chains.push(ChainHandles { signer, derivation });
         }
-        let (heads, head_rx) = mpsc::channel(4);
-        let (finalized, finalized_rx) = mpsc::channel(4);
-        let (latest, _) = watch::channel(None);
+        let feed = || {
+            let (blocks_tx, blocks) = mpsc::channel(4);
+            let (latest, published) = watch::channel(None);
+            (blocks_tx, published, L1Feed { blocks: ReceiverStream::new(blocks), latest })
+        };
+        let (heads, head_published, head_feed) = feed();
+        let (safe, safe_published, safe_feed) = feed();
+        let (finalized, finalized_published, finalized_feed) = feed();
         let mut actor = L1WatcherActor::new(
             provider(rpc.clone()),
-            latest,
-            ReceiverStream::new(head_rx),
-            ReceiverStream::new(finalized_rx),
+            head_feed,
+            safe_feed,
+            finalized_feed,
             configs,
         );
         let mut tasks = JoinSet::new();
@@ -163,7 +147,15 @@ impl Harness {
             #[allow(unreachable_code)]
             Ok(())
         });
-        Self { heads, finalized, chains, tasks, rpc }
+        Self {
+            heads,
+            safe,
+            finalized,
+            published: [head_published, safe_published, finalized_published],
+            chains,
+            tasks,
+            rpc,
+        }
     }
 
     async fn send_head_and_receive(&mut self, block: BlockInfo, chain: usize) {
@@ -179,22 +171,10 @@ impl Harness {
             other => panic!("unexpected request {other:?}"),
         }
     }
-
-    async fn config(&self, chain: usize) -> RollupConfig {
-        let (tx, rx) = oneshot::channel();
-        self.chains[chain]
-            .queries
-            .as_ref()
-            .unwrap()
-            .send(L1WatcherQueries::Config(tx))
-            .await
-            .unwrap();
-        time::timeout(Duration::from_secs(1), rx).await.unwrap().unwrap()
-    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn slow_chain_does_not_block_subsequent_heads_finality_or_queries() {
+async fn slow_chain_does_not_block_subsequent_heads_or_finality() {
     let mut h = Harness::new(2);
     // Chain 0's derivation queue fills. Healthy chain 1 still receives later heads.
     for number in 1..=5 {
@@ -205,9 +185,6 @@ async fn slow_chain_does_not_block_subsequent_heads_finality_or_queries() {
     assert!(
         matches!(h.chains[1].derivation.recv().await.unwrap(), DerivationActorRequest::ProcessFinalizedL1Block(block) if *block == head(4))
     );
-    assert_eq!(h.config(1).await.l2_chain_id.id(), 1);
-    // Even the blocked chain's own configuration queries are independent of its full queues.
-    assert_eq!(h.config(0).await.l2_chain_id.id(), 0);
     // When it resumes, the slow chain eventually receives the latest observation.
     time::timeout(Duration::from_secs(1), async {
         loop {
@@ -225,7 +202,6 @@ async fn stalled_rpc_is_isolated_and_retried_without_a_new_head() {
     assert_eq!(h.chains[1].next_signer().await, Address::repeat_byte(8));
     h.send_head_and_receive(head(8), 1).await;
     assert_eq!(h.chains[1].next_signer().await, Address::repeat_byte(9));
-    assert_eq!(h.config(1).await.l2_chain_id.id(), 1);
     h.rpc.stall.store(false, Ordering::SeqCst);
     time::advance(Duration::from_secs(10)).await;
     assert_eq!(
@@ -251,38 +227,51 @@ async fn failed_snapshot_recovers_and_same_height_reorg_restores_signer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn closed_chain_query_channel_detaches_only_that_chain() {
+async fn detaching_every_chain_stops_the_watcher() {
     let mut h = Harness::new(2);
-    h.chains[0].queries.take();
-    assert_eq!(h.config(1).await.l2_chain_id.id(), 1);
-    for number in 1..=3 {
-        h.send_head_and_receive(head(number), 1).await;
-        assert_eq!(h.chains[1].next_signer().await, Address::repeat_byte(number as u8 + 1));
+    for chain in &mut h.chains {
+        chain.derivation.close();
     }
-    h.chains[1].queries.take();
+    h.heads.send(head(1)).await.unwrap();
     assert!(h.tasks.join_next().await.unwrap().unwrap().is_err());
 }
 
+/// The RPC serves the L1 part of `optimism_syncStatus` from what the watcher publishes, so
+/// publishing must not wait on in-flight L1 reads.
 #[tokio::test(start_paused = true)]
-async fn l1_state_queries_read_all_tags_without_new_heads() {
-    let h = Harness::new(2);
-    let (tx, rx) = oneshot::channel();
-    h.chains[1].queries.as_ref().unwrap().send(L1WatcherQueries::L1State(tx)).await.unwrap();
-    let state = rx.await.unwrap();
-    assert_eq!(state.head_l1.unwrap().number, 100);
-    assert_eq!(state.finalized_l1.unwrap().number, 80);
-    assert_eq!(state.safe_l1.unwrap().number, 90);
-    assert!(state.current_l1.is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn l1_state_reports_derivation_origin_as_current_l1() {
+async fn publishes_head_safe_and_finalized_while_l1_reads_stall() {
     let mut h = Harness::new(1);
-    h.send_head_and_receive(head(7), 0).await;
-    h.chains[0].derivation_origin.send_replace(Some(head(5)));
-    let (tx, rx) = oneshot::channel();
-    h.chains[0].queries.as_ref().unwrap().send(L1WatcherQueries::L1State(tx)).await.unwrap();
-    assert_eq!(rx.await.unwrap().current_l1, Some(head(5)));
+    h.rpc.stall.store(true, Ordering::SeqCst);
+    h.send_head_and_receive(head(9), 0).await;
+    h.rpc.started.notified().await;
+    h.safe.send(head(8)).await.unwrap();
+    h.finalized.send(head(7)).await.unwrap();
+
+    let [head_l1, safe_l1, finalized_l1] = &mut h.published;
+    time::timeout(Duration::from_secs(1), async {
+        safe_l1.wait_for(Option::is_some).await.unwrap();
+        finalized_l1.wait_for(Option::is_some).await.unwrap();
+    })
+    .await
+    .expect("published blocks waited on L1");
+    let config = Arc::new(RollupConfig::default());
+    let (engine, _l1, _l2) = kona_engine::test_utils::test_engine_client(config.clone());
+    let rpc = kona_rpc::RollupRpc::new(
+        "test".to_owned(),
+        config,
+        None,
+        watch::channel(kona_engine::EngineState::default()).1,
+        engine.query_client(),
+        kona_rpc::L1StateReceiver {
+            current_l1: watch::channel(None).1,
+            head_l1: head_l1.clone(),
+            safe_l1: safe_l1.clone(),
+            finalized_l1: finalized_l1.clone(),
+        },
+        None,
+    );
+    let status = kona_rpc::RollupNodeApiServer::op_sync_status(&rpc).await.unwrap();
+    assert_eq!([status.head_l1, status.safe_l1, status.finalized_l1], [head(9), head(8), head(7)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -305,7 +294,6 @@ async fn closed_derivation_receiver_detaches_only_that_chain() {
         h.send_head_and_receive(head(number), 1).await;
         assert_eq!(h.chains[1].next_signer().await, Address::repeat_byte(number as u8 + 1));
     }
-    assert_eq!(h.config(1).await.l2_chain_id.id(), 1);
 }
 
 #[tokio::test(start_paused = true)]

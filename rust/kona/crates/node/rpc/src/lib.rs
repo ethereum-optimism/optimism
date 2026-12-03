@@ -52,7 +52,7 @@ pub use superroot::{
 };
 
 mod l1_watcher;
-pub use l1_watcher::{L1State, L1WatcherQueries, L1WatcherQuerySender};
+pub use l1_watcher::L1StateReceiver;
 
 mod health;
 pub use health::{HealthzResponse, HealthzRpc};

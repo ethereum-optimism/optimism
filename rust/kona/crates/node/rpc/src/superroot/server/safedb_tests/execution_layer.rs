@@ -224,7 +224,7 @@ pub(super) fn super_root_rpc(
     SuperRootRpc::new(
         query_client,
         engine_state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        l1_state_at(Some(l1_block(CURRENT_L1))).current_l1,
         config,
         Some(database),
     )

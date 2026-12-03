@@ -1,7 +1,7 @@
 //! Contains the [`RollupNode`] implementation.
 use crate::{
     ConductorClient, DelegateDerivationActor, DerivationActor, DerivationActorRequest,
-    DerivationError, EngineActor, EngineActorRequest, EngineConfig, L1OriginSelector,
+    DerivationError, EngineActor, EngineActorRequest, EngineConfig, L1Feed, L1OriginSelector,
     L1WatcherActor, L1WatcherChain, NetworkActor, NetworkBuilder, NetworkConfig, NetworkHandler,
     NodeActor, NodeMode, QueuedDerivationEngineClient, QueuedEngineDerivationClient,
     QueuedL1WatcherDerivationClient, QueuedNetworkEngineClient, QueuedSequencerEngineClient,
@@ -34,7 +34,7 @@ use kona_providers_alloy::{
 };
 use kona_providers_local::BufferedL2Provider;
 use kona_rpc::{
-    AdminApiServer, AdminRpc, HealthzApiServer, HealthzRpc, L1WatcherQueries, OpP2PApiServer,
+    AdminApiServer, AdminRpc, HealthzApiServer, HealthzRpc, L1StateReceiver, OpP2PApiServer,
     P2pRpc, RollupNodeApiServer, RollupRpc, RpcBuilder, SequencerAdminCommand,
     SequencerAdminHandle, SuperRootApiServer, SuperRootRpc,
 };
@@ -313,7 +313,7 @@ impl RollupNode {
         Ok(l1_block_zero)
     }
 
-    /// Builds the L1 watcher actor along with its head and finalized block streams.
+    /// Builds the L1 watcher actor along with its head, safe and finalized block streams.
     ///
     /// Unlike the other `build_*` helpers, this one returns `impl NodeActor` rather than a named
     /// type alias: the block-stream type produced by [`BlockStream::new_as_stream`] is
@@ -323,36 +323,35 @@ impl RollupNode {
         &self,
         derivation_actor_request_tx: mpsc::Sender<DerivationActorRequest>,
         signer_tx: watch::Sender<Address>,
-        derivation_origin_rx: watch::Receiver<Option<BlockInfo>>,
-        l1_query_rx: mpsc::Receiver<L1WatcherQueries>,
         l1_head_updates_tx: watch::Sender<Option<BlockInfo>>,
+        l1_safe_tx: watch::Sender<Option<BlockInfo>>,
+        l1_finalized_tx: watch::Sender<Option<BlockInfo>>,
     ) -> impl NodeActor<Error = crate::L1WatcherActorError<BlockInfo>> + 'static {
-        let head_stream = BlockStream::new_as_stream(
-            self.l1_config.provider.clone(),
-            BlockLabel::Latest,
-            Duration::from_secs(HEAD_STREAM_POLL_INTERVAL),
-        );
-        let finalized_stream = BlockStream::new_as_stream(
-            self.l1_config.provider.clone(),
-            BlockLabel::Finalized,
-            self.l1_config.epoch_poll_interval,
-        );
+        let poll = |label, interval| {
+            BlockStream::new_as_stream(self.l1_config.provider.clone(), label, interval)
+        };
+        let head = L1Feed {
+            blocks: poll(BlockLabel::Latest, Duration::from_secs(HEAD_STREAM_POLL_INTERVAL)),
+            latest: l1_head_updates_tx,
+        };
+        // The safe and finalized blocks change at most once per epoch; op-node polls them at the
+        // same interval.
+        let safe = L1Feed {
+            blocks: poll(BlockLabel::Safe, self.l1_config.epoch_poll_interval),
+            latest: l1_safe_tx,
+        };
+        let finalized = L1Feed {
+            blocks: poll(BlockLabel::Finalized, self.l1_config.epoch_poll_interval),
+            latest: l1_finalized_tx,
+        };
 
         let chain = L1WatcherChain::new(
             self.config.clone(),
             QueuedL1WatcherDerivationClient { derivation_actor_request_tx },
             signer_tx,
-            derivation_origin_rx,
-            l1_query_rx,
         );
 
-        L1WatcherActor::new(
-            self.l1_config.provider.clone(),
-            l1_head_updates_tx,
-            head_stream,
-            finalized_stream,
-            vec![chain],
-        )
+        L1WatcherActor::new(self.l1_config.provider.clone(), head, safe, finalized, vec![chain])
     }
 
     /// Builds the signer actor when the node is in sequencer mode; otherwise returns `None`.
@@ -447,7 +446,7 @@ impl RollupNode {
         engine_state_rx: watch::Receiver<EngineState>,
         admin_rpc: AdminRpc,
         p2p_rpc: P2pRpc,
-        l1_watcher_queries_tx: mpsc::Sender<L1WatcherQueries>,
+        l1_state: L1StateReceiver,
     ) -> Result<Option<RpcActor>, String> {
         let Some(config) = self.rpc_builder() else {
             return Ok(None);
@@ -473,7 +472,7 @@ impl RollupNode {
                     self.dependency_set.clone(),
                     engine_state_rx.clone(),
                     l2_query_client.clone(),
-                    l1_watcher_queries_tx.clone(),
+                    l1_state.clone(),
                     self.safe_db.clone(),
                 )
                 .into_rpc(),
@@ -484,7 +483,7 @@ impl RollupNode {
                 SuperRootRpc::new(
                     l2_query_client,
                     engine_state_rx,
-                    l1_watcher_queries_tx,
+                    l1_state.current_l1,
                     self.config.clone(),
                     self.safe_db.clone(),
                 )
@@ -556,7 +555,6 @@ impl RollupNode {
             mpsc::channel::<DerivationActorRequest>(1024);
         let (engine_actor_request_tx, engine_actor_request_rx) =
             mpsc::channel::<EngineActorRequest>(1024);
-        let (l1_query_tx, l1_query_rx) = mpsc::channel::<L1WatcherQueries>(1024);
         let (sequencer_admin_command_tx, sequencer_admin_command_rx) = mpsc::channel(1024);
         // Network actor inbound channels
         let (gossip_command_tx, gossip_command_rx) = mpsc::channel(1024);
@@ -573,9 +571,19 @@ impl RollupNode {
         // from the value read at startup.
         let (signer_tx, signer_rx) = watch::channel(self.p2p_config.unsafe_block_signer);
         let (l1_head_updates_tx, l1_head_updates_rx) = watch::channel::<Option<BlockInfo>>(None);
-        // The L1 block that derivation has reached, which the L1 watcher serves as `current_l1`.
+        let (l1_safe_tx, l1_safe_rx) = watch::channel::<Option<BlockInfo>>(None);
+        let (l1_finalized_tx, l1_finalized_rx) = watch::channel::<Option<BlockInfo>>(None);
+        // The L1 block that derivation has reached, which the RPC serves as `current_l1`.
         let (derivation_origin_tx, derivation_origin_rx) =
             watch::channel::<Option<BlockInfo>>(None);
+        // The L1 part of `optimism_syncStatus`. The RPC reads only what the L1 watcher and
+        // derivation publish, so a status request never waits on L1.
+        let l1_state = L1StateReceiver {
+            current_l1: derivation_origin_rx,
+            head_l1: l1_head_updates_rx.clone(),
+            safe_l1: l1_safe_rx,
+            finalized_l1: l1_finalized_rx,
+        };
 
         // ─── actor construction ─────────────────────────────────────────────────────────────
         let (engine_actor, l2_query_client, engine_state_rx) = self.build_engine_actor(
@@ -629,9 +637,9 @@ impl RollupNode {
         let l1_watcher = self.build_l1_watcher(
             derivation_actor_request_tx,
             signer_tx,
-            derivation_origin_rx,
-            l1_query_rx,
             l1_head_updates_tx,
+            l1_safe_tx,
+            l1_finalized_tx,
         );
 
         let sequencing = self.build_sequencer(
@@ -653,7 +661,7 @@ impl RollupNode {
 
         let admin_rpc = AdminRpc::new(sequencer_admin, engine_actor_request_tx, admin_payload_tx);
         let rpc = self
-            .build_rpc_actor(l2_query_client, engine_state_rx, admin_rpc, p2p_rpc, l1_query_tx)
+            .build_rpc_actor(l2_query_client, engine_state_rx, admin_rpc, p2p_rpc, l1_state)
             .await?;
 
         crate::service::spawn_and_wait!(

@@ -3,8 +3,8 @@ use crate::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, SuperRootApiServer,
     SuperRootAtTimestampResponse,
     test_utils::{
-        BlockOutput, GENESIS_TIME, l1_block, l1_watcher_at, l2_block, query_client,
-        recorded_query_client, timestamp_of,
+        BlockOutput, GENESIS_TIME, l1_block, l1_state_at, l2_block, recorded_query_client,
+        timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -82,7 +82,7 @@ fn rpc(safe_db: Option<Arc<dyn SafeDb>>, timestamp: u64) -> SuperRootRpc {
     SuperRootRpc::new(
         recorded_query_client(config.clone(), block_output, record),
         state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        l1_state_at(Some(l1_block(CURRENT_L1))).current_l1,
         config,
         safe_db,
     )
@@ -248,7 +248,7 @@ async fn an_output_read_failure_returns_an_internal_error() {
     let rpc = SuperRootRpc::new(
         engine.query_client(),
         state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        l1_state_at(Some(l1_block(CURRENT_L1))).current_l1,
         config,
         database,
     );
@@ -258,19 +258,6 @@ async fn an_output_read_failure_returns_an_internal_error() {
     assert_eq!(error.code(), ErrorCode::InternalError.code());
     l1.assert_finished();
     l2.assert_finished();
-}
-
-#[tokio::test]
-async fn an_unavailable_l1_watcher_returns_an_internal_error() {
-    let config = rollup_config();
-    let (_, state) = tokio::sync::watch::channel(engine_state());
-    let (sender, receiver) = tokio::sync::mpsc::channel(1);
-    drop(receiver);
-    let rpc = SuperRootRpc::new(query_client(config.clone()), state, sender, config, None);
-
-    let error = rpc.superroot_at_timestamp(U64::from(timestamp_of(3))).await.unwrap_err();
-
-    assert_eq!(error.code(), ErrorCode::InternalError.code());
 }
 
 mod distance_tests;

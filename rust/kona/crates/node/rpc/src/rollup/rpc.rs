@@ -14,11 +14,11 @@ use kona_genesis::{DependencySet, RollupConfig};
 use kona_protocol::SyncStatus;
 use kona_safedb::{SafeDb, SafeDbError};
 use std::sync::Arc;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use crate::{
-    L1WatcherQueries, OutputResponse, RollupNodeApiServer, SafeHeadResponse,
-    l1_watcher::L1WatcherQuerySender, plain_error::plain_error, safe_db_error::safe_db_error,
+    L1StateReceiver, OutputResponse, RollupNodeApiServer, SafeHeadResponse,
+    plain_error::plain_error, safe_db_error::safe_db_error,
 };
 
 /// `RollupRpc`
@@ -36,8 +36,8 @@ pub struct RollupRpc {
     pub engine_state: watch::Receiver<EngineState>,
     /// The read-only L2 connection shared with the engine.
     pub l2: EngineQueryClient,
-    /// The channel to send [`crate::L1WatcherQueries`]s.
-    pub l1_watcher_sender: L1WatcherQuerySender,
+    /// The L1 blocks published by the L1 watcher and the derivation pipeline.
+    pub l1_state: L1StateReceiver,
     /// The record of the L2 safe head reached as of each L1 block.
     pub safe_db: Option<Arc<dyn SafeDb>>,
 }
@@ -51,51 +51,44 @@ impl RollupRpc {
         dependency_set: Option<Arc<DependencySet>>,
         engine_state: watch::Receiver<EngineState>,
         l2: EngineQueryClient,
-        l1_watcher_sender: L1WatcherQuerySender,
+        l1_state: L1StateReceiver,
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
-        Self { version, config, dependency_set, engine_state, l2, l1_watcher_sender, safe_db }
+        Self { version, config, dependency_set, engine_state, l2, l1_state, safe_db }
     }
 
-    async fn sync_status(&self) -> Result<SyncStatus, oneshot::error::RecvError> {
-        // Copy the state before awaiting the L1 read; no watch borrow is held across an await.
-        let l2_sync_status = *self.engine_state.borrow();
-        let (tx, rx) = oneshot::channel();
-        // A failed send drops the reply sender, so the receive below also fails.
-        let _ = self.l1_watcher_sender.send(L1WatcherQueries::L1State(tx)).await;
-        let l1_sync_status = rx.await?;
-
+    /// The latest published engine and L1 state. Like op-node's status tracker, it reads only
+    /// what has been published, so it never waits on L1 or the execution layer.
+    fn sync_status(&self) -> SyncStatus {
+        let l2 = self.engine_state.borrow().sync_state;
+        let l1 = &self.l1_state;
         // Zero-out the fields that can't be derived yet to follow op-node's behaviour.
-        Ok(SyncStatus {
-            current_l1: l1_sync_status.current_l1.unwrap_or_default(),
-            current_l1_finalized: l1_sync_status.current_l1_finalized.unwrap_or_default(),
-            head_l1: l1_sync_status.head_l1.unwrap_or_default(),
-            safe_l1: l1_sync_status.safe_l1.unwrap_or_default(),
-            finalized_l1: l1_sync_status.finalized_l1.unwrap_or_default(),
-            unsafe_l2: l2_sync_status.sync_state.unsafe_head(),
-            local_safe_l2: l2_sync_status.sync_state.local_safe_head(),
-            safe_l2: l2_sync_status.sync_state.safe_head(),
-            finalized_l2: l2_sync_status.sync_state.finalized_head(),
-        })
+        let finalized_l1 = l1.finalized_l1.borrow().unwrap_or_default();
+        SyncStatus {
+            current_l1: l1.current_l1.borrow().unwrap_or_default(),
+            // A deprecated alias of `finalized_l1`, as in op-node.
+            current_l1_finalized: finalized_l1,
+            head_l1: l1.head_l1.borrow().unwrap_or_default(),
+            safe_l1: l1.safe_l1.borrow().unwrap_or_default(),
+            finalized_l1,
+            unsafe_l2: l2.unsafe_head(),
+            local_safe_l2: l2.local_safe_head(),
+            safe_l2: l2.safe_head(),
+            finalized_l2: l2.finalized_head(),
+        }
     }
 }
 
 #[async_trait]
 impl RollupNodeApiServer for RollupRpc {
     async fn op_output_at_block(&self, block_num: BlockNumberOrTag) -> RpcResult<OutputResponse> {
-        let ((l2_block_info, output_root), sync_status) = tokio::try_join!(
-            async {
-                self.l2
-                    .output_at_block(block_num)
-                    .await
-                    .map_err(|_| ErrorObject::from(ErrorCode::InternalError))
-            },
-            async {
-                self.sync_status().await.map_err(|_| ErrorObject::from(ErrorCode::InternalError))
-            }
-        )?;
+        let (l2_block_info, output_root) = self
+            .l2
+            .output_at_block(block_num)
+            .await
+            .map_err(|_| ErrorObject::from(ErrorCode::InternalError))?;
 
-        Ok(OutputResponse::from_v0(output_root, sync_status, l2_block_info))
+        Ok(OutputResponse::from_v0(output_root, self.sync_status(), l2_block_info))
     }
 
     async fn op_safe_head_at_l1_block(&self, block_number: U64) -> RpcResult<SafeHeadResponse> {
@@ -116,7 +109,7 @@ impl RollupNodeApiServer for RollupRpc {
     }
 
     async fn op_sync_status(&self) -> RpcResult<SyncStatus> {
-        self.sync_status().await.map_err(|_| ErrorObject::from(ErrorCode::InternalError))
+        Ok(self.sync_status())
     }
 
     async fn op_rollup_config(&self) -> RpcResult<RollupConfig> {
@@ -136,24 +129,26 @@ impl RollupNodeApiServer for RollupRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::L1State;
+    use crate::test_utils::l1_state_at;
     use kona_engine::test_utils::{TestEngineStateBuilder, test_engine_client};
     use kona_protocol::{BlockInfo, L2BlockInfo};
-    use tokio::sync::mpsc;
 
     #[tokio::test]
-    async fn reads_config_and_published_engine_state() {
+    async fn reads_config_and_published_state() {
         let config = Arc::new(RollupConfig { block_time: 11, ..Default::default() });
         let (client, l1, l2) = test_engine_client(config.clone());
         let (state_tx, state_rx) = watch::channel(EngineState::default());
-        let (l1_tx, mut l1_rx) = mpsc::channel(1);
+        let (current_tx, current_l1) = watch::channel(None);
+        let (head_tx, head_l1) = watch::channel(None);
+        let (safe_tx, safe_l1) = watch::channel(None);
+        let (finalized_tx, finalized_l1) = watch::channel(None);
         let rpc = RollupRpc::new(
             "1.2.3-test".to_owned(),
             config.clone(),
             None,
             state_rx,
             client.query_client(),
-            l1_tx,
+            L1StateReceiver { current_l1, head_l1, safe_l1, finalized_l1 },
             None,
         );
         assert_eq!(rpc.op_rollup_config().await.unwrap(), *config);
@@ -162,29 +157,54 @@ mod tests {
             block_info: BlockInfo { number: 17, ..Default::default() },
             ..Default::default()
         };
-        let state = TestEngineStateBuilder::new().with_unsafe_head(head).build();
-        state_tx.send_replace(state);
-        let (status, ()) = tokio::join!(rpc.op_sync_status(), async {
-            let L1WatcherQueries::L1State(reply) = l1_rx.recv().await.unwrap() else {
-                panic!("expected L1 state query");
-            };
-            reply
-                .send(L1State {
-                    current_l1: None,
-                    current_l1_finalized: None,
-                    head_l1: Some(BlockInfo { number: 42, ..Default::default() }),
-                    safe_l1: None,
-                    finalized_l1: None,
-                })
-                .unwrap();
-        });
-        let status = status.unwrap();
-        assert_eq!(status.unsafe_l2, head);
-        assert_eq!(status.head_l1.number, 42);
+        state_tx.send_replace(TestEngineStateBuilder::new().with_unsafe_head(head).build());
+        let l1_block = |number| Some(BlockInfo { number, ..Default::default() });
+        current_tx.send_replace(l1_block(40));
+        head_tx.send_replace(l1_block(42));
+        safe_tx.send_replace(l1_block(41));
+        finalized_tx.send_replace(l1_block(39));
 
-        drop(l1_rx);
-        assert!(rpc.sync_status().await.is_err());
-        assert_eq!(rpc.op_sync_status().await.unwrap_err().code(), ErrorCode::InternalError.code());
+        let status = rpc.op_sync_status().await.unwrap();
+        assert_eq!(status.unsafe_l2, head);
+        assert_eq!(
+            [
+                status.current_l1.number,
+                status.head_l1.number,
+                status.safe_l1.number,
+                status.finalized_l1.number,
+                status.current_l1_finalized.number,
+            ],
+            [40, 42, 41, 39, 39]
+        );
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A stalled L1 read must not hold up `optimism_syncStatus`: op-conductor fails a sequencer's
+    /// health check, and stops the leader, when the status does not arrive in time. Until the L1
+    /// watcher publishes, the L1 fields are zero, as in op-node.
+    #[tokio::test]
+    async fn sync_status_does_not_wait_for_l1() {
+        let config = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(config.clone());
+        let (_, state_rx) = watch::channel(EngineState::default());
+        // The L1 watcher is alive but has published nothing, as one whose first poll stalls.
+        let (_head_tx, head_l1) = watch::channel(None);
+        let rpc = RollupRpc::new(
+            "1.2.3-test".to_owned(),
+            config,
+            None,
+            state_rx,
+            client.query_client(),
+            L1StateReceiver { head_l1, ..l1_state_at(None) },
+            None,
+        );
+
+        let status =
+            tokio::time::timeout(std::time::Duration::from_secs(1), rpc.op_sync_status()).await;
+
+        let status = status.expect("optimism_syncStatus waited on L1").unwrap();
+        assert_eq!(status.head_l1, BlockInfo::default());
         l1.assert_finished();
         l2.assert_finished();
     }
@@ -194,7 +214,7 @@ mod tests {
         let config = Arc::new(RollupConfig::default());
         let (client, l1, l2) = test_engine_client(config.clone());
         let (_, state_rx) = watch::channel(EngineState::default());
-        let (l1_tx, _) = mpsc::channel(1);
+        let l1_state = l1_state_at(None);
 
         for version in ["1.2.3-test", "0.0.0-dev"] {
             let rpc = RollupRpc::new(
@@ -203,7 +223,7 @@ mod tests {
                 None,
                 state_rx.clone(),
                 client.query_client(),
-                l1_tx.clone(),
+                l1_state.clone(),
                 None,
             );
             assert_eq!(rpc.op_version().await.unwrap(), version);
@@ -225,7 +245,7 @@ mod tests {
         let config = Arc::new(RollupConfig::default());
         let (client, l1, l2) = test_engine_client(config.clone());
         let (_, state_rx) = watch::channel(EngineState::default());
-        let (l1_tx, _) = mpsc::channel(1);
+        let l1_state = l1_state_at(None);
         let dependency_set: DependencySet = serde_json::from_str(json).unwrap();
         let rpc = |dependency_set| {
             RollupRpc::new(
@@ -234,7 +254,7 @@ mod tests {
                 dependency_set,
                 state_rx.clone(),
                 client.query_client(),
-                l1_tx.clone(),
+                l1_state.clone(),
                 None,
             )
         };
