@@ -31,13 +31,14 @@ OP Mainnet and Unichain (and their Sepolia counterparts) are upgraded in two ste
 1. An L1 contract upgrade, which on OP Mainnet and Unichain includes `OPContractsManagerV2.migrate`. The migration moves both chains onto shared dispute contracts.
 2. The Lagoon hardfork, which activates at a timestamp. Every node on a chain that activates Lagoon must run a Lagoon release before that timestamp.
 
+Ink and Soneium also receive the Upgrade 22 L1 contract upgrade, but not the `OPContractsManagerV2.migrate` call.
+Their new absolute prestate is set onchain by the same OPCM upgrade.
+
 <Info>
   This notice is provisional.
   Mainnet dates depend on Optimism Governance approval.
   Node, fault proof, and proposer releases and their absolute prestates are published.
 </Info>
-
-{/* TODO: Confirm whether Ink and Soneium also receive an L1 contract upgrade in Upgrade 22. */}
 
 <Warning>
   **Withdrawals proven before the migration must be proven again.**
@@ -131,9 +132,10 @@ Withdrawals do not need to be proven again for the switch.
 Games created before it keep their original implementation and resolve as before, and withdrawals proven against them stay valid.
 
 Third-party `op-challenger` operators on OP Mainnet and Unichain add the `zk` game type when the switch executes and keep `super-cannon-kona` in `--game-types` until every earlier game has resolved.
+Run [`op-challenger` v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) and [`op-dispute-mon` v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) before the switch.
 See [Configure op-challenger for ZK dispute games](/chain-operators/guides/configuration/zk-challenger) and [Migrate to ZK proofs](/chain-operators/tutorials/migrate-to-zk-proofs#verify-after-the-migration).
 
-{/* TODO: add the op-challenger version that ships the zk game type. */}
+Ink plans to move to the ZK dispute game in a later upgrade. The tentative Mainnet date is **Thursday, January 28, 2027**, and it can move.
 
 ## Required actions
 
@@ -175,8 +177,6 @@ On **OP Mainnet**, **Unichain**, **OP Sepolia**, and **Unichain Sepolia**, also 
 
 Upgrade your sequencer and other nodes to the Lagoon releases listed in [Node operators](#node-operators), and these chain-operator components:
 
-{/* TODO: Confirm op-dispute-mon v1.7.0 includes the fix for false "credit withdrawn early" alerts on ZK bonds; its release notes do not mention it. op-challenger v1.13.0 includes the ZK bond-claiming fix (optimism#24331). */}
-
 | Component | Version | Who needs it | Action |
 | --- | --- | --- | --- |
 | `op-batcher` | [v1.19.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-batcher%2Fv1.19.0) | Every chain that activates Lagoon | Releases from v1.16.10 already batch `0x7D` transactions. v1.19.0 is recommended; check its breaking changes before you upgrade. |
@@ -202,10 +202,8 @@ The hardfork does not change the respected game type. `OP_PROPOSER_GAME_TYPE` st
   <Warning>
     An `op-challenger` or `op-dispute-mon` configured with `--network` and no `--game-factory-address` reads the factory address from the superchain-registry compiled into the binary. Once a release ships with the registry updated to the shared factory, it moves there without any configuration change, and the old factory's in-flight games are no longer watched. Set `--game-factory-address` explicitly on every old-factory instance.
   </Warning>
-* **Other permissionless chains in the superchain registry** use the standard `cannon64-kona-interop` prestate for the Lagoon `kona-client` release, `0x034589520fac03115a1d2f1dc8ae3632c15593d4b084a6bbb985966f20fed93d`. `SUPER_CANNON_KONA` games use the interop prestate even on chains without interop; do not use the `cannon64-kona` hash. Update `op-challenger` and confirm it can fetch the new prestate.
+* **Other permissionless chains in the superchain registry** use the standard `cannon64-kona-interop` prestate for the Lagoon `kona-client` release, `0x034589520fac03115a1d2f1dc8ae3632c15593d4b084a6bbb985966f20fed93d`. `SUPER_CANNON_KONA` games use the interop prestate even on chains without interop; do not use the `cannon64-kona` hash. Update `op-challenger` and confirm it can fetch the new prestate. On Ink and Soneium, the prestate is set onchain by the Upgrade 22 OPCM upgrade, which does not call `OPContractsManagerV2.migrate` on these chains.
 * **Permissionless chains outside the superchain registry** that adopt Lagoon need a custom prestate. Build it, host it for `op-challenger`, and set it onchain in your OPCM upgrade by following the steps below.
-
-{/* TODO: Confirm how Ink and Soneium receive the standard prestate onchain. The prestate review lists all four Ink and Soneium networks as up to date in the kona-client v1.10.0 `cannon64-kona-interop` prestate. */}
 
 <Steps>
   <Step title="Build or verify the absolute prestate">
