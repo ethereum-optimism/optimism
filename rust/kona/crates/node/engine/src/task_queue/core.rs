@@ -60,7 +60,7 @@ impl Ord for QueuedTask {
 ///
 /// A task that waits for a cross-chain verifier's denied blocks, the derived import of a node
 /// that has not heard them yet, is set aside instead, so it holds up nothing else: sequencing and
-/// unsafe imports go on. It runs again once [`Engine::wake_waiting`] is called.
+/// unsafe imports go on. It runs again once [`Engine::wake_awaiting_denials`] is called.
 #[derive(Debug)]
 pub struct Engine {
     /// The state of the engine.
@@ -76,7 +76,7 @@ pub struct Engine {
     /// derivation the undo abandons, and an undo that moves nothing leaves the task to its retry.
     active: Option<QueuedTask>,
     /// The tasks set aside until the verifier's denied blocks arrive.
-    waiting: Vec<EngineTask>,
+    awaiting_denials: Vec<EngineTask>,
     /// The L1 block derivation has reached, which the engine clears when it publishes a state
     /// that moves the local-safe head back.
     derivation_origin: Option<Sender<Option<BlockInfo>>>,
@@ -90,7 +90,7 @@ impl Engine {
             state_sender,
             tasks: BinaryHeap::default(),
             active: None,
-            waiting: Vec::new(),
+            awaiting_denials: Vec::new(),
             next_sequence: 0,
             derivation_origin: None,
         }
@@ -171,14 +171,14 @@ impl Engine {
     }
 
     /// Number of tasks set aside until the verifier's denied blocks arrive.
-    pub const fn waiting(&self) -> usize {
-        self.waiting.len()
+    pub const fn awaiting_denials(&self) -> usize {
+        self.awaiting_denials.len()
     }
 
     /// Queues the tasks set aside until the verifier's denied blocks arrive again, for when the
     /// node has heard them.
-    pub fn wake_waiting(&mut self) {
-        for task in std::mem::take(&mut self.waiting) {
+    pub fn wake_awaiting_denials(&mut self) {
+        for task in std::mem::take(&mut self.awaiting_denials) {
             self.enqueue(task);
         }
     }
@@ -287,7 +287,7 @@ impl Engine {
     pub fn clear(&mut self) {
         self.tasks.clear();
         self.active = None;
-        self.waiting.clear();
+        self.awaiting_denials.clear();
     }
 
     /// Attempts to drain the queue by executing all [`EngineTask`]s in-order. If any task returns
@@ -307,9 +307,9 @@ impl Engine {
                 match err.severity() {
                     // A task waiting for the denied blocks is set aside, so it holds up nothing
                     // else until they arrive.
-                    EngineTaskErrorSeverity::Waiting => {
+                    EngineTaskErrorSeverity::AwaitDenials => {
                         debug!(target: "engine", %err, "Setting a task aside until the denied blocks arrive");
-                        self.waiting.extend(self.active.take().map(|queued| queued.task));
+                        self.awaiting_denials.extend(self.active.take().map(|queued| queued.task));
                         continue;
                     }
                     // A task waiting for the execution layer left it unchanged, so it need not
@@ -990,14 +990,14 @@ mod recovery_tests {
 
         assert_eq!(build_rx.recv().await.unwrap().unwrap(), payload_id);
         assert!(engine.is_empty());
-        assert_eq!(engine.waiting(), 1);
+        assert_eq!(engine.awaiting_denials(), 1);
         // Woken while the denied blocks are still unknown, it is set aside again.
-        engine.wake_waiting();
+        engine.wake_awaiting_denials();
         assert_eq!(engine.len(), 1);
         engine.drain().await.unwrap();
-        assert_eq!(engine.waiting(), 1);
+        assert_eq!(engine.awaiting_denials(), 1);
         engine.clear();
-        assert_eq!(engine.waiting(), 0);
+        assert_eq!(engine.awaiting_denials(), 0);
         l1.assert_finished();
         l2.assert_finished();
     }
@@ -1037,11 +1037,11 @@ mod recovery_tests {
             .with_denied_blocks(unknown),
         )));
         engine.drain().await.unwrap();
-        assert_eq!(engine.waiting(), 1);
+        assert_eq!(engine.awaiting_denials(), 1);
 
         // As the engine actor takes an undo in.
         denials.publish(vec![]);
-        engine.wake_waiting();
+        engine.wake_awaiting_denials();
         let epoch = alloy_primitives::B256::repeat_byte(0xe1);
         engine.enqueue_replacing(EngineTask::Undo(Box::new(crate::UndoTask::new(
             client.clone(),

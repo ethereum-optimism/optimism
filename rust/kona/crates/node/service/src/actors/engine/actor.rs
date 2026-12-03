@@ -307,7 +307,7 @@ where
                     }
                     EngineTaskErrorSeverity::Skip => self.log_skipped_task(&err),
                     // The queue sets a waiting task aside rather than return its error.
-                    EngineTaskErrorSeverity::Waiting => {}
+                    EngineTaskErrorSeverity::AwaitDenials => {}
                     EngineTaskErrorSeverity::Rederive => {
                         warn!(target: "engine", %err, "Restarting derivation from the local-safe head");
                         return self.restart_derivation().await;
@@ -466,7 +466,7 @@ where
                 };
                 denied_sender.publish(denied.clone());
                 // The derived imports that waited for the denied blocks can run now.
-                self.engine.wake_waiting();
+                self.engine.wake_awaiting_denials();
                 // Each poll sends the full list above the finalized head.
                 if !denied.is_empty() {
                     self.engine.enqueue_replacing(EngineTask::Deny(Box::new(DenyTask::new(
@@ -484,7 +484,7 @@ where
                 let UndoRequest { denied, epoch } = *request;
                 // Derivation again consults the new denied blocks from the start.
                 denied_sender.publish(denied);
-                self.engine.wake_waiting();
+                self.engine.wake_awaiting_denials();
                 // The verifier asks again on its next poll after giving up on this undo.
                 self.engine.enqueue_replacing(EngineTask::Undo(Box::new(UndoTask::new(
                     self.client.clone(),

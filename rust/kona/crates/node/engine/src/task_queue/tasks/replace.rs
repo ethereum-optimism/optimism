@@ -74,7 +74,7 @@ impl EngineTaskError for ReplaceDeniedError {
             Self::NotValidated(PayloadStatusEnum::Invalid { .. }) |
             Self::DepositsOnlyDenied(_) |
             Self::FromBlock(_) => EngineTaskErrorSeverity::Critical,
-            Self::Unknown(_) => EngineTaskErrorSeverity::Waiting,
+            Self::Unknown(_) => EngineTaskErrorSeverity::AwaitDenials,
             Self::NotValidated(_) | Self::NotCanonical { .. } | Self::Lookup(_) => {
                 EngineTaskErrorSeverity::Temporary
             }

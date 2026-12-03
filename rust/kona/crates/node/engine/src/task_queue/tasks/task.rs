@@ -47,11 +47,11 @@ pub enum EngineTaskErrorSeverity {
     Rederive,
     /// The task needs a cross-chain verifier's denied blocks, which the node has not heard yet.
     /// The queue sets it aside and runs the other tasks, and runs it again once the denied blocks
-    /// arrive, see [`Engine::wake_waiting`].
+    /// arrive, see [`Engine::wake_awaiting_denials`].
     ///
-    /// [`Engine::wake_waiting`]: crate::Engine::wake_waiting
-    #[display("waiting")]
-    Waiting,
+    /// [`Engine::wake_awaiting_denials`]: crate::Engine::wake_awaiting_denials
+    #[display("await-denials")]
+    AwaitDenials,
 }
 
 /// The interface for an engine task error.
