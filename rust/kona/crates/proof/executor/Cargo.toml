@@ -60,6 +60,12 @@ alloy-transport-http = { workspace = true, optional = true }
 # Mirrors the optional `test-utils` feature deps so `cargo test -p kona-executor`
 # compiles the `test_utils` module (and the post-exec unit tests in `core`) without
 # requiring `--features test-utils`.
+# The self dev-dependency below enables this crate's own `evm2` feature for its test build.
+# cargo-udeps reports it unused because it activates a feature rather than importing symbols,
+# so ignore it.
+[package.metadata.cargo-udeps.ignore]
+development = ["kona-executor"]
+
 [dev-dependencies]
 alloy-provider = { workspace = true, features = ["reqwest"] }
 alloy-rpc-client.workspace = true
