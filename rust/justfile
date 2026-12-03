@@ -106,8 +106,8 @@ test-unit *args="-E '!test(test_online)'":
   cargo nextest run --workspace --all-features {{args}}
 
 # Run the op-evm2 tests with default features. The workspace's `--all-features` run swaps op-evm2's
-# default pure-Rust crypto backends for native ones; this run tests the backends that a no_std or
-# proof build uses.
+# default pure-Rust crypto backends, except BN254's, for native ones; this run tests the backends
+# that a no_std or proof build uses.
 test-op-evm2-pure-rust:
   cargo nextest run --profile op-evm2-pure-rust --locked -p op-evm2
 

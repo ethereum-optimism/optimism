@@ -9,9 +9,9 @@
 //!
 //! - `std` (default): the standard library. Build with `default-features = false` for `no_std`.
 //! - The default crypto backends of the precompiles are pure Rust. The native backends of `evm2`
-//!   are opt-in, each under the feature of the same name: `secp256k1`, `blst`, `c-kzg`, `gmp`,
-//!   `bn254-mcl` and `p256-aws-lc-rs`, with `portable` for portable builds of `blst` and `c-kzg`.
-//!   `native-crypto` enables them all. `bn254-mcl`, and with it `native-crypto`, implies `std`.
+//!   are opt-in, each under the feature of the same name: `secp256k1`, `blst`, `c-kzg`, `gmp` and
+//!   `p256-aws-lc-rs`, with `portable` for portable builds of `blst` and `c-kzg`. `native-crypto`
+//!   enables them all. BN254 always runs on the pure-Rust backend.
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
