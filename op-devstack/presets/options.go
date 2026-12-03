@@ -291,13 +291,27 @@ func WithMaxSequencingWindow(max uint64) Option {
 	}
 }
 
-// WithInteropFilter enables the in-process op-interop-filter for EL transaction
-// validation. Only supported on supernode interop presets.
-func WithInteropFilter() Option {
+// WithInteropFilterPassthrough runs the in-process op-interop-filter in passthrough mode, so
+// op-reth admits every interop transaction, invalid executing messages included. For tests that
+// send invalid executing messages through the txpool to get them included. Only supported on
+// multi-chain supernode interop presets, which otherwise run a filter that checks messages.
+func WithInteropFilterPassthrough() Option {
+	return withInteropFilterMode(sysgo.InteropFilterPassthrough)
+}
+
+// WithoutInteropFilter runs no op-interop-filter. op-reth then admits interop transactions
+// unchecked before Lagoon and rejects them once it is active. For tests that send interop
+// transactions before Lagoon, which op-reth with a filter rejects. Only supported on multi-chain
+// supernode interop presets.
+func WithoutInteropFilter() Option {
+	return withInteropFilterMode(sysgo.InteropFilterDisabled)
+}
+
+func withInteropFilterMode(mode sysgo.InteropFilterMode) Option {
 	return option{
 		kinds: optionKindInteropFilter,
 		applyFn: func(cfg *sysgo.PresetConfig) {
-			cfg.UseInteropFilter = true
+			cfg.InteropFilterMode = mode
 		},
 	}
 }

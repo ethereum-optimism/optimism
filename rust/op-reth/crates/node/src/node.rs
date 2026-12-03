@@ -1301,9 +1301,9 @@ where
             if interop_scheduled {
                 warn!(target: "reth::cli",
                     "Interop is scheduled but no interop filter is configured (--rollup.interop-http): \
-                     the txpool admits interop transactions without checking their executing \
-                     messages. A node that builds blocks will include invalid executing messages, \
-                     and those blocks will be replaced. Set --rollup.interop-http on block builders."
+                     once interop is active, the txpool rejects interop transactions, so a node \
+                     that builds blocks won't include them. Set --rollup.interop-http on block \
+                     builders."
                 );
             }
             None

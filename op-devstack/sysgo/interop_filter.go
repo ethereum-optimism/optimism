@@ -13,6 +13,22 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/log"
 )
 
+// InteropFilterMode sets how a runtime runs the in-process op-interop-filter. op-reth rejects
+// interop transactions from its txpool once Lagoon is active if it has no filter, so runtimes whose
+// chains schedule Lagoon run one by default.
+type InteropFilterMode int
+
+const (
+	// InteropFilterEnabled runs a filter that checks executing messages, as in production.
+	InteropFilterEnabled InteropFilterMode = iota
+	// InteropFilterPassthrough runs a filter that admits every interop transaction, for tests that
+	// send invalid executing messages through the txpool to get them included.
+	InteropFilterPassthrough
+	// InteropFilterDisabled runs no filter. op-reth then admits interop transactions unchecked
+	// before Lagoon and rejects them once it is active.
+	InteropFilterDisabled
+)
+
 // InteropFilter wraps an in-process op-interop-filter service for devstack.
 type InteropFilter struct {
 	mu      sync.Mutex
@@ -95,6 +111,7 @@ func startInteropFilter(
 	name string,
 	l2RPCs []string,
 	rollupConfigs map[eth.ChainID]*rollup.Config,
+	passthrough bool,
 ) *InteropFilter {
 	logger := t.Logger().New("component", name)
 
@@ -111,6 +128,7 @@ func startInteropFilter(
 		RPCAddr:             "127.0.0.1",
 		RPCPort:             0, // Auto-assign
 		Version:             "devstack",
+		Passthrough:         passthrough,
 	}
 
 	t.Require().NoError(cfg.Check(), "invalid interop filter config")

@@ -239,7 +239,8 @@ where
     /// This behaves the same as [`EthTransactionValidator::validate_one_with_state`], but in
     /// addition applies OP validity checks:
     /// - ensures tx is not eip4844
-    /// - ensures cross chain transactions are valid wrt locally configured safety level
+    /// - ensures cross chain transactions are valid wrt locally configured safety level, and
+    ///   rejects them once interop is active if no interop filter is configured
     /// - ensures that the account has enough balance to cover the L1 gas cost
     pub async fn validate_one_with_state(
         &self,
@@ -253,8 +254,22 @@ where
         let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
             return outcome;
         };
-        if self.interop_client.is_none() || !has_inbox_entries(transaction.transaction()) {
+        if !has_inbox_entries(transaction.transaction()) {
             return outcome;
+        }
+        if self.interop_client.is_none() {
+            // Without an interop filter, an active-interop node can't check the executing
+            // messages, so it rejects the tx rather than admit and relay invalid ones.
+            if !self.fork_tracker.is_interop_activated() {
+                return outcome;
+            }
+            let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+                unreachable!("matched as valid above")
+            };
+            return TransactionValidationOutcome::Invalid(
+                transaction.into_transaction(),
+                InvalidPoolTransactionError::Other(Box::new(InvalidCrossTx::NoInteropFilter)),
+            );
         }
 
         // Don't hold the state provider's database read transaction across the remote call.
@@ -1316,6 +1331,54 @@ mod tests {
             assert!(matches!(err, InvalidPoolTransactionError::Consensus(_)), "got {err:?}");
             assert!(tx.interop_deadline().is_none(), "a rejected tx must not get a deadline");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        fn validator_without_filter(interop_active: bool) -> TestValidator {
+            let inner = EthTransactionValidatorBuilder::new(
+                provider(FUNDED),
+                OpEvmConfig::optimism(OP_MAINNET.clone()),
+            )
+            .build(InMemoryBlobStore::default());
+            let validator = OpTransactionValidator::with_block_info(
+                inner,
+                OpL1BlockInfo {
+                    l1_block_info: RwLock::new(L1BlockInfo::default()),
+                    timestamp: AtomicU64::new(0),
+                },
+            );
+            validator.fork_tracker.interop.store(interop_active, Ordering::Relaxed);
+            validator
+        }
+
+        /// Without an interop filter, an interop tx is admitted unchecked before interop, and
+        /// rejected once interop is active, without penalizing the peer that relayed it.
+        #[rstest::rstest]
+        #[case::before_interop(false)]
+        #[case::after_interop(true)]
+        #[tokio::test]
+        async fn interop_tx_without_a_filter(#[case] interop_active: bool) {
+            let validator = validator_without_filter(interop_active);
+
+            let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
+
+            if !interop_active {
+                assert!(outcome.is_valid(), "got {outcome:?}");
+                return;
+            }
+            let TransactionValidationOutcome::Invalid(_, err) = outcome else {
+                panic!("expected an invalid outcome, got {outcome:?}");
+            };
+            let InvalidPoolTransactionError::Other(err) = err else {
+                panic!("expected an interop error, got {err:?}");
+            };
+            assert!(
+                matches!(
+                    err.as_any().downcast_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::NoInteropFilter)
+                ),
+                "got {err:?}"
+            );
+            assert!(!err.is_bad_transaction(), "must not penalize the relaying peer");
         }
     }
 }

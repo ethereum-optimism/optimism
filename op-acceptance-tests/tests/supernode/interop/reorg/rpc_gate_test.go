@@ -23,7 +23,8 @@ const reorgWaitAttempts = 30
 // virtual node during interop reorg recovery.
 func TestSupernodeInteropRPCGatedDuringReorg(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewTwoL2SupernodeInterop(t, 0)
+	// Passthrough lets the invalid executing message into the txpool and a block.
+	sys := presets.NewTwoL2SupernodeInterop(t, 0, presets.WithInteropFilterPassthrough())
 
 	alice := sys.FunderA.NewFundedEOA(eth.OneEther)
 	bob := sys.FunderB.NewFundedEOA(eth.OneEther)

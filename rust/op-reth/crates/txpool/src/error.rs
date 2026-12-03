@@ -18,6 +18,10 @@ pub enum InvalidCrossTx {
     /// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES).
     #[error("more than {} interop access entries", crate::interop_filter::MAX_ACCESS_ENTRIES)]
     TooManyAccessEntries,
+    /// Rejected after interop activation because this node has no interop filter
+    /// (`--rollup.interop-http`) to check the tx's executing messages with.
+    #[error("no interop filter configured to check cross chain txs")]
+    NoInteropFilter,
 }
 
 impl InvalidCrossTx {
@@ -29,7 +33,9 @@ impl InvalidCrossTx {
     /// interop filter cannot drain the pool. Failsafe is handled by the whole-pool eviction.
     pub const fn is_definitive_invalid(&self) -> bool {
         match self {
-            Self::CrossChainTxPreInterop | Self::TooManyAccessEntries => true,
+            Self::CrossChainTxPreInterop | Self::TooManyAccessEntries | Self::NoInteropFilter => {
+                true
+            }
             Self::ValidationError(err) => err.is_definitive_invalid(),
             Self::FailsafeEnabled => false,
         }
@@ -40,8 +46,11 @@ impl PoolTransactionError for InvalidCrossTx {
     fn is_bad_transaction(&self) -> bool {
         match self {
             Self::CrossChainTxPreInterop => true,
-            // A local limit that peers may set differently.
-            Self::ValidationError(_) | Self::FailsafeEnabled | Self::TooManyAccessEntries => false,
+            // A local limit or configuration that peers may set differently.
+            Self::ValidationError(_) |
+            Self::FailsafeEnabled |
+            Self::TooManyAccessEntries |
+            Self::NoInteropFilter => false,
         }
     }
 
@@ -101,6 +110,7 @@ mod tests {
     )]
     #[case::pre_interop(InvalidCrossTx::CrossChainTxPreInterop, true, true)]
     #[case::too_many_entries(InvalidCrossTx::TooManyAccessEntries, true, false)]
+    #[case::no_interop_filter(InvalidCrossTx::NoInteropFilter, true, false)]
     #[case::outer_failsafe(InvalidCrossTx::FailsafeEnabled, false, false)]
     #[case::quorum_not_reached(
         InvalidCrossTx::ValidationError(InteropTxValidatorError::QuorumNotReached {
