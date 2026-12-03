@@ -1,10 +1,9 @@
 # OP Stack code on upstream go-ethereum
 
-The monorepo is a single Go module that depends on upstream go-ethereum, not on the op-geth fork.
-go-ethereum knows nothing of the OP Stack: it has no deposit (`0x7E`) or post-exec (`0x7D`)
-transaction, no OP receipt fields, no OP hardforks in its `params.ChainConfig` and no OP state
-transition. This doc says where the OP Stack code lives instead, and which go-ethereum uses are
-safe. Tracking issue of the migration: #20257.
+The monorepo is a single Go module that depends on upstream go-ethereum. go-ethereum knows
+nothing of the OP Stack: it has no deposit (`0x7E`) or post-exec (`0x7D`) transaction, no OP
+receipt fields, no OP hardforks in its `params.ChainConfig` and no OP state transition. This doc
+says where the OP Stack Go code lives, how to read L2 data, and which go-ethereum uses are safe.
 
 **Compiling is not enough.** go-ethereum code compiles against OP data and then behaves wrongly
 or fails at runtime. Ask of every go-ethereum use: *does it execute an OP state transition, or
@@ -30,13 +29,18 @@ Conventions:
 
 - **Monorepo-best names and shapes.** Inside `op-core/` the `Optimism`/`OPStack` prefix is
   dropped, except for `OptimismConfig` (it pairs with the JSON key `optimism`) and the
-  `{Validate,Decode,Encode}OptimismExtraData` helpers (there "Optimism" names the extraData
-  format). Only *computed values* and *wire formats* must match other implementations.
+  `{Validate,Decode}OptimismExtraData` helpers (there "Optimism" names the extraData format).
+  Only *computed values* and *wire formats* must match other implementations.
 - Files that need both the go-ethereum and the op-core package import the latter as
   `optypes`, `opparams`, `opfees`.
 - **Wire compatibility.** JSON tags and binary encodings are those of the OP Stack RPC and
   consensus formats (`DepositTx`: `0x7E || RLP(fields)`; `PostExecTx`: `0x7D || data`, no RLP
   envelope).
+- **Keep the registry bundle out of importable code.** `op-core/superchain/bundle` embeds a
+  generated, gitignored zip, so a package that reaches it does not build in a downstream Go
+  module. `TestBundleReachability` (`op-core/superchain/bundle/deps_test.go`) allows only the
+  packages in `bundleAllowed`; code that needs only the registry types and loader imports
+  `op-core/superchain`.
 
 ### Cross-implementation parity
 
@@ -46,7 +50,7 @@ chain, so a value one produces and the other rejects is a consensus split.
 
 - **The specs decide.** Any new or changed encoding, hash or accept-set is checked against
   `rust/op-alloy`, and a disagreement is decided from the [specs](https://specs.optimism.io), not
-  from the incumbent.
+  from the incumbent. op-geth does not support Karst; consult it only for pre-Karst behaviour.
 - **Pin the agreed value in both languages.** A shared golden vector — the same literal asserted
   in the Go and the Rust suite — keeps the pair locked together; `TestPostExecTxHashGoldenVector`
   (`op-core/types/post_exec_tx_test.go`) and `rust/op-alloy/crates/consensus/src/post_exec/tests.rs`
@@ -112,8 +116,8 @@ Callers that correlate txs and receipts by index must account for the excluded O
 (deposit nonce and receipt version, L1 fee fields, operator fee, DA footprint scalar), with JSON
 and consensus codecs. go-ethereum's receipt JSON decoding drops those fields silently, so
 anything that reads them — the e2e and acceptance suites — fetches receipts through
-`op-service/sources` as `*optypes.Receipt`. A relay of L2 receipts either uses `optypes.Receipt`
-or passes the raw JSON through (op-sync-tester).
+`op-service/sources` (`FetchReceipts*`) as `optypes.Receipts`. A relay of L2 receipts either uses
+`optypes.Receipt` or passes the raw JSON through (op-sync-tester).
 
 `optypes.FromGethReceipt` wraps a go-ethereum receipt (L1, or L2 code that needs only standard
 fields) with the OP fields unset. It rejects a deposit receipt, whose consensus encoding needs
@@ -130,11 +134,10 @@ only standard fields (logs).
 L1 values for consensus-relevant fee parameters.
 
 `GethChainConfig()` returns the go-ethereum config with the Ethereum fork schedule derived from
-the OP schedule: Shanghai = Canyon, Cancun = Ecotone, Prague = Isthmus, Osaka = Karst (op-geth's
-loader lacked Osaka = Karst; the monorepo follows op-reth). It carries nothing else, so
-go-ethereum code reading it applies Ethereum rules: it is fit for the genesis state root and
-header encoding, not for executing OP blocks or computing OP fees. Chain ID 10 gets OP Mainnet's
-legacy Berlin and London blocks.
+the OP schedule: Shanghai = Canyon, Cancun = Ecotone, Prague = Isthmus, Osaka = Karst. It carries
+nothing else, so go-ethereum code reading it applies Ethereum rules: it is fit for the genesis
+state root and header encoding, not for executing OP blocks or computing OP fees. Chain ID 10
+gets OP Mainnet's legacy Berlin and London blocks.
 
 The JSON encoding of `ChainConfig` is a go-ethereum chain config with the OP keys added: the
 go-ethereum config `GethChainConfig()` derives and the OP fields, both embedded in one struct.
@@ -155,21 +158,21 @@ effect decodes them from the block's extraData (`eip1559.DecodeOptimismExtraData
 **Genesis.** `op-core/genesis.Genesis` is the one L2 genesis JSON encoding: the `core.Genesis`
 envelope (header fields, alloc) with a `config` in `opparams.ChainConfig`'s encoding; the
 `stateHash` key is rejected. `Genesis.ToBlock()` is go-ethereum's genesis block for the same
-header fields, alloc and Ethereum fork schedule plus the one OP rule: from Isthmus the header's `WithdrawalsHash` is the
-storage root of the `L2ToL1MessagePasser` predeploy instead of the empty withdrawals root.
-`op-chain-ops/genesis.NewL2Genesis` builds it; op-deployer computes the L2 genesis state with
-forge (`L2Genesis.s.sol`).
+header fields, alloc and Ethereum fork schedule plus the one OP rule: from Isthmus the header's
+`WithdrawalsHash` is the storage root of the `L2ToL1MessagePasser` predeploy instead of the empty
+withdrawals root. `op-chain-ops/genesis.NewL2Genesis` builds it; op-deployer computes the L2
+genesis state with forge (`L2Genesis.s.sol`).
 
 ---
 
 ## Who executes blocks
 
 - **L2: op-reth only.** op-e2e system tests and op-devstack/sysgo run op-reth as an external
-  process (`op-e2e/e2eutils/reth.InitL2`, `op-devstack/sysgo/l2_el_opreth.go`), and neither has
-  an EL-kind selector. op-e2e action tests and the kona proof tests run an
-  `op-reth-test-engine` subprocess. A suite outside this repo that tests its own EL build points
-  sysgo at a CLI-superset binary of op-reth with `DEVSTACK_L2EL_OVERRIDE_BINARY`. Never start a
-  go-ethereum node as an L2 EL: it runs the Ethereum state transition and nothing fails.
+  process (`op-e2e/e2eutils/reth.InitL2`, `op-devstack/sysgo/l2_el_opreth.go`). op-e2e action
+  tests and the kona action tests run an `op-reth-test-engine` subprocess. A suite outside this
+  repo that tests its own EL build points sysgo at a CLI-superset binary of op-reth with
+  `DEVSTACK_L2EL_OVERRIDE_BINARY`. Never start a go-ethereum node as an L2 EL: it runs the
+  Ethereum state transition and nothing fails.
 - **L1: go-ethereum in-process is right.** `op-e2e/e2eutils/geth.InitL1` (with its fake-PoS
   driver) and the op-test-sequencer fake-PoS builder use go-ethereum's own block building. The
   action tests' `L1Miner` (`op-e2e/actions/helpers/l1_miner.go`) assembles blocks by hand
@@ -178,29 +181,22 @@ forge (`L2Genesis.s.sol`).
 - **L1 blobs need Osaka.** go-ethereum's transaction pool accepts only blob sidecars with cell
   proofs, and its block builder includes them only from Osaka on, so a test L1 that carries blob
   transactions runs Osaka. The `L1Miner` also includes blob transactions only from Osaka on.
-- **Scripts: upstream forge.** op-deployer runs all deployment and genesis scripts with forge
-  (the Go script host is gone): keyless `forge script` dry runs whose transactions op-deployer
-  sends through txmgr, offline forge for genesis-target L1 and L2 genesis, and forge on an
-  ephemeral anvil fork for `prepare`/`continue`.
+- **Scripts: forge.** op-deployer runs all deployment and genesis scripts with forge: keyless
+  `forge script` dry runs whose transactions op-deployer sends through txmgr, offline forge for
+  genesis-target L1 and L2 genesis, and forge on an ephemeral anvil fork for
+  `prepare`/`continue`.
 - **No in-repo Go code executes an OP state transition.** `op-sync-tester` proxies a real op-reth
   EL; op-wheel's `engine` commands drive a live EL over the Engine API.
-
-Gaps: no test drives an L2 EL through the Engine API in-process; on op-reth,
-`eth_sendRawTransactionConditional` (#24087) and the historical fork-boundary execution rules
-(#24088) have no end-to-end test. System tests don't cover pre-Regolith L2 blocks.
 
 ---
 
 ## Infrastructure seams: `log` and `rpc`
 
-- **`op-service/log`** is the monorepo's logging API. It owns the `Logger` interface (go-ethereum's
-  method set without `Write`, with `With`/`New` returning `Logger`, plus `WithContext`,
-  `LogAttrs` and the `…Context` methods), its slog-backed implementation, the global logger and
-  the package-level `Trace`…`Crit`. A `Logger` is immutable: `WithContext` derives a logger whose
-  records default to that context. Handlers and level helpers are re-exported from go-ethereum;
-  `op-service/log/geth.go` is the only file importing `go-ethereum/log`, which the `geth-log`
-  depguard rule enforces. `ToGeth` converts a `Logger` where a go-ethereum API takes one;
-  `SetDefault` also installs it as go-ethereum's global logger.
+- **`op-service/log`** is the monorepo's logging API: the `Logger` interface, its slog-backed
+  implementation, the global logger and the package-level `Trace`…`Crit`. Import it instead of
+  `go-ethereum/log`: `op-service/log/geth.go` and its test are the only files that import the
+  latter, which the `geth-log` depguard rule enforces. `ToGeth` converts a `Logger` where a
+  go-ethereum API takes one; `SetDefault` also installs it as go-ethereum's global logger.
 - **`op-service/jsonrpc`** owns RPC call recording (`Recorder`, `Message`, `Response`,
   `RecordDone`) and the JSON-RPC `Error`. `op-service/client` records calls in its own wrapper
   around the go-ethereum client; subscriptions are not recorded. Code embedding `op-service/rpc`
@@ -211,7 +207,9 @@ Gaps: no test drives an L2 EL through the Engine API in-process; on op-reth,
 
 ## go-ethereum version bumps
 
-A bump can change exported signatures and, more dangerously, semantics. When bumping:
+Dependabot skips go-ethereum version updates (security updates stay on), so a bump is a
+deliberate change. It can change exported signatures and, more dangerously, semantics. When
+bumping:
 
 - **Gas.** EVM calls take a `vm.GasBudget` (execution and state gas, EIP-8037) and return the
   leftover budget; `core.GasPool` has two dimensions from Amsterdam. Code that runs plain L1
@@ -223,28 +221,3 @@ A bump can change exported signatures and, more dangerously, semantics. When bum
   Prague's parameters and Amsterdam the latest BPO's.
 - **L1 forks.** A new L1 fork can add header fields, system calls or Engine API versions that the
   hand-built L1 blocks of `L1Miner`, the fake-PoS drivers and op-node's L1 handling must follow.
-
----
-
-## Downstream repos
-
-Other OP Labs Go repos that imported the monorepo pinned op-geth through their own `replace`.
-Decoupling one means **dropping the replace and bumping to the latest go-ethereum and the latest
-monorepo commit in one change**: a repo that drops the replace on an old pin stays on a stale
-go-ethereum, and an old monorepo pin does not build against a current go-ethereum. Downstream repos
-pin monorepo commits (pseudo-versions), not releases, so a fix is available as soon as it is on
-`develop`.
-
-- A pseudo-versioned fork pin opts a module out of advisory matching: dropping it can surface
-  high-severity advisories against the go-ethereum version the module actually ran. Treat that
-  as a reason to bump, not to keep the pin. Some transitive dependencies arrive through libp2p,
-  independent of go-ethereum, and need their own bumps.
-- An edge into `op-core/superchain/bundle` caps a consumer's monorepo version: a package reaching
-  the bundle cannot be built by a downstream module at all (#22678). The packages allowed to reach
-  it are the `bundleAllowed` list in `op-core/superchain/bundle/deps_test.go`; downstream modules
-  import `op-core/superchain` for the registry types and loader.
-- The rules above apply downstream too. Known cases: `infra/op-txproxy` used op-geth's
-  `rpc.JsonError` (the monorepo's counterpart is `op-service/jsonrpc.Error`) and `params.TransactionConditional*ErrCode`,
-  which need a home; `infra/proxyd` imported `core/types/interoptypes`, whose access-list encoding
-  `op-core/interop/messages` carries; `monitorism/op-monitorism` reads L2 blocks with
-  `ethclient.BlockByNumber`, which fails on every L2 block and must move to `op-service/sources`.
