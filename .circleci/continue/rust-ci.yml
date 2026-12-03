@@ -1148,14 +1148,14 @@ workflows:
           name: rust-wasm-unknown
           directory: rust
           target: wasm32-unknown-unknown
-          flags: "-p op-alloy-consensus -p op-alloy-rpc-types -p op-alloy-rpc-types-engine -p alloy-op-evm --no-default-features"
+          flags: "-p op-alloy-consensus -p op-alloy-rpc-types -p op-alloy-rpc-types-engine -p alloy-op-evm -p op-evm2 --no-default-features"
           context: *rust-ci-context
 
       - rust-ci-cargo-hack-build:
           name: rust-wasm-wasi
           directory: rust
           target: wasm32-wasip1
-          flags: "-p op-alloy-consensus -p op-alloy-rpc-types-engine -p alloy-op-evm"
+          flags: "-p op-alloy-consensus -p op-alloy-rpc-types-engine -p alloy-op-evm -p op-evm2"
           context: *rust-ci-context
 
       # -----------------------------------------------------------------------
