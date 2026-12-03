@@ -8646,9 +8646,7 @@ mod tests {
         }
     }
 
-    /// Pins that a create already mined when the pool reads as drained is adopted. Clearing the
-    /// record instead leaves the creation guard unarmed, and planning bonds a sibling while the
-    /// pinned cache lags.
+    /// Pins that a create already mined when the pool reads as drained is adopted.
     #[tokio::test]
     async fn create_mined_as_the_pool_drains_is_adopted() {
         let game = Address::repeat_byte(0x88);
@@ -8672,12 +8670,12 @@ mod tests {
         assert!(proposer.in_flight_creation.lock().await.is_none());
     }
 
-    /// Pins that a failed pool read bubbles and keeps the record.
+    /// Pins that the pool is read first, and that a failed read bubbles and keeps the record.
     #[tokio::test]
     async fn failed_pool_read_keeps_the_in_flight_record() {
         let mut proposer = test_proposer().await;
-        proposer.l1_view =
-            Arc::new(RecordingL1View { fail_on: Some("nonce_state"), ..Default::default() });
+        let view = Arc::new(RecordingL1View { fail_on: Some("nonce_state"), ..Default::default() });
+        proposer.l1_view = view.clone();
         *proposer.in_flight_creation.lock().await = Some(InFlightCreation {
             root_claim: B256::repeat_byte(0x11),
             extra_data: vec![0x22],
@@ -8687,6 +8685,7 @@ mod tests {
 
         assert!(proposer.resolve_in_flight_creation().await.is_err());
         assert!(proposer.in_flight_creation.lock().await.is_some());
+        assert_eq!(view.calls(), vec!["nonce_state"]);
     }
 
     #[tokio::test]
