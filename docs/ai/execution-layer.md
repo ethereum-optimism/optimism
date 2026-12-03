@@ -19,6 +19,20 @@ Stack carries on top of upstream Ethereum execution.
   [opgeth-decoupling.md](opgeth-decoupling.md) when Go code touches those or reads L2 blocks
   and receipts.
 
+## EVM crates
+
+- **op-revm** (`rust/op-revm`) executes a single transaction on revm: deposits, the L1 and
+  operator fees, the OP precompile set and the fork-to-L1-spec mapping.
+- **alloy-op-evm** (`rust/alloy-op-evm`) executes a block on op-revm: system calls, the DA
+  footprint, post-exec refunds and receipts. op-reth and kona-executor build on these two.
+- **op-evm2** (`rust/op-evm2`) implements the transaction level on the
+  [evm2](https://github.com/alloy-rs/evm2) engine: transaction handlers in `src/handler/`,
+  precompiles in `src/precompiles.rs` and fees in `src/l1block.rs`. Its tests check it against
+  op-revm.
+
+A transaction execution rule lives in both op-evm2 and op-revm, so a change to one side needs the
+same change on the other.
+
 ## Scope
 
 The execution layer: EVM execution, state transitions, block processing, and the L2-specific

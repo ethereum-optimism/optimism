@@ -14,7 +14,8 @@ you review or change:
   `cargo tree --offline --locked -e normal --target all -p kona-sp1-super-range` in
   `rust/kona/sp1/programs` and read the `kona-` crates.
 - The OP precompile set and its input-size limits (`rust/op-revm/src/precompiles.rs`). The guest
-  uses this set.
+  uses this set. `rust/op-evm2/src/precompiles.rs` holds the same set and limits for the evm2
+  engine; a change there needs the same change in op-revm.
 - The proposer split logic (`RangeSplitCount`).
 - The proposer's cost estimators (`rust/kona/sp1/crates/super-range-executor/src/cost.rs`), and its
   request checks (`rust/kona/sp1/crates/proposer/src/log_proofs/`).
