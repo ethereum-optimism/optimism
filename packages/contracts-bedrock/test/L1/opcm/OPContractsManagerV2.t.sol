@@ -68,6 +68,14 @@ contract OPContractsManagerV2_TestInit is CommonTest {
         super.setUp();
     }
 
+    /// @notice Creates a hook address with code. OPCM only checks that a hook has code.
+    /// @param _name The label for the hook address.
+    /// @return hook_ The hook address.
+    function _mockBridgeHook(string memory _name) internal returns (address hook_) {
+        hook_ = makeAddr(_name);
+        vm.etch(hook_, hex"00");
+    }
+
     function _deployGasLimit() internal view returns (uint64) {
         return Config.isUnoptimized() ? UNOPTIMIZED_DEPLOY_GAS_LIMIT : OPTIMIZED_DEPLOY_GAS_LIMIT;
     }
@@ -1105,6 +1113,27 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         assertEq(vm.load(address(optimismPortal2), bytes32(publishedSlot)), published, "count changed");
     }
 
+    /// @notice Tests that the upgrade attaches a bridge hook to the forked chain.
+    function test_upgrade_bridgeHookOverride_succeeds() public {
+        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
+        skipIfSysFeatureEnabled(Features.INTEROP);
+
+        // This also runs on OP Mainnet for completeness, but for now never set a hook on a chain
+        // that carries migrated pre-Bedrock withdrawals. See
+        // https://github.com/ethereum-optimism/optimism/issues/24397
+        address hook = _mockBridgeHook("bridgeHook");
+        v2UpgradeInput.extraInstructions
+            .push(
+                IOPContractsManagerUtils.ExtraInstruction({
+                    key: "overrides.cfg.bridgeHook", data: abi.encode(IBridgeHook(hook))
+                })
+            );
+
+        runCurrentUpgradeV2(chainPAO, hex"", "PORTAL-110");
+
+        assertEq(address(optimismPortal2.bridgeHook()), hook, "bridge hook not set");
+    }
+
     /// @notice Tests that overriding to a disabled game type reverts during upgrade.
     function test_upgrade_respectedGameTypeOverrideToDisabled_reverts() public {
         v2UpgradeInput.disputeGameConfigs[4].enabled = false;
@@ -1961,14 +1990,6 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
         input_.extraInstructions[0] = IOPContractsManagerUtils.ExtraInstruction({
             key: "overrides.cfg.bridgeHook", data: abi.encode(IBridgeHook(_hook))
         });
-    }
-
-    /// @notice Creates a hook address with code. OPCM only checks that a hook has code.
-    /// @param _name The label for the hook address.
-    /// @return hook_ The hook address.
-    function _mockBridgeHook(string memory _name) internal returns (address hook_) {
-        hook_ = makeAddr(_name);
-        vm.etch(hook_, hex"00");
     }
 
     /// @notice Returns the chain contracts a deploy of deployConfig would create, by deploying and
