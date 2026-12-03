@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 # evm2
-evm2.workspace = true
+evm2 = { workspace = true, features = ["block"] }
 
 # alloy
 alloy-consensus.workspace = true

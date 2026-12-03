@@ -5040,6 +5040,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
+ "alloy-hardforks",
  "alloy-primitives",
  "ark-bls12-381 0.6.0",
  "ark-bn254",
