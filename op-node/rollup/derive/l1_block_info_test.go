@@ -96,7 +96,7 @@ func TestParseL1InfoDepositTxData(t *testing.T) {
 			Number: big.NewInt(100), Time: 1_700_000_000, BaseFee: big.NewInt(7), ExcessBlobGas: new(uint64),
 		})
 		_, err := L1InfoDeposit(&rollupCfg, params.MainnetChainConfig, eth.SystemConfig{}, 0, info, info.Time())
-		require.ErrorContains(t, err, "L1 source returned an invalid block "+eth.ToBlockID(info).String())
+		require.ErrorContains(t, err, "L1 block "+eth.ToBlockID(info).String()+" is invalid, or the L1 chain config is wrong")
 		require.ErrorContains(t, err, "no blob schedule")
 	})
 	t.Run("blob base fee overflow", func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestParseL1InfoDepositTxData(t *testing.T) {
 		}
 		requireInvalid := func(pectraBlobScheduleTime *uint64, excessBlobGas uint64, reason string) {
 			_, err := deposit(pectraBlobScheduleTime, excessBlobGas)
-			require.ErrorContains(t, err, "L1 source returned an invalid block")
+			require.ErrorContains(t, err, "is invalid")
 			require.ErrorContains(t, err, reason)
 		}
 

@@ -127,7 +127,7 @@ func TestPreparePayloadAttributes(t *testing.T) {
 		attrBuilder := NewFetchingAttributesBuilder(cfg, params.MainnetChainConfig, nil, l1Fetcher, l1CfgFetcher)
 		_, err := attrBuilder.PreparePayloadAttributes(context.Background(), l2Parent, l2Parent.L1Origin)
 		require.ErrorIs(t, err, ErrCritical, "the node must stop on an L1 block that the L1 chain cannot contain")
-		require.ErrorContains(t, err, "L1 source returned an invalid block")
+		require.ErrorContains(t, err, "the L1 chain config is wrong")
 	})
 	t.Run("next origin without deposits", func(t *testing.T) {
 		rng := rand.New(rand.NewSource(1234))
