@@ -524,6 +524,21 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterUnhealthySequen
 	s.cons.AssertExpectations(s.T())
 }
 
+func (s *OpConductorTestSuite) TestSequencerHealthyRequiresHealthCheck() {
+	oc := s.conductor
+	s.True(oc.healthy.Load(), "the control loop assumes health at startup")
+	s.False(oc.SequencerHealthy(s.ctx))
+
+	oc.handleHealthUpdate(nil)
+	s.True(oc.SequencerHealthy(s.ctx), "the first successful check confirms health")
+
+	oc.handleHealthUpdate(health.ErrSequencerNotHealthy)
+	s.False(oc.SequencerHealthy(s.ctx))
+
+	oc.handleHealthUpdate(nil)
+	s.True(oc.SequencerHealthy(s.ctx))
+}
+
 func TestClosedHealthChannelRetainsHealthAndWarns(t *testing.T) {
 	logger, captured := testlog.CaptureLogger(t, log.LevelWarn)
 	updates := make(chan error)
