@@ -6,7 +6,6 @@ import { console2 as console } from "forge-std/console2.sol";
 import { Vm, VmSafe } from "forge-std/Vm.sol";
 import { EIP1967Helper } from "test/mocks/EIP1967Helper.sol";
 import { FeatureFlags } from "test/setup/FeatureFlags.sol";
-import { DisputeGames } from "test/setup/DisputeGames.sol";
 
 // Scripts
 import { Deploy } from "scripts/deploy/Deploy.s.sol";
@@ -20,8 +19,6 @@ import { DeployUtils } from "scripts/libraries/DeployUtils.sol";
 import { Config } from "scripts/libraries/Config.sol";
 
 // Libraries
-import { GameType } from "src/dispute/lib/LibUDT.sol";
-import { GameTypes } from "src/dispute/lib/Types.sol";
 import { Predeploys } from "src/libraries/Predeploys.sol";
 import { Preinstalls } from "src/libraries/Preinstalls.sol";
 import { AddressAliasHelper } from "src/vendor/AddressAliasHelper.sol";
@@ -58,7 +55,6 @@ import { IL1Block } from "interfaces/L2/IL1Block.sol";
 import { ISuperchainETHBridge } from "interfaces/L2/ISuperchainETHBridge.sol";
 import { IETHLiquidity } from "interfaces/L2/IETHLiquidity.sol";
 import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
-import { ISemver } from "interfaces/universal/ISemver.sol";
 import { IWETH98 } from "interfaces/universal/IWETH98.sol";
 import { IGovernanceToken } from "interfaces/governance/IGovernanceToken.sol";
 import { ILegacyMessagePasser } from "interfaces/legacy/ILegacyMessagePasser.sol";
@@ -249,54 +245,6 @@ abstract contract Setup is FeatureFlags {
     function skipIfCoverage() public {
         if (vm.isContext(VmSafe.ForgeContext.Coverage)) {
             vm.skip(true);
-        }
-    }
-
-    /// @dev Mocks getProxyImplementation for DelayedWETH and ETHLockbox proxies when running
-    ///      with an unoptimized Foundry profile. These proxies are not re-pointed during OPCM
-    ///      upgrades, so their CREATE2 implementation addresses diverge from mainnet when
-    ///      bytecode differs (unoptimized vs optimized). No-op for optimized profiles.
-    function mockUnoptimizedProxyImplementations(
-        IDisputeGameFactory _dgf,
-        IProxyAdmin _proxyAdmin,
-        address _ethLockbox,
-        address _delayedWETHImpl,
-        address _ethLockboxImpl
-    )
-        internal
-    {
-        // In fork tests, existing DWETH/ETHLockbox proxies keep their old implementations since the
-        // upgrade reuses them. In unoptimized profiles, CREATE2 addresses differ so impls won't match.
-        // In both cases we mock getProxyImplementation and version() to satisfy the validator checks.
-        if (!Config.isUnoptimized() && !isL1ForkTest()) return;
-        console.log("Setup: mocking unoptimized proxy implementations");
-
-        string memory delayedWETHVersion = ISemver(_delayedWETHImpl).version();
-        GameType[4] memory gameTypes =
-            [GameTypes.CANNON, GameTypes.PERMISSIONED_CANNON, GameTypes.CANNON_KONA, GameTypes.ZK_DISPUTE_GAME];
-        for (uint256 i = 0; i < gameTypes.length; i++) {
-            IDelayedWETH delayedWETHProxy = DisputeGames.getGameImplDelayedWeth(_dgf, gameTypes[i]);
-            if (address(delayedWETHProxy) != address(0)) {
-                vm.mockCall(
-                    address(delayedWETHProxy), abi.encodeCall(ISemver.version, ()), abi.encode(delayedWETHVersion)
-                );
-                vm.mockCall(
-                    address(_proxyAdmin),
-                    abi.encodeCall(IProxyAdmin.getProxyImplementation, (address(delayedWETHProxy))),
-                    abi.encode(_delayedWETHImpl)
-                );
-            }
-        }
-
-        if (_ethLockbox != address(0)) {
-            vm.mockCall(
-                _ethLockbox, abi.encodeCall(ISemver.version, ()), abi.encode(ISemver(_ethLockboxImpl).version())
-            );
-            vm.mockCall(
-                address(_proxyAdmin),
-                abi.encodeCall(IProxyAdmin.getProxyImplementation, (_ethLockbox)),
-                abi.encode(_ethLockboxImpl)
-            );
         }
     }
 
