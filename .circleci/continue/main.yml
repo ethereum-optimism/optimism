@@ -2901,14 +2901,14 @@ workflows:
             - discord
           requires: *memory_all_requires
       # IN-MEMORY - op-reth with kona inside, lokahi
-      # lokahi also serves chains whose kona runs inside op-reth, so its own tests and the supernode
-      # interop tests run again in that mode; the kona-node job above runs the whole tree. One
-      # node, as these packages take about a fifth of that job's test time.
+      # lokahi also serves chains whose kona runs inside op-reth, so its own tests, the supernode
+      # interop tests and the interop reorg tests run again in that mode; the kona-node job above
+      # runs the whole tree. One node, as these packages take about a fifth of that job's test time.
       - op-acceptance-tests:
           <<: *memory_all_kona
           name: memory-lokahi-unified-<<matrix.l1_fork>>
           l2_cl_kind: op-reth
-          acceptance_test_packages: ./op-acceptance-tests/tests/lokahi/... ./op-acceptance-tests/tests/supernode/interop/...
+          acceptance_test_packages: ./op-acceptance-tests/tests/lokahi/... ./op-acceptance-tests/tests/supernode/interop/... ./op-acceptance-tests/tests/interop/reorgs/...
           parallelism: 1
       # Fault proofs run in the develop merge queue (or on develop in repos without one) rather
       # than on every PR. On a PR branch the filter drops them, and so does the gate.
