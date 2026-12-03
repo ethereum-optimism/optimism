@@ -39,3 +39,49 @@ fn parse_access_list_item_to_inbox_entries(
     (access_list_item.address == CROSS_L2_INBOX_ADDRESS)
         .then(|| access_list_item.storage_keys.iter())
 }
+
+/// Type byte of an access-list lookup entry: `[1:4]` zero, `[4:12]` chain ID, `[12:20]` block
+/// number, `[20:28]` timestamp, `[28:32]` log index, all big-endian.
+const LOOKUP_ENTRY_PREFIX: u8 = 1;
+
+/// Returns the newest initiating-message timestamp among the lookup entries, or `None` if there
+/// are none.
+pub(crate) fn newest_message_timestamp(inbox_entries: &[B256]) -> Option<u64> {
+    inbox_entries
+        .iter()
+        .filter(|entry| entry[0] == LOOKUP_ENTRY_PREFIX)
+        .map(|entry| u64::from_be_bytes(entry[20..28].try_into().expect("8-byte slice")))
+        .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Encodes a lookup entry the way `op-core/interop/messages.Access.lookupEntry` does.
+    fn lookup_entry(chain_id: u64, block_number: u64, timestamp: u64, log_index: u32) -> B256 {
+        let mut out = B256::ZERO;
+        out[0] = LOOKUP_ENTRY_PREFIX;
+        out[4..12].copy_from_slice(&chain_id.to_be_bytes());
+        out[12..20].copy_from_slice(&block_number.to_be_bytes());
+        out[20..28].copy_from_slice(&timestamp.to_be_bytes());
+        out[28..32].copy_from_slice(&log_index.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn newest_message_timestamp_takes_max_lookup_entry() {
+        // Checksum (0x03) and chain-ID extension (0x02) entries are skipped even if their
+        // timestamp bytes are larger.
+        let mut checksum = B256::repeat_byte(0xff);
+        checksum[0] = 3;
+        let entries = [lookup_entry(10, 5, 1_000, 0), checksum, lookup_entry(10, 7, 1_004, 2)];
+        assert_eq!(newest_message_timestamp(&entries), Some(1_004));
+    }
+
+    #[test]
+    fn newest_message_timestamp_none_without_lookup_entries() {
+        assert_eq!(newest_message_timestamp(&[B256::ZERO]), None);
+        assert_eq!(newest_message_timestamp(&[]), None);
+    }
+}

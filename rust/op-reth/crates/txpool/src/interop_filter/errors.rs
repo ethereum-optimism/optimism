@@ -22,6 +22,51 @@ const FUTURE_DATA_CODE: i32 = -321401;
 const UNINITIALIZED_CODE: i32 = -320400;
 const OUT_OF_SCOPE_CODE: i32 = -321100;
 
+/// How old (in seconds, initiating message to executing timestamp) a message can be while a
+/// "not yet available" answer still means the filter simply has not caught up to it. Covers a few
+/// blocks of the slowest chain plus filter ingestion and cross-validation delay. Older messages
+/// that are still unavailable mean the filter has fallen behind.
+pub(crate) const TOO_RECENT_WINDOW_SECS: u64 = 12;
+
+/// Why a quorum check failed: the most severe non-response among the endpoints that did not return
+/// a verdict. Variants are ordered least to most severe; the aggregator keeps the maximum, so
+/// [`TooRecent`](Self::TooRecent) is reported only when every non-response was a healthy filter
+/// that had not yet seen a fresh message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoQuorumCause {
+    /// The initiating message is newer than what the filter has ingested or cross-validated, and
+    /// is within [`TOO_RECENT_WINDOW_SECS`]. Expected for a promptly relayed message.
+    TooRecent,
+    /// The filter has not yet ingested or cross-validated a message older than
+    /// [`TOO_RECENT_WINDOW_SECS`]: its ingestion or cross-validation has fallen behind.
+    FilterBehind,
+    /// The filter has not finished initializing.
+    NotReady,
+    /// The request to the endpoint timed out.
+    Timeout,
+    /// Transport failure or a filter-internal error.
+    Unavailable,
+}
+
+impl NoQuorumCause {
+    /// Stable label value, used for the `reason` label of `rejected_no_quorum` decisions.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::TooRecent => "too_recent",
+            Self::FilterBehind => "filter_behind",
+            Self::NotReady => "not_ready",
+            Self::Timeout => "timeout",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl core::fmt::Display for NoQuorumCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Starts the message of every definitive rejection. RPC clients such as op-service/txinclude
 /// match it to stop resubmitting a transaction, so it must not change.
 const DEFINITIVE_REJECTION_PREFIX: &str = "interop filter rejected access list";
@@ -66,12 +111,16 @@ pub enum InteropTxValidatorError {
 
     /// Not enough endpoints returned a definitive verdict to satisfy the configured quorum.
     /// Produced only by the multi-endpoint aggregator; never fed back into the classifier.
-    #[error("interop quorum not reached: {received} definitive responses, {required} required")]
+    #[error(
+        "interop quorum not reached: {received} definitive responses, {required} required ({cause})"
+    )]
     QuorumNotReached {
         /// Number of definitive verdicts (valid + invalid) collected.
         received: usize,
         /// Number of definitive verdicts required to decide.
         required: usize,
+        /// The most severe reason an endpoint did not return a verdict.
+        cause: NoQuorumCause,
     },
 
     /// The endpoints that responded definitively disagreed on the verdict.
@@ -107,6 +156,25 @@ impl InteropTxValidatorError {
     /// message.
     pub const fn is_message_too_recent(&self) -> bool {
         matches!(self, Self::DataUnavailable { code: OUT_OF_SCOPE_CODE })
+    }
+
+    /// Classifies a non-response for [`QuorumNotReached`](Self::QuorumNotReached).
+    ///
+    /// The filter answers "not yet available" both for a message it has not caught up to and for
+    /// one it should have ingested long ago, so the answer alone cannot tell a healthy filter
+    /// from a lagging one. `message_age` (seconds from the newest initiating message to the
+    /// executing timestamp, `None` if it could not be decoded) separates the two: within
+    /// [`TOO_RECENT_WINDOW_SECS`] the message is simply fresh, beyond it the filter is behind.
+    pub(crate) const fn no_quorum_cause(&self, message_age: Option<u64>) -> NoQuorumCause {
+        match self {
+            Self::Timeout(_) => NoQuorumCause::Timeout,
+            Self::DataUnavailable { code: UNINITIALIZED_CODE } => NoQuorumCause::NotReady,
+            Self::DataUnavailable { .. } => match message_age {
+                Some(age) if age <= TOO_RECENT_WINDOW_SECS => NoQuorumCause::TooRecent,
+                _ => NoQuorumCause::FilterBehind,
+            },
+            _ => NoQuorumCause::Unavailable,
+        }
     }
 
     /// Returns a new instance of [`Other`](Self::Other) error variant.
@@ -199,7 +267,11 @@ mod tests {
     ))]
     #[case::rejected(InteropTxValidatorError::Rejected { code: -32602, message: "bad entry".into() })]
     #[case::failsafe(InteropTxValidatorError::FailsafeEnabled)]
-    #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached { received: 0, required: 1 })]
+    #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached {
+        received: 0,
+        required: 1,
+        cause: NoQuorumCause::Unavailable,
+    })]
     fn message_prefix_marks_definitive_rejections(#[case] err: InteropTxValidatorError) {
         assert_eq!(
             err.to_string().starts_with("interop filter rejected access list"),

@@ -37,4 +37,9 @@ impl ExecutingDescriptor {
     pub const fn new(chain_id: u64, timestamp: u64, timeout: Option<u64>) -> Self {
         Self { chain_id, timestamp, timeout }
     }
+
+    /// The executing timestamp.
+    pub const fn timestamp(&self) -> u64 {
+        self.timestamp
+    }
 }
