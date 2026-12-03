@@ -94,10 +94,12 @@ jobs:
           command: <<parameters.command>>
       # No cache save: downloads no crates.
 
-  # Red while a draft PR pins reth by rev (rust/UPDATING-RETH.md, "Pinning a fork change").
+  # Red while a draft PR pins reth by rev (rust/UPDATING-RETH.md, "Pinning a fork change"), or
+  # pins evm2 to a commit that is not on upstream main.
   # Runs the script without just or the Rust cache: it reads rust/Cargo.toml and the
   # Cargo.lock files git tracks, so it needs a git checkout, and asks the GitHub API whether a
-  # fork tag is on its branch, authenticated by the context's MISE_GITHUB_TOKEN.
+  # fork tag is on its branch and the evm2 rev on upstream main, authenticated by the
+  # context's MISE_GITHUB_TOKEN.
   rust-reth-tag-pin:
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
@@ -109,6 +111,12 @@ jobs:
           name: Check reth is pinned by tag
           working_directory: rust
           command: python3 scripts/upstream-mirrors.py --check-tag-pin
+      # GitHub serves a fork-only commit through the upstream URL, which `cargo deny`'s
+      # allow-git accepts, so only the compare API shows that a rev is on upstream main.
+      - run:
+          name: Check evm2 is pinned to a commit on upstream main
+          working_directory: rust
+          command: python3 scripts/upstream-mirrors.py --check-evm2-pin
 
   # Fails a change to the op-revm sources that does not also change op-evm2, unless a commit
   # carries an `Op-Evm2-Parity: n/a (<reason>)` trailer.

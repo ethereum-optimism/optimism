@@ -22,6 +22,8 @@ Usage:
   upstream-mirrors.py --json          machine-readable, for CI comments
   upstream-mirrors.py --check         exit 1 on tag or workspace metadata errors
   upstream-mirrors.py --check-tag-pin exit 1 unless reth is pinned by tag, lockfiles included
+  upstream-mirrors.py --check-evm2-pin exit 1 unless evm2 is pinned to a commit on upstream's
+                                      default branch, lockfiles included
 """
 
 from __future__ import annotations
@@ -371,13 +373,14 @@ def fork_tag_branch(tag: str) -> str:
     return tag.rsplit("-", 1)[0]
 
 
-def compare_status(repo: str, base: str, head: str, attempts: int = 3) -> str:
-    """GitHub's compare status of `head` against `base` (`ahead`, `identical`, `behind`, ...).
+def github_api(path: str, attempts: int = 3) -> dict:
+    """GET `https://api.github.com/<path>` and return its JSON object.
 
-    Authenticates with `GITHUB_TOKEN`, `GH_TOKEN` or `MISE_GITHUB_TOKEN` when set, retries
-    transient failures, and raises `ConfigError` once the attempts are used up.
+    Authenticates with `GITHUB_TOKEN`, `GH_TOKEN` or `MISE_GITHUB_TOKEN` when set, follows
+    repository redirects, retries transient failures, and raises `ConfigError` once the attempts
+    are used up. An HTTP error, a 404 or a rate limit included, counts as a failure.
     """
-    url = f"https://api.github.com/repos/{repo}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+    url = f"https://api.github.com/{path}"
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "upstream-mirrors"}
     token = next(
         (os.environ[name] for name in ("GITHUB_TOKEN", "GH_TOKEN", "MISE_GITHUB_TOKEN")
@@ -390,12 +393,33 @@ def compare_status(repo: str, base: str, head: str, attempts: int = 3) -> str:
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
-                return json.load(response)["status"]
-        except (OSError, ValueError, KeyError) as caught:
+                body = json.load(response)
+            if not isinstance(body, dict):
+                raise ValueError(f"unexpected response {body!r}")
+            return body
+        except (OSError, ValueError) as caught:
             error = caught
             if attempt + 1 < attempts:
                 time.sleep(2 ** attempt)
-    raise ConfigError(f"cannot compare {base}...{head} on {repo}: {error}")
+    raise ConfigError(f"GitHub API {path}: {error}")
+
+
+def compare_status(repo: str, base: str, head: str) -> str:
+    """GitHub's compare status of `head` against `base` (`ahead`, `identical`, `behind`, ...)."""
+    path = f"repos/{repo}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+    try:
+        return github_api(path)["status"]
+    except (ConfigError, KeyError) as error:
+        raise ConfigError(f"cannot compare {base}...{head} on {repo}: {error}") from error
+
+
+def github_repository(repo: str) -> tuple[str, str]:
+    """The canonical `owner/name` and default branch of `repo`, after GitHub's redirects."""
+    try:
+        body = github_api(f"repos/{repo}")
+        return body["full_name"], body["default_branch"]
+    except (ConfigError, KeyError) as error:
+        raise ConfigError(f"cannot look up repository {repo}: {error}") from error
 
 
 def tag_pin(manifest_path: Path | None = None, lockfiles: list[Path] | None = None) -> str:
@@ -439,6 +463,134 @@ def tag_pin(manifest_path: Path | None = None, lockfiles: list[Path] | None = No
                 "(rust/UPDATING-RETH.md, \"The reth fork\")"
             )
     return token
+
+
+EVM2_UPSTREAM = "alloy-rs/evm2"
+
+
+def github_repo(url: str) -> str:
+    """The `owner/name` of a `https://github.com/owner/name` git URL."""
+    match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+    if match is None:
+        raise ConfigError(f"unsupported git source {url!r}: only https://github.com repositories")
+    return match.group(1)
+
+
+def is_evm2_git(name: str, dependency: object) -> bool:
+    """Whether a manifest dependency entry is a git dependency on the evm2 repository family."""
+    if not isinstance(dependency, dict):
+        return name.startswith("evm2")
+    package = dependency.get("package", name)
+    git = dependency.get("git", "")
+    repo_name = urlsplit(git).path.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+    return package.startswith("evm2") or name.startswith("evm2") or repo_name.lower() == "evm2"
+
+
+def evm2_manifest_pins(manifest_path: Path | None = None) -> dict[str, tuple[str, str]]:
+    """Every evm2 git dependency of the workspace and its `[patch]` tables, as `(repo, rev)`.
+
+    Each entry must be a git dependency on a github.com repository pinned by a full 40-hex
+    `rev`, so a pin names one commit and cannot move with a branch or tag.
+    """
+    path = manifest_path or RUST_ROOT / "Cargo.toml"
+    with path.open("rb") as manifest_file:
+        manifest = tomllib.load(manifest_file)
+
+    entries = [
+        (f"workspace.dependencies.{name}", name, dependency)
+        for name, dependency in manifest.get("workspace", {}).get("dependencies", {}).items()
+    ]
+    entries += [
+        (f"patch.{source!r}.{name}", name, dependency)
+        for source, table in manifest.get("patch", {}).items()
+        for name, dependency in table.items()
+    ]
+    pins: dict[str, tuple[str, str]] = {}
+    for where, name, dependency in entries:
+        if not is_evm2_git(name, dependency):
+            continue
+        if not isinstance(dependency, dict) or "git" not in dependency:
+            raise ConfigError(f"{where}: evm2 must be a git dependency pinned by rev")
+        refs = sorted(key for key in ("rev", "tag", "branch") if key in dependency)
+        if refs != ["rev"]:
+            raise ConfigError(f"{where}: evm2 must be pinned by `rev` alone, found {refs}")
+        rev = dependency["rev"]
+        if re.fullmatch(r"[0-9a-f]{40}", rev) is None:
+            raise ConfigError(f"{where}: evm2 rev {rev!r} is not a full 40-hex commit")
+        pins[where] = (github_repo(dependency["git"]), rev)
+    return pins
+
+
+def locked_evm2_sources(lock_path: Path) -> dict[str, str]:
+    """The locked commit of every evm2 git package in a lockfile, keyed by `name source`."""
+    with lock_path.open("rb") as lock_file:
+        packages = tomllib.load(lock_file).get("package", [])
+    locked: dict[str, str] = {}
+    for package in packages:
+        source = package.get("source", "")
+        if not source.startswith("git+"):
+            continue
+        url, _, commit = source.removeprefix("git+").partition("#")
+        url = url.split("?", 1)[0]
+        if is_evm2_git(package["name"], {"git": url}):
+            locked[f"{package['name']} {source}"] = commit
+    return locked
+
+
+def evm2_pin(manifest_path: Path | None = None, lockfiles: list[Path] | None = None) -> str:
+    """Return the evm2 commit; raise `ConfigError` unless every check below holds.
+
+    Every evm2 git dependency and `[patch]` entry pins the same full `rev`. Each repository it
+    names resolves, through GitHub's redirects, to the upstream repository, so a fork does not
+    pass by its URL. Every locked evm2 package resolves to that commit, which also catches a
+    member manifest pinning evm2 on its own, and at least one does. The commit is on the
+    upstream default branch: GitHub serves fork-only commits through the upstream URL, and only
+    the compare status tells them apart.
+    """
+    pins = evm2_manifest_pins(manifest_path)
+    if not pins:
+        raise ConfigError("no evm2 git dependency in the workspace manifest")
+    revs = {rev for _, rev in pins.values()}
+    if len(revs) != 1:
+        raise ConfigError(
+            "evm2 dependencies pin different revs:\n  "
+            + "\n  ".join(f"{where}: {rev}" for where, (_, rev) in sorted(pins.items()))
+        )
+    rev = revs.pop()
+
+    locked = {
+        lock: locked_evm2_sources(lock)
+        for lock in (tracked_lockfiles() if lockfiles is None else lockfiles)
+    }
+    if not any(locked.values()):
+        raise ConfigError(f"no evm2 git source in any tracked lockfile: {sorted(map(str, locked))}")
+    errors = [
+        f"{lock}: {package}"
+        for lock, packages in locked.items()
+        for package, commit in sorted(packages.items())
+        if commit != rev
+    ]
+    if errors:
+        raise ConfigError(
+            f"lockfiles resolve evm2 to commits other than the pinned rev {rev}:\n  "
+            + "\n  ".join(errors)
+        )
+
+    default_branch = ""
+    for repo in sorted({repo for repo, _ in pins.values()}):
+        canonical, default_branch = github_repository(repo)
+        if canonical.lower() != EVM2_UPSTREAM:
+            raise ConfigError(
+                f"evm2 git source github.com/{repo} is {canonical}, not {EVM2_UPSTREAM}: pin "
+                f"evm2 from {EVM2_UPSTREAM} or a repository GitHub redirects to it"
+            )
+    status = compare_status(EVM2_UPSTREAM, rev, default_branch)
+    if status not in ("ahead", "identical"):
+        raise ConfigError(
+            f"evm2 rev {rev} is not on {default_branch} of {EVM2_UPSTREAM} (compare status "
+            f"{status!r}): pin a commit that upstream has merged"
+        )
+    return rev
 
 
 def workspace_requirements(manifest_path: Path | None = None) -> dict[str, str]:
@@ -661,7 +813,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit 1 unless the reth family is pinned by a release or fork tag",
     )
+    parser.add_argument(
+        "--check-evm2-pin",
+        action="store_true",
+        help="exit 1 unless evm2 is pinned to a commit on the upstream default branch",
+    )
     args = parser.parse_args(argv)
+
+    if args.check_evm2_pin:
+        try:
+            print(f"evm2 pinned to {evm2_pin()}, on the default branch of {EVM2_UPSTREAM}")
+        except (
+            ConfigError, OSError, subprocess.CalledProcessError, tomllib.TOMLDecodeError
+        ) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.check_tag_pin:
         try:
