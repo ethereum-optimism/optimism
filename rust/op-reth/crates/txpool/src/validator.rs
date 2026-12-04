@@ -1,5 +1,5 @@
 use crate::{
-    DaFootprintExceedsGasLimit, InvalidCrossTx, OpPooledTx,
+    DaFootprintExceedsGasLimit, OpPooledTx,
     interop_filter::{InteropFilterClient, parse_access_list_items_to_inbox_entries},
 };
 use alloy_consensus::{BlockHeader, Transaction};
@@ -253,19 +253,37 @@ where
         let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
             return outcome;
         };
-        if self.interop_client.is_none() || !has_inbox_entries(transaction.transaction()) {
+        if !has_inbox_entries(transaction.transaction()) {
             return outcome;
         }
+        let Some(interop_client) = self.interop_client.as_ref() else {
+            return outcome;
+        };
 
         // Don't hold the state provider's database read transaction across the remote call.
         state.take();
-        let remote = self.validate_remote(transaction.transaction()).await;
+
         let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
             unreachable!("matched as valid above")
         };
         let transaction = transaction.into_transaction();
-        if let Err(err) = remote {
-            return TransactionValidationOutcome::Invalid(transaction, err);
+
+        // We don't need to check for deposit transaction in here, because they won't come from
+        // txpool
+        if let Some(Err(err)) = interop_client
+            .is_valid_cross_tx(
+                transaction.access_list(),
+                transaction.hash(),
+                self.block_info.timestamp.load(Ordering::Relaxed),
+                Some(CHECK_ACCESS_LIST_TIMEOUT_SECS),
+                self.fork_tracker.is_interop_activated(),
+            )
+            .await
+        {
+            return TransactionValidationOutcome::Invalid(
+                transaction,
+                InvalidPoolTransactionError::Other(Box::new(err)),
+            );
         }
 
         // The pool records the outcome's nonce and balance as the sender's state, and a block can
@@ -323,14 +341,6 @@ where
         let outcome = self.inner.validate_one_with_state(origin, transaction, state);
         let outcome = self.apply_da_footprint_check(outcome);
         self.apply_op_checks(outcome)
-    }
-
-    /// The interop filter check, a remote call of up to `CHECK_ACCESS_LIST_TIMEOUT_SECS`.
-    async fn validate_remote(&self, transaction: &Tx) -> Result<(), InvalidPoolTransactionError> {
-        match self.is_valid_cross_tx(transaction).await {
-            None | Some(Ok(())) => Ok(()),
-            Some(Err(err)) => Err(InvalidPoolTransactionError::Other(Box::new(err))),
-        }
     }
 
     /// Since Jovian a block's total DA footprint must not exceed its gas limit
@@ -463,22 +473,6 @@ where
             };
         }
         outcome
-    }
-
-    /// Wrapper for is valid cross tx
-    pub async fn is_valid_cross_tx(&self, tx: &Tx) -> Option<Result<(), InvalidCrossTx>> {
-        // We don't need to check for deposit transaction in here, because they won't come from
-        // txpool
-        self.interop_client
-            .as_ref()?
-            .is_valid_cross_tx(
-                tx.access_list(),
-                tx.hash(),
-                self.block_info.timestamp.load(Ordering::Relaxed),
-                Some(CHECK_ACCESS_LIST_TIMEOUT_SECS),
-                self.fork_tracker.is_interop_activated(),
-            )
-            .await
     }
 }
 
