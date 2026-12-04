@@ -353,9 +353,25 @@ pub enum ConsolidationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TRANSITION_STATE_MAX_STEPS;
-    use alloy_primitives::B256;
-    use kona_interop::{OutputRootWithChain, SuperRoot};
+    use crate::{
+        TRANSITION_STATE_MAX_STEPS,
+        test_util::{
+            MockCommsClient, boot_info, insert_ordered_trie, insert_test_header,
+            insert_test_receipts,
+        },
+    };
+    use alloc::sync::Arc;
+    use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559};
+    use alloy_eips::eip2718::Encodable2718;
+    use alloy_op_evm::{OpEvmFactory, OpTx};
+    use alloy_primitives::{Address, B64, B256, Bytes, Signature, TxKind, b64, keccak256};
+    use kona_genesis::{ChainDependency, Predeploys};
+    use kona_interop::{
+        ChainBuilder, DependencySet, ExecutingMessageBuilder, OutputRootWithChain, SuperRoot,
+    };
+    use kona_mpt::{Nibbles, TrieNode};
+    use kona_preimage::PreimageKey;
+    use op_alloy_consensus::{TxDeposit, encode_jovian_extra_data};
 
     #[test]
     fn pending_block_selection_uses_chain_position_when_hashes_match() {
@@ -441,5 +457,223 @@ mod tests {
         let err = pending_block_for_chain(&mut transition_state, 20, block_hash).unwrap_err();
 
         assert!(matches!(err, ConsolidationError::MissingPendingBlock(20)));
+    }
+
+    /// A chain with an invalid executing message takes a deposit-only block, and so does a chain
+    /// that executes a message from the replaced block. The oracle holds the receipts of the
+    /// deposit-only block but not its header, so `consolidate` returns `Ok` only if later rounds
+    /// skip the replaced chains.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consolidate_replaces_invalid_blocks_with_deposit_only_blocks() {
+        // Absent from the superchain registry, which re-execution reads before the boot info.
+        const INITIATING_CHAIN: u64 = 0xdead_0001;
+        const EXECUTING_CHAIN: u64 = 0xdead_0002;
+        const DEPENDENT_CHAIN: u64 = 0xdead_0003;
+        const CHAINS: [u64; 3] = [INITIATING_CHAIN, EXECUTING_CHAIN, DEPENDENT_CHAIN];
+        const BLOCK_TIME: u64 = 2;
+        const HEAD_NUMBER: u64 = 2;
+        const HEAD_TIMESTAMP: u64 = HEAD_NUMBER * BLOCK_TIME;
+        const GAS_LIMIT: u64 = 30_000_000;
+        // Denominator 8, elasticity 2: not the chain default, which zero parameters fall back to.
+        const EIP_1559_PARAMS: B64 = b64!("0000000800000002");
+        const MIN_BASE_FEE: u64 = 7;
+        let beneficiary = Address::repeat_byte(0xfe);
+        let prev_randao = B256::repeat_byte(0x44);
+        let parent_beacon_block_root = B256::repeat_byte(0x55);
+
+        let mut rollup_config = RollupConfig { block_time: BLOCK_TIME, ..Default::default() };
+        rollup_config.hardforks.lagoon_time = Some(0);
+        let base_fee_defaults = rollup_config.chain_op_config.post_canyon_params();
+        let extra_data =
+            encode_jovian_extra_data(EIP_1559_PARAMS, base_fee_defaults, MIN_BASE_FEE).unwrap();
+        let mut client = MockCommsClient::default();
+        let message = |chain_id, payload: &[u8]| {
+            ExecutingMessageBuilder::default()
+                .with_message_hash(keccak256(payload))
+                .with_origin_chain_id(chain_id)
+                .with_origin_block_number(HEAD_NUMBER)
+                .with_origin_timestamp(HEAD_TIMESTAMP)
+        };
+
+        let mut initiating = ChainBuilder::default();
+        initiating.add_initiating_message(b"initiating".to_vec().into());
+        let receipts_root = insert_test_receipts(&mut client, &initiating.receipts);
+        let initiating_head = insert_test_header(
+            &mut client,
+            Header {
+                number: HEAD_NUMBER,
+                timestamp: HEAD_TIMESTAMP,
+                receipts_root,
+                ..Default::default()
+            },
+        );
+
+        // The withdrawals root and the output root read the storage root of the message passer.
+        let state = TrieNode::Leaf {
+            prefix: Nibbles::unpack(keccak256(Predeploys::L2_TO_L1_MESSAGE_PASSER)),
+            value: alloy_rlp::encode(TrieAccount::default()).into(),
+        };
+        let state_root = state.blind();
+        client
+            .preimages
+            .insert(PreimageKey::new_keccak256(*state_root).into(), alloy_rlp::encode(&state));
+        let parent = insert_test_header(
+            &mut client,
+            Header {
+                number: HEAD_NUMBER - 1,
+                timestamp: HEAD_TIMESTAMP - BLOCK_TIME,
+                state_root,
+                extra_data: extra_data.clone(),
+                ..Default::default()
+            },
+        );
+
+        let deposit: Bytes = TxDeposit {
+            to: TxKind::Call(Address::repeat_byte(0xbb)),
+            gas_limit: 21_000,
+            ..Default::default()
+        }
+        .encoded_2718()
+        .into();
+        let user_transaction: Bytes =
+            OpTxEnvelope::Eip1559(TxEip1559::default().into_signed(Signature::test_signature()))
+                .encoded_2718()
+                .into();
+        let transactions_root = insert_ordered_trie(
+            &mut client,
+            &[deposit.clone(), user_transaction],
+            |transaction, out| out.put_slice(transaction),
+        );
+        let mut executing = ChainBuilder::default();
+        executing
+            .add_initiating_message(b"executing".to_vec().into())
+            .add_executing_message(message(INITIATING_CHAIN, b"not initiating"));
+        let receipts_root = insert_test_receipts(&mut client, &executing.receipts);
+        let executing_head = insert_test_header(
+            &mut client,
+            Header {
+                parent_hash: parent.hash(),
+                number: HEAD_NUMBER,
+                timestamp: HEAD_TIMESTAMP,
+                beneficiary,
+                mix_hash: prev_randao,
+                gas_limit: GAS_LIMIT,
+                transactions_root,
+                receipts_root,
+                extra_data,
+                // Consolidation reads none of the next four fields. The header RLP places
+                // optional fields by position, so they must be present before the beacon root.
+                base_fee_per_gas: Some(0),
+                withdrawals_root: Some(B256::ZERO),
+                blob_gas_used: Some(0),
+                excess_blob_gas: Some(0),
+                parent_beacon_block_root: Some(parent_beacon_block_root),
+                ..Default::default()
+            },
+        );
+
+        // The same block as the executing head except for its receipts, so its deposit-only block
+        // is the same. Its message is valid until the executing head is replaced.
+        let mut dependent = ChainBuilder::default();
+        dependent.add_executing_message(message(EXECUTING_CHAIN, b"executing"));
+        let receipts_root = insert_test_receipts(&mut client, &dependent.receipts);
+        let dependent_head = insert_test_header(
+            &mut client,
+            Header { receipts_root, ..executing_head.inner().clone() },
+        );
+
+        let initiating_block =
+            OptimisticBlock::new(initiating_head.hash(), B256::repeat_byte(0x01));
+        let super_root = SuperRoot::new(
+            HEAD_TIMESTAMP - 1,
+            CHAINS.map(|chain_id| OutputRootWithChain::new(chain_id, B256::ZERO)).into(),
+        );
+        let mut boot = BootInfo {
+            agreed_pre_state: PreState::TransitionState(TransitionState::new(
+                super_root.clone(),
+                alloc::vec![
+                    initiating_block.clone(),
+                    OptimisticBlock::new(executing_head.hash(), B256::repeat_byte(0x02)),
+                    OptimisticBlock::new(dependent_head.hash(), B256::repeat_byte(0x03)),
+                ],
+                TRANSITION_STATE_MAX_STEPS,
+            )),
+            dependency_set: DependencySet {
+                dependencies: CHAINS.map(|chain_id| (chain_id, ChainDependency {})).into(),
+                override_message_expiry_window: None,
+            },
+            ..boot_info(
+                CHAINS.map(|chain_id| (chain_id, rollup_config.clone())).into_iter().collect(),
+            )
+        };
+
+        // Re-execution reads this copy of the oracle. The message graph reads `client`, which
+        // also takes the receipts of the deposit-only block.
+        let l2_provider = OracleL2ChainProvider::new(
+            parent.hash(),
+            Arc::new(rollup_config.clone()),
+            Arc::new(client.clone()),
+        );
+
+        let mut executor = StatelessL2Builder::new(
+            &rollup_config,
+            OpEvmFactory::<OpTx>::default(),
+            OpAlloyReceiptBuilder::default(),
+            l2_provider.clone(),
+            l2_provider.clone(),
+            parent,
+        );
+        let deposit_only = executor
+            .build_block(OpPayloadAttributes {
+                payload_attributes: PayloadAttributes {
+                    timestamp: HEAD_TIMESTAMP,
+                    prev_randao,
+                    suggested_fee_recipient: beneficiary,
+                    parent_beacon_block_root: Some(parent_beacon_block_root),
+                    ..Default::default()
+                },
+                transactions: Some(alloc::vec![deposit]),
+                gas_limit: Some(GAS_LIMIT),
+                eip_1559_params: Some(EIP_1559_PARAMS),
+                min_base_fee: Some(MIN_BASE_FEE),
+                ..Default::default()
+            })
+            .unwrap();
+        let deposit_only_block = OptimisticBlock::new(
+            deposit_only.header.hash(),
+            executor.compute_output_root().unwrap(),
+        );
+        // The message of the dependent chain is checked against the receipts of this block.
+        insert_test_receipts(&mut client, &deposit_only.execution_result.receipts);
+
+        let heads = [
+            (INITIATING_CHAIN, initiating_head),
+            (EXECUTING_CHAIN, executing_head),
+            (DEPENDENT_CHAIN, dependent_head),
+        ]
+        .into_iter()
+        .collect();
+        let interop_provider = OracleInteropProvider::new(Arc::new(client), boot.clone(), heads);
+        SuperchainConsolidator::new(
+            &mut boot,
+            interop_provider,
+            [EXECUTING_CHAIN, DEPENDENT_CHAIN]
+                .map(|chain_id| (chain_id, l2_provider.clone()))
+                .into_iter()
+                .collect(),
+            OpEvmFactory::<OpTx>::default(),
+        )
+        .consolidate()
+        .await
+        .unwrap();
+
+        assert_eq!(
+            boot.agreed_pre_state,
+            PreState::TransitionState(TransitionState::new(
+                super_root,
+                alloc::vec![initiating_block, deposit_only_block.clone(), deposit_only_block],
+                TRANSITION_STATE_MAX_STEPS,
+            ))
+        );
     }
 }
