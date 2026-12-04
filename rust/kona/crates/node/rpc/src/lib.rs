@@ -51,8 +51,8 @@ pub use superroot::{
     SuperRootAtTimestampResponse, SuperRootResponseData, SuperRootRpc, SuperV1Response,
 };
 
-mod l1_watcher;
-pub use l1_watcher::{L1State, L1WatcherQueries, L1WatcherQuerySender};
+mod l1_state;
+pub use l1_state::L1StateReceiver;
 
 mod health;
 pub use health::{HealthzResponse, HealthzRpc};
