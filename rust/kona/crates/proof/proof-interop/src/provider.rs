@@ -426,7 +426,6 @@ mod tests {
     use super::*;
     use alloc::{
         collections::{BTreeMap, BTreeSet},
-        format,
         string::String,
         sync::Arc,
         vec,
@@ -435,20 +434,19 @@ mod tests {
     use alloy_consensus::{EMPTY_ROOT_HASH, Header};
     use alloy_primitives::{B256, Sealable, U256, keccak256};
     use alloy_rlp::{Decodable, EMPTY_STRING_CODE};
-    use async_trait::async_trait;
     use kona_genesis::{ChainDependency, RollupConfig};
     use kona_interop::{
         ChainBuilder, DependencySet, ExecutingMessageBuilder, LeafList, MESSAGE_EXPIRY_WINDOW,
-        MessageGraph, MessageGraphError, SuperRoot, SuperchainBuilder,
+        MessageGraph, MessageGraphError, SuperchainBuilder,
     };
-    use kona_preimage::{
-        HintWriterClient, PreimageKey, PreimageKeyType, PreimageOracleClient,
-        errors::PreimageOracleResult,
-    };
+    use kona_preimage::{PreimageKey, PreimageKeyType};
     use kona_proof::errors::OracleProviderError;
     use kona_registry::HashMap;
 
-    use crate::{BootInfo, PreState};
+    use crate::{
+        BootInfo,
+        test_util::{MockCommsClient, boot_info, insert_test_header, insert_test_receipts},
+    };
 
     /// A single step in the EIP-2935 lookup chain. Each step contains the trie proof
     /// data needed for one iteration and the block header it resolves to.
@@ -470,45 +468,6 @@ mod tests {
         target_block_number: u64,
         target_block_hash: String,
         steps: Vec<ProofStep>,
-    }
-
-    /// In-memory preimage oracle for testing.
-    #[derive(Debug, Clone)]
-    struct MockCommsClient {
-        preimages: BTreeMap<[u8; 32], Vec<u8>>,
-        reads: Arc<spin::Mutex<Vec<PreimageKey>>>,
-    }
-
-    #[async_trait]
-    impl PreimageOracleClient for MockCommsClient {
-        async fn get(&self, key: PreimageKey) -> PreimageOracleResult<Vec<u8>> {
-            self.reads.lock().push(key);
-            let raw_key: [u8; 32] = key.into();
-            self.preimages.get(&raw_key).cloned().ok_or_else(|| {
-                kona_preimage::errors::PreimageOracleError::Other(format!(
-                    "preimage not found: 0x{}",
-                    alloy_primitives::hex::encode(raw_key)
-                ))
-            })
-        }
-
-        async fn get_exact(&self, key: PreimageKey, buf: &mut [u8]) -> PreimageOracleResult<()> {
-            let data = self.get(key).await?;
-            if data.len() != buf.len() {
-                return Err(kona_preimage::errors::PreimageOracleError::Other(
-                    "length mismatch".into(),
-                ));
-            }
-            buf.copy_from_slice(&data);
-            Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl HintWriterClient for MockCommsClient {
-        async fn write(&self, _hint: &str) -> PreimageOracleResult<()> {
-            Ok(())
-        }
     }
 
     fn hex_to_bytes(hex: &str) -> Vec<u8> {
@@ -618,22 +577,6 @@ mod tests {
     fn assert_head_state_unread(reads: &spin::Mutex<Vec<PreimageKey>>, head: &Header) {
         let state_root = PreimageKey::new(*head.state_root, PreimageKeyType::Keccak256);
         assert!(!reads.lock().contains(&state_root), "read the local safe head's state");
-    }
-
-    fn boot_info(rollup_configs: HashMap<u64, RollupConfig>) -> BootInfo {
-        BootInfo {
-            l1_head: B256::ZERO,
-            agreed_pre_state_commitment: B256::ZERO,
-            agreed_pre_state: PreState::SuperRoot(SuperRoot::new(0, Vec::new())),
-            claimed_post_state: B256::ZERO,
-            claimed_l2_timestamp: 0,
-            rollup_configs,
-            dependency_set: DependencySet {
-                dependencies: Default::default(),
-                override_message_expiry_window: None,
-            },
-            l1_config: Default::default(),
-        }
     }
 
     /// A stale block number with a recent timestamp is rejected without reading chain A's history.
@@ -849,25 +792,6 @@ mod tests {
             *reads.lock(),
             vec![PreimageKey::new(*head.parent_hash, PreimageKeyType::Keccak256)]
         );
-    }
-
-    fn insert_test_header(client: &mut MockCommsClient, header: Header) -> Sealed<Header> {
-        let header = header.seal_slow();
-        let key = PreimageKey::new(*header.hash(), PreimageKeyType::Keccak256);
-        client.preimages.insert(key.into(), alloy_rlp::encode(header.inner()));
-        header
-    }
-
-    fn insert_test_receipts(client: &mut MockCommsClient, receipts: &[OpReceiptEnvelope]) -> B256 {
-        use alloy_eips::eip2718::Encodable2718;
-        let mut trie =
-            kona_mpt::ordered_trie_with_encoder(receipts, |receipt, out| receipt.encode_2718(out));
-        let root = trie.root();
-        for node in trie.take_proof_nodes().into_inner().into_values() {
-            let key = PreimageKey::new(*keccak256(&node), PreimageKeyType::Keccak256);
-            client.preimages.insert(key.into(), node.to_vec());
-        }
-        root
     }
 
     #[tokio::test(flavor = "multi_thread")]
