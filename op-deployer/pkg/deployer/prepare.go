@@ -607,7 +607,7 @@ func makePredictionInput(intent *state.Intent, st *state.State, chain *state.Cha
 	}
 	zkChallengerBond, err := pipeline.ResolveZKChallengerBond(intent, chain, proofParams.DisputeGameType)
 	if err != nil {
-		return opcm.DeployOPChainInput{}, fmt.Errorf("chain %s: %w", chain.ID.Hex(), err)
+		return opcm.DeployOPChainInput{}, err
 	}
 
 	// Prediction runs against an already existing OPCM

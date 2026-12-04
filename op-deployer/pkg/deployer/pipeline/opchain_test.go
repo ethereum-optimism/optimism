@@ -1011,7 +1011,6 @@ func TestValidateInitialGameTypeSet(t *testing.T) {
 			wantErr: "an intent can have only one permissionless initial game type (CANNON_KONA, SUPER_CANNON_KONA or ZK_DISPUTE_GAME)",
 		},
 		{
-			// Both use SuperV1 anchors, but a Kona prestate is not a ZK verification key.
 			name: "SUPER_CANNON_KONA alongside ZK_DISPUTE_GAME",
 			gameTypes: []uint32{
 				uint32(opcm.GameTypeSuperCannonKona),

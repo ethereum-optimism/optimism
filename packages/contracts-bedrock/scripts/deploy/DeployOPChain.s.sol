@@ -520,20 +520,20 @@ contract DeployOPChain is Script {
         (bool permissionless, GameType respectedGameType) = _initialDeployGameSelection(_i.disputeGameType, superRoot);
         address expectedPermissionedDGImpl =
             superRoot ? implementations.superPermissionedDisputeGameImpl : implementations.permissionedDisputeGameImpl;
-        // Only the Kona games set the faultDisputeGame output. ZK_DISPUTE_GAME is not a fault game.
+        // Only the Kona games set the faultDisputeGame output.
         address expectedRespectedDGImpl = expectedPermissionedDGImpl;
-        address expectedFaultDG = address(0);
+        address expectedFaultDGImpl = address(0);
         if (respectedGameType.raw() == GameTypes.ZK_DISPUTE_GAME.raw()) {
             expectedRespectedDGImpl = implementations.zkDisputeGameImpl;
         } else if (permissionless) {
-            expectedFaultDG =
+            expectedFaultDGImpl =
                 superRoot ? implementations.superFaultDisputeGameImpl : implementations.faultDisputeGameImpl;
-            expectedRespectedDGImpl = expectedFaultDG;
+            expectedRespectedDGImpl = expectedFaultDGImpl;
         }
         ChainAssertions.checkDisputeGameFactory(
             _o.disputeGameFactoryProxy, _i.opChainProxyAdminOwner, expectedRespectedDGImpl, true, respectedGameType
         );
-        require(address(_o.faultDisputeGame) == expectedFaultDG, "DeployOPChain: faultDisputeGame output mismatch");
+        require(address(_o.faultDisputeGame) == expectedFaultDGImpl, "DeployOPChain: faultDisputeGame output mismatch");
         require(
             address(_o.permissionedDisputeGame) == expectedPermissionedDGImpl,
             "DeployOPChain: permissionedDisputeGame output mismatch"

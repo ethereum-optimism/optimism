@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ethereum-optimism/optimism/op-challenger/game/fault/contracts/gameargs"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
 	txintentbindings "github.com/ethereum-optimism/optimism/op-service/txintent/bindings"
@@ -20,7 +21,6 @@ import (
 const (
 	pcdPermissionlessGameArgsLength = 124
 	pcdSuperPermissionedArgsLength  = 40
-	pcdZKGameArgsLength             = 140
 )
 
 type pcdNamedAddress struct {
@@ -285,7 +285,7 @@ func (p pcdL1Probe) requireLiveGameConfiguration(
 	)
 	expectedArgsLength := pcdPermissionlessGameArgsLength
 	if expected.respectedGameType == opcm.GameTypeZKDisputeGame {
-		expectedArgsLength = pcdZKGameArgsLength
+		expectedArgsLength = gameargs.ZKArgsLength
 	}
 	require.Lenf(
 		t,

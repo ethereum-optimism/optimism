@@ -351,8 +351,6 @@ func (f *continuationVerificationFixture) seed(t *testing.T, gameType opcm.GameT
 			superPermissionedContinuationGameArgs(f.expected.AnchorStateRegistryProxy, f.dci.Proposer),
 		)
 	case opcm.GameTypeZKDisputeGame:
-		// The verifier reads only the challenger bond from the ZK game arguments and leaves the
-		// rest to the StandardValidator.
 		f.seedGameImplementation(t, uint32(gameType), f.impls.ZkDisputeGameImpl, f.zkGameArgs(f.dci.ZkChallengerBond))
 		f.seedGameImplementation(
 			t,

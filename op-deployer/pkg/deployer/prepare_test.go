@@ -235,6 +235,24 @@ func TestMakePredictionInput_ZKGameParams(t *testing.T) {
 		require.ErrorContains(t, err, "zkGameChallengerBond")
 	})
 
+	t.Run("malformed bond", func(t *testing.T) {
+		_, err := makePredictionInput(intent, st, zkChain(map[string]any{
+			"zkGameChallengerBond": "1000000000000000000",
+		}))
+		require.ErrorContains(t, err, "invalid zkGameChallengerBond deploy override")
+	})
+
+	t.Run("bond from the global overrides", func(t *testing.T) {
+		globalIntent := &state.Intent{
+			OPCMAddress:           &opcmAddr,
+			SuperchainConfigProxy: &superchainConfig,
+			GlobalDeployOverrides: map[string]any{"zkGameChallengerBond": "0xde0b6b3a7640000"},
+		}
+		dci, err := makePredictionInput(globalIntent, st, zkChain(map[string]any{}))
+		require.NoError(t, err)
+		require.Equal(t, big.NewInt(1e18), dci.ZkChallengerBond)
+	})
+
 	t.Run("other game types ignore the ZK params", func(t *testing.T) {
 		dci, err := makePredictionInput(intent, st, &state.ChainIntent{
 			ID: common.HexToHash("0x0a"),

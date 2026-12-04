@@ -878,7 +878,7 @@ func standardValidatorInput(
 ) opcm.StandardValidatorInput {
 	gameType := opcm.GameType(dci.DisputeGameType)
 	isZK := gameType == opcm.GameTypeZKDisputeGame
-	// The selected prestate of a ZK deployment is the verification key, not a Kona prestate.
+	useDevInput := isZK || gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona
 	var cannonKonaPrestate, zkPrestate common.Hash
 	if isZK {
 		zkPrestate = dci.DisputeAbsolutePrestate
@@ -895,7 +895,7 @@ func standardValidatorInput(
 		Proposer:            dci.Proposer,
 		L1PAOMultisig:       dci.OpChainProxyAdminOwner,
 		Challenger:          dci.Challenger,
-		UseDevFeaturesInput: isZK || gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona,
+		UseDevFeaturesInput: useDevInput,
 		// CHECK-OP2-125 verifies the hook address.
 		BridgeHookConfigured: dci.BridgeHook != (common.Address{}),
 	}

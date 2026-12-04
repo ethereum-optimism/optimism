@@ -456,12 +456,7 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
         );
         assertEq(address(doo.faultDisputeGame), address(0), "output faultDisputeGame");
         _assertGameNotRegistered(doo, GameTypes.SUPER_CANNON_KONA);
-        assertEq(
-            address(doo.disputeGameFactoryProxy.gameImpls(GameTypes.SUPER_PERMISSIONED)),
-            impls.superPermissionedDisputeGameImpl,
-            "fallback impl"
-        );
-        assertEq(address(doo.permissionedDisputeGame), impls.superPermissionedDisputeGameImpl, "output fallback");
+        _checkSuperPermissionedFallback(doo);
 
         LibGameArgs.ZKGameArgs memory args =
             LibGameArgs.decodeZK(doo.disputeGameFactoryProxy.gameArgs(GameTypes.ZK_DISPUTE_GAME));
@@ -595,6 +590,24 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
             "selected impl"
         );
         assertEq(address(doo.faultDisputeGame), impls.superFaultDisputeGameImpl, "output faultDisputeGame");
+
+        assertEq(
+            LibGameArgs.decode(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_CANNON_KONA)).absolutePrestate,
+            deployOPChainInput.disputeAbsolutePrestate.raw(),
+            "selected prestate wiring"
+        );
+        assertEq(
+            doo.anchorStateRegistryProxy.respectedGameType().raw(),
+            GameTypes.SUPER_CANNON_KONA.raw(),
+            "respected game type"
+        );
+        _checkSuperPermissionedFallback(doo);
+    }
+
+    /// @notice Checks the SUPER_PERMISSIONED fallback and the starting anchor of a permissionless super-root
+    /// deployment.
+    function _checkSuperPermissionedFallback(DeployOPChain.Output memory doo) internal view {
+        IOPContractsManagerContainer.Implementations memory impls = IOPContractsManagerV2(opcmAddr).implementations();
         assertEq(doo.disputeGameFactoryProxy.initBonds(GameTypes.SUPER_PERMISSIONED), 0, "fallback init bond");
         assertEq(
             address(doo.disputeGameFactoryProxy.gameImpls(GameTypes.SUPER_PERMISSIONED)),
@@ -603,19 +616,12 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
         );
         assertEq(address(doo.permissionedDisputeGame), impls.superPermissionedDisputeGameImpl, "output fallback");
 
-        assertEq(
-            LibGameArgs.decode(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_CANNON_KONA)).absolutePrestate,
-            deployOPChainInput.disputeAbsolutePrestate.raw(),
-            "selected prestate wiring"
-        );
         LibGameArgs.SuperPermissionedGameArgs memory fallbackArgs =
             LibGameArgs.decodeSuperPermissioned(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_PERMISSIONED));
         assertEq(address(fallbackArgs.anchorStateRegistry), address(doo.anchorStateRegistryProxy), "fallback ASR");
         assertEq(fallbackArgs.proposer, proposer, "fallback proposer");
 
-        IAnchorStateRegistry asr = doo.anchorStateRegistryProxy;
-        assertEq(asr.respectedGameType().raw(), GameTypes.SUPER_CANNON_KONA.raw(), "respected game type");
-        Proposal memory anchor = asr.getStartingAnchorRoot();
+        Proposal memory anchor = doo.anchorStateRegistryProxy.getStartingAnchorRoot();
         assertEq(anchor.root.raw(), deployOPChainInput.startingAnchorRoot.root.raw(), "anchor root");
         assertEq(anchor.l2SequenceNumber, deployOPChainInput.startingAnchorRoot.l2SequenceNumber, "anchor seq");
     }

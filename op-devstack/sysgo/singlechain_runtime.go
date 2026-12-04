@@ -174,7 +174,8 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		timeTravelClock = clock.NewAdvancingClock()
 		l1Clock = timeTravelClock
 	}
-	if zkIsInitialGame(cfg) {
+	zkInitialGame := zkIsInitialGame(cfg)
+	if zkInitialGame {
 		cfg.DeployerOptions = append([]DeployerOption{withZKInitialGame}, cfg.DeployerOptions...)
 	}
 	var l1EL *L1Geth
@@ -192,7 +193,7 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		l2Batcher = startMinimalBatcher(t, keys, world.L2Network, l1EL, primary.CL, primary.EL, cfg.BatcherOptions...)
 	}
 
-	if !zkIsInitialGame(cfg) {
+	if !zkInitialGame {
 		applyMinimalGameTypeOptions(t, keys, world.L1Network, world.L2Network, l1EL, cfg.AddedGameTypes, cfg.RespectedGameTypes)
 	}
 

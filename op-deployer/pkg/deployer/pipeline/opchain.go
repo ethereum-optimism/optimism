@@ -259,8 +259,7 @@ func DeploymentUsesSuperRoots(intent *state.Intent, st *state.State) (bool, erro
 
 // ValidateInitialGameTypeSet rejects an intent with more than one permissionless initial game
 // type. The flag and the global override of the prestate stage commit one selected prestate to
-// every chain that needs one, and a Kona prestate is not a ZK verification key. CANNON_KONA also
-// has another anchor format than the super games.
+// every chain that needs one, and a Kona prestate is not a ZK verification key.
 func ValidateInitialGameTypeSet(gameTypes []uint32) error {
 	var permissionless opcm.GameType
 	found := false
