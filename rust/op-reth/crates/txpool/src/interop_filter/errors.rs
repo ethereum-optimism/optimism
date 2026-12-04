@@ -128,8 +128,9 @@ pub enum InteropTxValidatorError {
     },
 
     /// No interop filter is configured, so the client rejects every interop tx, as a filter that
-    /// never accepts one would.
-    #[error("no interop filter configured")]
+    /// never accepts one would. Like the filter's own rejections it is definitive, so its message
+    /// carries the same prefix.
+    #[error("{DEFINITIVE_REJECTION_PREFIX}: no interop filter configured")]
     NoFilterConfigured,
 
     /// Catch-all variant.
@@ -138,11 +139,12 @@ pub enum InteropTxValidatorError {
 }
 
 impl InteropTxValidatorError {
-    /// Returns `true` if this error represents a definitive validation rejection from an
-    /// endpoint (i.e. a verdict that counts toward quorum). Transport errors, timeouts, and
-    /// the aggregator's own outcomes are not definitive rejections.
+    /// Returns `true` if this error represents a definitive validation rejection: a verdict from
+    /// an endpoint that counts toward quorum, or [`Self::NoFilterConfigured`], which stands in for
+    /// a filter that rejects every interop tx. Transport errors, timeouts, and the aggregator's
+    /// own outcomes are not definitive rejections.
     pub const fn is_definitive_invalid(&self) -> bool {
-        matches!(self, Self::InvalidEntry(_) | Self::Rejected { .. })
+        matches!(self, Self::InvalidEntry(_) | Self::Rejected { .. } | Self::NoFilterConfigured)
     }
 
     /// Returns `true` if this error represents an endpoint reporting that its failsafe is active.
@@ -305,6 +307,7 @@ mod tests {
         SuperchainDAError::ConflictingData
     ))]
     #[case::rejected(InteropTxValidatorError::Rejected { code: -32602, message: "bad entry".into() })]
+    #[case::no_filter(InteropTxValidatorError::NoFilterConfigured)]
     #[case::failsafe(InteropTxValidatorError::FailsafeEnabled)]
     #[case::quorum_not_reached(InteropTxValidatorError::QuorumNotReached {
         received: 0,

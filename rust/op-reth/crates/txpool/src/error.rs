@@ -29,9 +29,7 @@ impl InvalidCrossTx {
     /// interop filter cannot drain the pool. Failsafe is handled by the whole-pool eviction.
     pub const fn is_definitive_invalid(&self) -> bool {
         match self {
-            Self::CrossChainTxPreInterop |
-            Self::TooManyAccessEntries |
-            Self::ValidationError(InteropTxValidatorError::NoFilterConfigured) => true,
+            Self::CrossChainTxPreInterop | Self::TooManyAccessEntries => true,
             Self::ValidationError(err) => err.is_definitive_invalid(),
             Self::FailsafeEnabled => false,
         }
