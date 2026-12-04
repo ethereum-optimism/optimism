@@ -24,7 +24,7 @@ import (
 )
 
 func setupInteropFilterTest(t devtest.T) *presets.TwoL2SupernodeInterop {
-	return presets.NewTwoL2SupernodeInterop(t, 0, presets.WithInteropFilter())
+	return presets.NewTwoL2SupernodeInterop(t, 0)
 }
 
 // interopTxRejectedError returns true if err matches any known interop

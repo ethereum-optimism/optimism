@@ -89,21 +89,28 @@ func (f *InteropFilter) Stop() {
 
 // startInteropFilter creates and starts an in-process interop filter.
 // Rollup configs are passed as Go structs — no file serialization needed.
-// The filter connects to EL nodes via the provided RPC URLs.
+// The filter connects to EL nodes via the provided RPC URLs. A nil messageExpiryWindow, in
+// seconds, means the default window.
 func startInteropFilter(
 	t devtest.T,
 	name string,
 	l2RPCs []string,
 	rollupConfigs map[eth.ChainID]*rollup.Config,
+	messageExpiryWindow *uint64,
 ) *InteropFilter {
 	logger := t.Logger().New("component", name)
+
+	expiryWindow := uint64(filter.DefaultMessageExpiryWindow.Seconds())
+	if messageExpiryWindow != nil {
+		expiryWindow = *messageExpiryWindow
+	}
 
 	cfg := &filter.Config{
 		L2RPCs:              l2RPCs,
 		RollupConfigs:       rollupConfigs,
 		DataDir:             t.TempDirWithPrefix(name),
 		BackfillDuration:    filter.DefaultMessageExpiryWindow,
-		MessageExpiryWindow: uint64(filter.DefaultMessageExpiryWindow.Seconds()),
+		MessageExpiryWindow: expiryWindow,
 		PollInterval:        500 * time.Millisecond,
 		ValidationInterval:  200 * time.Millisecond,
 		RPCConcurrency:      filterflags.DefaultRPCConcurrency,
