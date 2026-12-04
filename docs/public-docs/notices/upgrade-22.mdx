@@ -24,7 +24,8 @@ Upgrade 22 ships `op-contracts/v10.0.0` and activates the [Lagoon hardfork](/op-
 Lagoon turns on [interop](/op-stack/interop/explainer) between **OP Mainnet** and **Unichain**, with **OP Sepolia** and **Unichain Sepolia** as the testnet pair.
 **Ink** and **Soneium** (and Ink Sepolia and Soneium Minato) activate Lagoon at the same timestamps, without interop.
 Lagoon also enables [Sequencer Defined Metering](/op-stack/features/sdm), and Unichain will introduce a refund policy that makes swaps cheaper for users.
-Upgrade 22 also adds the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game), which OP Mainnet and Unichain plan to adopt as their respected game type shortly after activation.
+Upgrade 22 also adds the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game), which OP Mainnet and Unichain plan to adopt as their respected game type shortly after activation, with Ink to follow in a later upgrade.
+See [Move to ZK proofs on OP Mainnet, Unichain and Ink](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink).
 
 OP Mainnet and Unichain (and their Sepolia counterparts) are upgraded in two steps:
 
@@ -121,12 +122,16 @@ After the upgrade, a chain's L1 ProxyAdmin owner can change each delay within th
 
 See the [`op-contracts/v10.0.0` release notes](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts%2Fv10.0.0) for the full list and contract versions.
 
-### ZK proofs on OP Mainnet and Unichain
+### Move to ZK proofs on OP Mainnet, Unichain and Ink
 
-After Lagoon activates, OP Mainnet and Unichain are planned to move to the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game) (`ZK_DISPUTE_GAME`, game type `10`) as their respected game type.
-This is a separate L1 upgrade from the hardfork and the migration.
-It is planned for **Friday, December 11, 2026** on OP Sepolia and Unichain Sepolia, and **Thursday, January 14, 2027** on OP Mainnet and Unichain. See [Upgrade timing](#upgrade-timing).
-See the [ZK proofs explainer](/op-stack/zk-proofs/explainer) for how optimistic ZK proofs secure withdrawals.
+After Lagoon activates, OP Mainnet, Unichain and Ink are planned to move to the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game) (`ZK_DISPUTE_GAME`, game type `10`) as their respected game type.
+Each move is a separate L1 upgrade from the hardfork and the migration:
+
+* **OP Sepolia and Unichain Sepolia:** Friday, December 11, 2026.
+* **OP Mainnet and Unichain:** Thursday, January 14, 2027, subject to Optimism Governance approval.
+* **Ink Mainnet:** tentatively Thursday, January 28, 2027, in a later upgrade. This date can move.
+
+See [Upgrade timing](#upgrade-timing) for all dates, and the [ZK proofs explainer](/op-stack/zk-proofs/explainer) for how optimistic ZK proofs secure withdrawals.
 
 Withdrawals do not need to be proven again for the switch.
 Games created before it keep their original implementation and resolve as before, and withdrawals proven against them stay valid.
@@ -134,8 +139,6 @@ Games created before it keep their original implementation and resolve as before
 Third-party `op-challenger` operators on OP Mainnet and Unichain add the `zk` game type when the switch executes and keep `super-cannon-kona` in `--game-types` until every earlier game has resolved.
 Run [`op-challenger` v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) and [`op-dispute-mon` v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) before the switch.
 See [Configure op-challenger for ZK dispute games](/chain-operators/guides/configuration/zk-challenger) and [Migrate to ZK proofs](/chain-operators/tutorials/migrate-to-zk-proofs#verify-after-the-migration).
-
-Ink plans to move to the ZK dispute game in a later upgrade. The tentative Mainnet date is **Thursday, January 28, 2027**, and it can move.
 
 ## Required actions
 
@@ -180,7 +183,7 @@ Upgrade your sequencer and other nodes to the Lagoon releases listed in [Node op
 | Component | Version | Who needs it | Action |
 | --- | --- | --- | --- |
 | `op-batcher` | [v1.19.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-batcher%2Fv1.19.0) | Every chain that activates Lagoon | Releases from v1.16.10 already batch `0x7D` transactions. v1.19.0 is recommended; check its breaking changes before you upgrade. |
-| `op-challenger` | [v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) | Permissionless chains that activate Lagoon, and challengers on OP Mainnet and Unichain | Upgrade before activation for the Lagoon prestate. On OP Mainnet and Unichain, this release is required before the [ZK switch](#zk-proofs-on-op-mainnet-and-unichain) so the challenger can claim ZK bonds; add the `zk` game type at the switch. |
+| `op-challenger` | [v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) | Permissionless chains that activate Lagoon, and challengers on OP Mainnet and Unichain | Upgrade before activation for the Lagoon prestate. On OP Mainnet and Unichain, this release is required before the [ZK switch](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) so the challenger can claim ZK bonds; add the `zk` game type at the switch. |
 | `op-dispute-mon` | [v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) | Anyone monitoring dispute games on OP Mainnet and Unichain | Required before the ZK switch. No configuration change is needed on the shared factory: it finds ZK games there. |
 | `op-proposer` | [v1.18.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-proposer%2Fv1.18.0) | Chain operators of OP Mainnet and Unichain | From the migration until the ZK switch, run one shared `op-proposer` for both chains on the shared factory, with game type `9` and the op-supernode's root endpoint. See [Cut Over to a Single Shared op-proposer](/chain-operators/tutorials/merge-shared-dispute-game#cut-over-to-a-single-shared-op-proposer). |
 | `op-zk-proposer` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-zk-proposer%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | Runs the ZK proposer from the ZK switch. See [Configure op-zk-proposer](/chain-operators/guides/configuration/zk-proposer). |
@@ -259,7 +262,8 @@ The hardfork does not change the respected game type. `OP_PROPOSER_GAME_TYPE` st
 | Governance veto period ends | Not applicable | **Wednesday, December 9, 2026** |
 | L1 contract upgrade and migration (OP and Unichain) | **Tuesday, December 8, 2026** | **Monday, December 14, 2026** |
 | Lagoon activation | **Thursday, December 10, 2026, 16:00:01 UTC** (`1796918401`) | **Monday, January 11, 2027, 16:00:01 UTC** (`1799683201`) |
-| [ZK dispute game](#zk-proofs-on-op-mainnet-and-unichain) becomes the respected game type (OP and Unichain) | **Friday, December 11, 2026** | **Thursday, January 14, 2027** |
+| [ZK dispute game](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) becomes the respected game type (OP and Unichain) | **Friday, December 11, 2026** | **Thursday, January 14, 2027** |
+| [ZK dispute game](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) becomes the respected game type (Ink) | Not yet scheduled | **Thursday, January 28, 2027** (tentative) |
 
 The activation timestamps are set per chain in the superchain-registry, for example [`sepolia/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/sepolia/op.toml) and [`mainnet/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/mainnet/op.toml).
 The mainnet contract upgrade, migration, and ZK switch depend on Optimism Governance approval, so these dates can move.

@@ -120,7 +120,7 @@ BLS12-381 precompile의 [최대 입력 크기](https://specs.optimism.io/protoco
 
 전체 목록과 컨트랙트 버전은 [`op-contracts/v10.0.0` 릴리스 노트](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts%2Fv10.0.0)를 참조하세요.
 
-### OP Mainnet과 Unichain의 ZK 증명 {#zk-proofs-on-op-mainnet-and-unichain}
+### OP Mainnet과 Unichain의 ZK 증명 {#move-to-zk-proofs-on-op-mainnet-unichain-and-ink}
 
 Lagoon이 활성화된 후 OP Mainnet과 Unichain은 [ZK 분쟁 게임](/ko/op-stack/zk-proofs/zk-dispute-game)(`ZK_DISPUTE_GAME`, game type `10`)을 respected game type으로 전환할 계획입니다.
 이는 하드포크 및 마이그레이션과는 별개의 L1 업그레이드입니다.
@@ -180,7 +180,7 @@ sequencer와 기타 node를 [노드 운영자](#node-operators)에 나열된 Lag
 | 구성 요소 | 버전 | 대상 | 조치 |
 | --- | --- | --- | --- |
 | `op-batcher` | [v1.19.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-batcher%2Fv1.19.0) | Lagoon을 활성화하는 모든 체인 | v1.16.10 이후 릴리스는 이미 `0x7D` 트랜잭션을 배치합니다. v1.19.0을 권장하며, 업그레이드 전에 breaking change를 확인하세요. |
-| `op-challenger` | 게시 예정 | Lagoon을 활성화하는 permissionless 체인, 그리고 OP Mainnet과 Unichain의 challenger | Lagoon prestate를 위해 활성화 전에 업그레이드합니다. OP Mainnet과 Unichain에서는 challenger가 ZK 본드를 청구할 수 있도록 [ZK 전환](#zk-proofs-on-op-mainnet-and-unichain) 전에 이 릴리스가 필요하며, 전환 시점에 `zk` game type을 추가합니다. |
+| `op-challenger` | 게시 예정 | Lagoon을 활성화하는 permissionless 체인, 그리고 OP Mainnet과 Unichain의 challenger | Lagoon prestate를 위해 활성화 전에 업그레이드합니다. OP Mainnet과 Unichain에서는 challenger가 ZK 본드를 청구할 수 있도록 [ZK 전환](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) 전에 이 릴리스가 필요하며, 전환 시점에 `zk` game type을 추가합니다. |
 | `op-dispute-mon` | 게시 예정 | OP Mainnet과 Unichain의 분쟁 게임을 모니터링하는 모든 사용자 | ZK 전환 전에 필요합니다. 공유 factory에서 ZK 게임을 자동으로 찾으므로 별도의 구성 변경은 필요하지 않습니다. |
 | `op-proposer` | 게시 예정 | OP Mainnet과 Unichain의 체인 운영자 | 마이그레이션부터 ZK 전환까지 공유 factory에서 두 체인을 위한 공유 `op-proposer` 하나를 game type `9`와 op-supernode의 root 엔드포인트로 실행합니다. [단일 공유 op-proposer로 전환](/ko/chain-operators/tutorials/merge-shared-dispute-game#cut-over-to-a-single-shared-op-proposer)을 참조하세요. |
 | `op-zk-proposer` | 게시 예정 | OP Mainnet과 Unichain의 체인 운영자 | ZK 전환 시점부터 ZK proposer를 실행합니다. [op-zk-proposer 구성](/ko/chain-operators/guides/configuration/zk-proposer)을 참조하세요. |
@@ -260,7 +260,7 @@ Lagoon은 결함 증명 프로그램을 변경하므로, Lagoon을 활성화하�
 | 거버넌스 거부권(veto) 기간 종료 | 해당 없음 | **2026년 12월 9일 수요일** |
 | L1 컨트랙트 업그레이드 및 마이그레이션(OP 및 Unichain) | **2026년 12월 8일 화요일** | **2026년 12월 14일 월요일** |
 | Lagoon 활성화 | **2026년 12월 10일 목요일 16:00:01 UTC** (`1796918401`) | **2027년 1월 11일 월요일 16:00:01 UTC** (`1799683201`) |
-| [ZK 분쟁 게임](#zk-proofs-on-op-mainnet-and-unichain)이 respected game type이 됨(OP 및 Unichain) | **2026년 12월 11일 금요일** | **2027년 1월 14일 목요일** |
+| [ZK 분쟁 게임](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink)이 respected game type이 됨(OP 및 Unichain) | **2026년 12월 11일 금요일** | **2027년 1월 14일 목요일** |
 
 활성화 타임스탬프는 superchain-registry에서 체인별로 설정됩니다. 예를 들어 [`sepolia/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/sepolia/op.toml)과 [`mainnet/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/mainnet/op.toml)을 참조하세요.
 Mainnet 컨트랙트 업그레이드, 마이그레이션, ZK 전환은 Optimism Governance 승인에 따라 달라지므로, 이 날짜는 변경될 수 있습니다.
