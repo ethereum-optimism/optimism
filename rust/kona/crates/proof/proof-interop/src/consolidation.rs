@@ -459,14 +459,17 @@ mod tests {
         assert!(matches!(err, ConsolidationError::MissingPendingBlock(20)));
     }
 
-    /// The pending progress takes the hash and output root of the deposit-only block. The oracle
-    /// does not hold that block, so `consolidate` returns `Ok` only if the next round skips the
-    /// replaced chain.
+    /// A chain with an invalid executing message takes a deposit-only block, and so does a chain
+    /// that executes a message from the replaced block. The oracle holds the receipts of the
+    /// deposit-only block but not its header, so `consolidate` returns `Ok` only if later rounds
+    /// skip the replaced chains.
     #[tokio::test(flavor = "multi_thread")]
-    async fn consolidate_replaces_invalid_block_with_deposit_only_block() {
+    async fn consolidate_replaces_invalid_blocks_with_deposit_only_blocks() {
         // Absent from the superchain registry, which re-execution reads before the boot info.
         const INITIATING_CHAIN: u64 = 0xdead_0001;
         const EXECUTING_CHAIN: u64 = 0xdead_0002;
+        const DEPENDENT_CHAIN: u64 = 0xdead_0003;
+        const CHAINS: [u64; 3] = [INITIATING_CHAIN, EXECUTING_CHAIN, DEPENDENT_CHAIN];
         const BLOCK_TIME: u64 = 2;
         const HEAD_NUMBER: u64 = 2;
         const HEAD_TIMESTAMP: u64 = HEAD_NUMBER * BLOCK_TIME;
@@ -484,9 +487,16 @@ mod tests {
         let extra_data =
             encode_jovian_extra_data(EIP_1559_PARAMS, base_fee_defaults, MIN_BASE_FEE).unwrap();
         let mut client = MockCommsClient::default();
+        let message = |chain_id, payload: &[u8]| {
+            ExecutingMessageBuilder::default()
+                .with_message_hash(keccak256(payload))
+                .with_origin_chain_id(chain_id)
+                .with_origin_block_number(HEAD_NUMBER)
+                .with_origin_timestamp(HEAD_TIMESTAMP)
+        };
 
         let mut initiating = ChainBuilder::default();
-        initiating.add_initiating_message(b"payload".to_vec().into());
+        initiating.add_initiating_message(b"initiating".to_vec().into());
         let receipts_root = insert_test_receipts(&mut client, &initiating.receipts);
         let initiating_head = insert_test_header(
             &mut client,
@@ -535,13 +545,9 @@ mod tests {
             |transaction, out| out.put_slice(transaction),
         );
         let mut executing = ChainBuilder::default();
-        executing.add_executing_message(
-            ExecutingMessageBuilder::default()
-                .with_message_hash(keccak256(b"another payload"))
-                .with_origin_chain_id(INITIATING_CHAIN)
-                .with_origin_block_number(HEAD_NUMBER)
-                .with_origin_timestamp(HEAD_TIMESTAMP),
-        );
+        executing
+            .add_initiating_message(b"executing".to_vec().into())
+            .add_executing_message(message(INITIATING_CHAIN, b"not initiating"));
         let receipts_root = insert_test_receipts(&mut client, &executing.receipts);
         let executing_head = insert_test_header(
             &mut client,
@@ -566,18 +572,21 @@ mod tests {
             },
         );
 
+        // The same block as the executing head except for its receipts, so its deposit-only block
+        // is the same. Its message is valid until the executing head is replaced.
+        let mut dependent = ChainBuilder::default();
+        dependent.add_executing_message(message(EXECUTING_CHAIN, b"executing"));
+        let receipts_root = insert_test_receipts(&mut client, &dependent.receipts);
+        let dependent_head = insert_test_header(
+            &mut client,
+            Header { receipts_root, ..executing_head.inner().clone() },
+        );
+
         let initiating_block =
             OptimisticBlock::new(initiating_head.hash(), B256::repeat_byte(0x01));
-        let rollup_configs: HashMap<u64, RollupConfig> =
-            [(INITIATING_CHAIN, rollup_config.clone()), (EXECUTING_CHAIN, rollup_config)]
-                .into_iter()
-                .collect();
         let super_root = SuperRoot::new(
             HEAD_TIMESTAMP - 1,
-            alloc::vec![
-                OutputRootWithChain::new(INITIATING_CHAIN, B256::ZERO),
-                OutputRootWithChain::new(EXECUTING_CHAIN, B256::ZERO),
-            ],
+            CHAINS.map(|chain_id| OutputRootWithChain::new(chain_id, B256::ZERO)).into(),
         );
         let mut boot = BootInfo {
             agreed_pre_state: PreState::TransitionState(TransitionState::new(
@@ -585,36 +594,36 @@ mod tests {
                 alloc::vec![
                     initiating_block.clone(),
                     OptimisticBlock::new(executing_head.hash(), B256::repeat_byte(0x02)),
+                    OptimisticBlock::new(dependent_head.hash(), B256::repeat_byte(0x03)),
                 ],
                 TRANSITION_STATE_MAX_STEPS,
             )),
             dependency_set: DependencySet {
-                dependencies: [
-                    (INITIATING_CHAIN, ChainDependency {}),
-                    (EXECUTING_CHAIN, ChainDependency {}),
-                ]
-                .into(),
+                dependencies: CHAINS.map(|chain_id| (chain_id, ChainDependency {})).into(),
                 override_message_expiry_window: None,
             },
-            ..boot_info(rollup_configs)
+            ..boot_info(
+                CHAINS.map(|chain_id| (chain_id, rollup_config.clone())).into_iter().collect(),
+            )
         };
 
-        let oracle = Arc::new(client);
+        // Re-execution reads this copy of the oracle. The message graph reads `client`, which
+        // also takes the receipts of the deposit-only block.
         let l2_provider = OracleL2ChainProvider::new(
             parent.hash(),
-            Arc::new(boot.rollup_configs[&EXECUTING_CHAIN].clone()),
-            oracle.clone(),
+            Arc::new(rollup_config.clone()),
+            Arc::new(client.clone()),
         );
 
         let mut executor = StatelessL2Builder::new(
-            &boot.rollup_configs[&EXECUTING_CHAIN],
+            &rollup_config,
             OpEvmFactory::<OpTx>::default(),
             OpAlloyReceiptBuilder::default(),
             l2_provider.clone(),
             l2_provider.clone(),
             parent,
         );
-        let deposit_only_header = executor
+        let deposit_only = executor
             .build_block(OpPayloadAttributes {
                 payload_attributes: PayloadAttributes {
                     timestamp: HEAD_TIMESTAMP,
@@ -629,18 +638,29 @@ mod tests {
                 min_base_fee: Some(MIN_BASE_FEE),
                 ..Default::default()
             })
-            .unwrap()
-            .header;
-        let deposit_only_output_root = executor.compute_output_root().unwrap();
+            .unwrap();
+        let deposit_only_block = OptimisticBlock::new(
+            deposit_only.header.hash(),
+            executor.compute_output_root().unwrap(),
+        );
+        // The message of the dependent chain is checked against the receipts of this block.
+        insert_test_receipts(&mut client, &deposit_only.execution_result.receipts);
 
-        let heads = [(INITIATING_CHAIN, initiating_head), (EXECUTING_CHAIN, executing_head)]
-            .into_iter()
-            .collect();
-        let interop_provider = OracleInteropProvider::new(oracle, boot.clone(), heads);
+        let heads = [
+            (INITIATING_CHAIN, initiating_head),
+            (EXECUTING_CHAIN, executing_head),
+            (DEPENDENT_CHAIN, dependent_head),
+        ]
+        .into_iter()
+        .collect();
+        let interop_provider = OracleInteropProvider::new(Arc::new(client), boot.clone(), heads);
         SuperchainConsolidator::new(
             &mut boot,
             interop_provider,
-            core::iter::once((EXECUTING_CHAIN, l2_provider)).collect(),
+            [EXECUTING_CHAIN, DEPENDENT_CHAIN]
+                .map(|chain_id| (chain_id, l2_provider.clone()))
+                .into_iter()
+                .collect(),
             OpEvmFactory::<OpTx>::default(),
         )
         .consolidate()
@@ -651,10 +671,7 @@ mod tests {
             boot.agreed_pre_state,
             PreState::TransitionState(TransitionState::new(
                 super_root,
-                alloc::vec![
-                    initiating_block,
-                    OptimisticBlock::new(deposit_only_header.hash(), deposit_only_output_root),
-                ],
+                alloc::vec![initiating_block, deposit_only_block.clone(), deposit_only_block],
                 TRANSITION_STATE_MAX_STEPS,
             ))
         );
