@@ -136,9 +136,7 @@ See [Upgrade timing](#upgrade-timing) for all dates, and the [ZK proofs explaine
 Withdrawals do not need to be proven again for the switch.
 Games created before it keep their original implementation and resolve as before, and withdrawals proven against them stay valid.
 
-Third-party `op-challenger` operators on OP Mainnet and Unichain add the `zk` game type when the switch executes and keep `super-cannon-kona` in `--game-types` until every earlier game has resolved.
-Run [`op-challenger` v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) and [`op-dispute-mon` v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) before the switch.
-See [Configure op-challenger for ZK dispute games](/chain-operators/guides/configuration/zk-challenger) and [Migrate to ZK proofs](/chain-operators/tutorials/migrate-to-zk-proofs#verify-after-the-migration).
+Chain operators and challengers: see [Moving to ZK proofs](#moving-to-zk-proofs) for the components and steps.
 
 ## Required actions
 
@@ -183,11 +181,9 @@ Upgrade your sequencer and other nodes to the Lagoon releases listed in [Node op
 | Component | Version | Who needs it | Action |
 | --- | --- | --- | --- |
 | `op-batcher` | [v1.19.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-batcher%2Fv1.19.0) | Every chain that activates Lagoon | Releases from v1.16.10 already batch `0x7D` transactions. v1.19.0 is recommended; check its breaking changes before you upgrade. |
-| `op-challenger` | [v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) | Permissionless chains that activate Lagoon, and challengers on OP Mainnet and Unichain | Upgrade before activation for the Lagoon prestate. On OP Mainnet and Unichain, this release is required before the [ZK switch](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) so the challenger can claim ZK bonds; add the `zk` game type at the switch. |
-| `op-dispute-mon` | [v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) | Anyone monitoring dispute games on OP Mainnet and Unichain | Required before the ZK switch. No configuration change is needed on the shared factory: it finds ZK games there. |
-| `op-proposer` | [v1.18.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-proposer%2Fv1.18.0) | Chain operators of OP Mainnet and Unichain | From the migration until the ZK switch, run one shared `op-proposer` for both chains on the shared factory, with game type `9` and the op-supernode's root endpoint. See [Cut Over to a Single Shared op-proposer](/chain-operators/tutorials/merge-shared-dispute-game#cut-over-to-a-single-shared-op-proposer). |
-| `op-zk-proposer` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-zk-proposer%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | Runs the ZK proposer from the ZK switch. See [Configure op-zk-proposer](/chain-operators/guides/configuration/zk-proposer). |
-| `kona-sp1-program` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/kona-sp1-program%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | ZK guest program, the ZK equivalent of `kona-client`. Run it with `op-zk-proposer` v1.0.0. Its super-aggregation vkey, `0x0073def5ff73ea4fa3adb828fa0839943e1fbf439e669779c66dcea387d71562`, is the ZK dispute game's absolute prestate. |
+| `op-challenger` | [v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) | Permissionless chains that activate Lagoon, and challengers on OP Mainnet and Unichain | Upgrade before activation for the Lagoon prestate. On OP Mainnet and Unichain, it is also required before the ZK switch; see [Moving to ZK proofs](#moving-to-zk-proofs). |
+| `op-dispute-mon` | [v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) | Anyone monitoring dispute games on OP Mainnet and Unichain | Required before the ZK switch; see [Moving to ZK proofs](#moving-to-zk-proofs). |
+| `op-proposer` | [v1.18.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-proposer%2Fv1.18.0) | Chain operators of OP Mainnet and Unichain | From the migration until the [ZK switch](#moving-to-zk-proofs), run one shared `op-proposer` for both chains on the shared factory, with game type `9` and the op-supernode's root endpoint. See [Cut Over to a Single Shared op-proposer](/chain-operators/tutorials/merge-shared-dispute-game#cut-over-to-a-single-shared-op-proposer). |
 
 * To issue SDM rebates after activation, follow the [SDM operator guide](/chain-operators/guides/features/sequencer-defined-metering).
 * To change a withdrawal delay after the upgrade, have the L1 ProxyAdmin owner call the setters listed in [Per-chain withdrawal delays](#per-chain-withdrawal-delays). The `StandardValidator` accepts any value within the bounds. On OP Mainnet and Unichain, the finality and bond withdrawal delays are shared by both chains.
@@ -253,6 +249,28 @@ The hardfork does not change the respected game type. `OP_PROPOSER_GAME_TYPE` st
     Simulate and validate the expected output before executing the transaction.
   </Step>
 </Steps>
+
+#### Moving to ZK proofs
+
+The move to ZK proofs is a separate step after the Upgrade 22 contract upgrade and migration.
+It applies to OP Mainnet and Unichain (and OP Sepolia and Unichain Sepolia).
+Ink plans to follow in a later upgrade, tentatively on Thursday, January 28, 2027 on Mainnet.
+See the [schedule](#move-to-zk-proofs-on-op-mainnet-unichain-and-ink) and [Upgrade timing](#upgrade-timing) for dates.
+
+The switch is a separate L1 upgrade after the migration.
+It makes `ZK_DISPUTE_GAME` (game type `10`) the respected game type, replacing `SUPER_CANNON_KONA` (game type `9`).
+Withdrawals do not need to be proven again for the switch, and games created before it resolve as before.
+
+| Component | Version | Who needs it | Action |
+| --- | --- | --- | --- |
+| `op-zk-proposer` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-zk-proposer%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | Runs the ZK proposer from the ZK switch. See [Configure op-zk-proposer](/chain-operators/guides/configuration/zk-proposer). |
+| `kona-sp1-program` | [v1.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/kona-sp1-program%2Fv1.0.0) | Chain operators of OP Mainnet and Unichain | ZK guest program, the ZK equivalent of `kona-client`. Run it with `op-zk-proposer` v1.0.0. Its super-aggregation vkey, `0x0073def5ff73ea4fa3adb828fa0839943e1fbf439e669779c66dcea387d71562`, is the ZK dispute game's absolute prestate. |
+
+* **Proposer:** Until the switch, run the shared `op-proposer` with game type `9`, as listed in [Chain operators](#chain-operators). From the switch, run `op-zk-proposer` v1.0.0 with `kona-sp1-program` v1.0.0. See [Configure op-zk-proposer](/chain-operators/guides/configuration/zk-proposer).
+* **Challenger:** Run [`op-challenger` v1.13.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger%2Fv1.13.0) before the switch so it can claim ZK bonds. When the switch executes, add the `zk` game type and keep `super-cannon-kona` in `--game-types` until every earlier game has resolved. See [Configure op-challenger for ZK dispute games](/chain-operators/guides/configuration/zk-challenger).
+* **Monitoring:** Run [`op-dispute-mon` v1.7.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-dispute-mon%2Fv1.7.0) before the switch. No configuration change is needed on the shared factory: it finds ZK games there.
+* **Verification:** See [Migrate to ZK proofs](/chain-operators/tutorials/migrate-to-zk-proofs#verify-after-the-migration) to check the chain after the switch.
+* **Ink:** Ink's move to ZK proofs is planned for a later upgrade. Its requirements will be added to this notice when they are available.
 
 ## Upgrade timing
 
