@@ -118,8 +118,8 @@ jobs:
           working_directory: rust
           command: python3 scripts/upstream-mirrors.py --check-evm2-pin
 
-  # Fails a change to the op-revm sources that does not also change op-evm2, unless a commit
-  # carries an `Op-Evm2-Parity: n/a (<reason>)` trailer.
+  # Fails a change to the op-revm or alloy-op-evm sources that does not also change op-evm2,
+  # unless a commit carries an `Op-Evm2-Parity: n/a (<reason>)` trailer.
   rust-op-evm2-parity:
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>

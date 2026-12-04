@@ -169,9 +169,9 @@ check-evm2-pin:
 test-op-evm2-parity:
   python3 -m unittest scripts/test_check_op_evm2_parity.py
 
-# Fail if the branch changes rust/op-revm/src but not rust/op-evm2, unless a commit carries the
-# trailer `Op-Evm2-Parity: n/a (<reason>)`. Takes `--base <rev>` (default origin/develop), `--head
-# <rev>` and `--branch <ci-branch>`.
+# Fail if the branch changes rust/op-revm/src or rust/alloy-op-evm/src but not rust/op-evm2, unless
+# a commit carries the trailer `Op-Evm2-Parity: n/a (<reason>)`. Takes `--base <rev>` (default
+# origin/develop), `--head <rev>` and `--branch <ci-branch>`.
 check-op-evm2-parity *ARGS: test-op-evm2-parity
   scripts/check-op-evm2-parity.py "$@"
 

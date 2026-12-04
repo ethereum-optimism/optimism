@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail a branch that changes op-revm sources but not op-evm2.
+"""Fail a branch that changes op-revm or alloy-op-evm sources but not op-evm2.
 
-op-evm2 implements the transaction execution rules of op-revm on the evm2 engine, so a consensus
-change has to land in both. The check passes when the change touches no file under
-`rust/op-revm/src/`, when it also touches a file under `rust/op-evm2/`, or when one of the PR's
-commits carries the trailer
+op-evm2 implements the execution rules of op-revm (transaction level) and alloy-op-evm (block
+level) on the evm2 engine, so a consensus change has to land in both. The check passes when the
+change touches no file under `rust/op-revm/src/` or `rust/alloy-op-evm/src/`, when it also
+touches a file under `rust/op-evm2/`, or when one of the PR's commits carries the trailer
 
     Op-Evm2-Parity: n/a (<reason>)
 
@@ -39,7 +39,7 @@ REASON_RE = re.compile(r"^n/a \((?P<reason>.*\S.*)\)$")
 QUEUE_BRANCH_RE = re.compile(r"^gh-readonly-queue/.+/pr-(?P<pr>[0-9]+)-(?P<base>[0-9a-f]{40})$")
 FETCH_RETRY_DELAYS = (2, 4)
 
-MIRRORED = ("rust/op-revm/src/",)
+MIRRORED = ("rust/op-revm/src/", "rust/alloy-op-evm/src/")
 MIRROR = "rust/op-evm2/"
 
 
@@ -90,7 +90,7 @@ def check(changed: list[str], trailers: list[str]) -> list[str]:
         return []
 
     errors = [
-        "This change touches op-revm sources but nothing in rust/op-evm2:",
+        "This change touches op-revm or alloy-op-evm sources but nothing in rust/op-evm2:",
         *(f"  {f}" for f in mirrored),
         "",
         "op-evm2 implements the same execution rules on evm2. Either:",

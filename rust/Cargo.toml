@@ -416,6 +416,7 @@ revm-inspectors = "0.44.3"
 
 # ==================== EVM2 ====================
 evm2 = { git = "https://github.com/alloy-rs/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475", default-features = false }
+op-evm2 = { version = "0.1.0", path = "op-evm2/", default-features = false }
 
 # ==================== ALLOY ====================
 alloy-chains = { version = "0.2.33", default-features = false }
