@@ -13,7 +13,7 @@ use eyre::ErrReport;
 use futures_util::FutureExt;
 use op_alloy_consensus::{OpPooledTransaction, interop::SafetyLevel};
 use reth_chainspec::{
-    BaseFeeParams, ChainSpecProvider, EthChainSpec, EthereumHardforks, ForkCondition, Hardforks,
+    BaseFeeParams, ChainSpecProvider, EthChainSpec, EthereumHardforks, Hardforks,
 };
 use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
@@ -1140,7 +1140,7 @@ pub struct OpPoolBuilder<
     /// Enable transaction conditionals.
     pub enable_tx_conditional: bool,
     /// Interop filter endpoints for txpool-level interop validation. When empty on a chain that
-    /// schedules Lagoon, the txpool rejects interop transactions.
+    /// schedules interop, the txpool rejects interop transactions.
     pub interop_endpoints: Vec<String>,
     /// Minimum number of definitive verdicts required to decide an interop check. When None,
     /// defaults to the number of endpoints (unanimity).
@@ -1210,7 +1210,7 @@ impl<T, O, W> OpPoolBuilder<T, O, W> {
     }
 
     /// Sets the interop filter endpoints and quorum. With an empty vec on a chain that schedules
-    /// Lagoon, the txpool rejects interop transactions. `interop_min_responses` defaults to the
+    /// interop, the txpool rejects interop transactions. `interop_min_responses` defaults to the
     /// number of endpoints (unanimity) when None.
     pub fn with_interop(
         mut self,
@@ -1293,15 +1293,14 @@ where
     ) -> eyre::Result<Self::Pool> {
         let Self { pool_config_overrides, ordering, validator_wrapper, .. } = self;
 
-        let lagoon_scheduled =
-            ctx.chain_spec().op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never;
+        let interop_scheduled = ctx.chain_spec().is_interop_scheduled();
         let interop_client = interop_filter_client(
             self.interop_endpoints.clone(),
             self.interop_min_responses,
             self.interop_safety_level,
             self.interop_failsafe.clone(),
             ctx.chain_spec().chain_id(),
-            lagoon_scheduled,
+            interop_scheduled,
         )
         .await;
 
@@ -1361,8 +1360,7 @@ where
         );
 
         // Enable the interop filter on reorg whenever interop is scheduled or already active
-        let interop_filter_enabled = lagoon_scheduled;
-        let transaction_pool = OpPool::new(inner_pool, interop_filter_enabled);
+        let transaction_pool = OpPool::new(inner_pool, interop_scheduled);
 
         reth_node_builder::components::spawn_maintenance_tasks(
             ctx,
@@ -1370,12 +1368,11 @@ where
             &final_pool_config,
         )?;
 
-        info!(target: "reth::cli", "Transaction pool initialized (interop filter enabled = {interop_filter_enabled})");
         debug!(target: "reth::cli", "Spawned txpool maintenance task");
 
         // The Op txpool maintenance task is only spawned when interop is scheduled/active; without
         // a configured filter it runs against the client that rejects every interop tx.
-        if lagoon_scheduled && let Some(ref interop) = interop_client {
+        if interop_scheduled && let Some(ref interop) = interop_client {
             // Spawn failsafe polling task (shares interop filter client via clone).
             ctx.task_executor().spawn_critical_task(
                 "Op txpool failsafe polling task",
@@ -1418,7 +1415,7 @@ where
 
 /// The interop filter client the txpool checks interop transactions with.
 ///
-/// On a chain that schedules Lagoon, a node with no endpoints gets a client that behaves like a
+/// On a chain that schedules interop, a node with no endpoints gets a client that behaves like a
 /// filter rejecting every interop tx: without a filter it can't check their executing messages,
 /// and a block builder would otherwise include invalid ones. Forwarding to the sequencer
 /// (`--rollup.sequencer`) happens before, and regardless of, the pool.
@@ -1428,17 +1425,18 @@ async fn interop_filter_client(
     safety_level: SafetyLevel,
     failsafe: InteropFailsafe,
     chain_id: u64,
-    lagoon_scheduled: bool,
+    interop_scheduled: bool,
 ) -> Option<InteropFilterClient> {
     if endpoints.is_empty() {
-        if !lagoon_scheduled {
+        if !interop_scheduled {
             return None;
         }
         warn!(target: "reth::cli",
             "Interop is scheduled and no interop filter is configured (--rollup.interop-http): the \
-             txpool rejects interop transactions. Forwarding to the sequencer \
-             (--rollup.sequencer) is unaffected. A node that builds blocks needs an interop \
-             filter to include them."
+             txpool rejects interop transactions, so this node neither includes them in blocks \
+             nor relays them to peers. Forwarding to the sequencer (--rollup.sequencer) is \
+             unaffected. Set --rollup.interop-http on block builders and on every node on the \
+             ingress path to one."
         );
     } else {
         let endpoint_count = endpoints.len();
@@ -1787,21 +1785,21 @@ mod tests {
     /// On a chain that schedules interop, a node with no filter gets a client that rejects every
     /// interop tx. Elsewhere it gets none: there, a tx naming `CrossL2Inbox` is an ordinary tx.
     #[tokio::test]
-    async fn interop_filter_client_without_endpoints_fails_closed_once_lagoon_is_scheduled() {
-        let client = |endpoints: Vec<String>, lagoon_scheduled| {
+    async fn interop_filter_client_without_endpoints_fails_closed_once_interop_is_scheduled() {
+        let client = |endpoints: Vec<String>, interop_scheduled| {
             interop_filter_client(
                 endpoints,
                 Some(2),
                 SafetyLevel::CrossUnsafe,
                 InteropFailsafe::default(),
                 10,
-                lagoon_scheduled,
+                interop_scheduled,
             )
         };
 
         assert!(client(Vec::new(), false).await.is_none());
 
-        let unconfigured = client(Vec::new(), true).await.expect("Lagoon is scheduled");
+        let unconfigured = client(Vec::new(), true).await.expect("interop is scheduled");
         let verdict = unconfigured
             .check_access_list(&[B256::ZERO], ExecutingDescriptor::new(10, 0, None))
             .await;
