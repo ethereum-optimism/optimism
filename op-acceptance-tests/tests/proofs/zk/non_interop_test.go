@@ -17,10 +17,9 @@ import (
 func newNonInteropZKSystem(t devtest.T) (*presets.Minimal, *proofs.DisputeGameFactory) {
 	sys := presets.NewMinimal(t,
 		presets.WithDeployerOptions(sysgo.WithJovianAtGenesis),
-		presets.WithGameTypeAdded(gameTypes.ZKDisputeGameType),
-		presets.WithRespectedGameTypeOverride(gameTypes.ZKDisputeGameType),
-		presets.RequireRespectedGameType(gameTypes.ZKDisputeGameType),
+		presets.WithZKInitialGame(),
 	)
+	sys.StandardBridge().VerifyRespectedGameType(gameTypes.ZKDisputeGameType)
 	t.Require().Len(sys.L2Networks(), 1)
 	t.Require().Nil(sys.L2Chain.Escape().RollupConfig().LagoonTime, "interop must remain disabled")
 

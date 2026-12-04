@@ -65,6 +65,9 @@ type PresetConfig struct {
 	PreGenesisSuperGame     *PreGenesisSuperGameConfig
 	ZKDisputeGame           *ZKDisputeGameConfig
 	ZKProposerOptions       []ZKProposerOption
+	// ZKInitialGame deploys the chain with ZK_DISPUTE_GAME as its respected game. It excludes
+	// AddedGameTypes and RespectedGameTypes, which an OPCM upgrade applies after the deployment.
+	ZKInitialGame bool
 	// SkipHonestProposer skips starting the honest proposer (op-proposer, or op-zk-proposer for the ZK preset).
 	SkipHonestProposer bool
 	// SkipHonestChallenger skips starting the honest challenger.
