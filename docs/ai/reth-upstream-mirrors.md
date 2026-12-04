@@ -26,8 +26,8 @@ function.
 | Field | |
 | --- | --- |
 | `<kind>` | one of the five below — it says what "re-verify" means here |
-| `<crate>` | crates.io package name (`revm-handler`, `alloy-evm`), or `reth` for the git-pinned family |
-| `<version>` | exact resolved semver for crates.io; for `reth`, the pin token: `rev:<sha7>`, `v<semver>`, a fork tag `op-<base>-<n>`, or `pre-<pr>` for something upstream has since deleted |
+| `<crate>` | crates.io package name (`revm-handler`, `alloy-evm`), the name of a package `Cargo.lock` resolves from another git source (`evm2`), or `reth` for the git-pinned family |
+| `<version>` | exact resolved semver for crates.io; for a package resolved from git, `rev:<sha7>` of the commit `Cargo.lock` records for it (`evm2@rev:66687c1`); for `reth`, the pin token: `rev:<sha7>`, `v<semver>`, a fork tag `op-<base>-<n>`, or `pre-<pr>` for something upstream has since deleted |
 | `<symbol>` | full upstream path, so the checker and the reader can both find it |
 
 Put the tag on the smallest item that owns the duplication — the method, not the `impl`
@@ -73,6 +73,9 @@ A crate can resolve to several incompatible versions at once, when an unrelated
 dependency pulls an older line. The version a tag is checked against is then the
 one inside the range `rust/Cargo.toml` asks for — what our own crates build
 against. `ambiguous-version` is reported only when that still leaves a choice.
+
+Commits have no order: a `rev:` tag of a package resolved from git is `current`
+when it names the locked commit and `stale` otherwise, never `ahead`.
 
 ## Using it on a bump
 

@@ -94,10 +94,12 @@ jobs:
           command: <<parameters.command>>
       # No cache save: downloads no crates.
 
-  # Red while a draft PR pins reth by rev (rust/UPDATING-RETH.md, "Pinning a fork change").
+  # Red while a draft PR pins reth by rev (rust/UPDATING-RETH.md, "Pinning a fork change"), or
+  # pins evm2 to a commit that is not on upstream main.
   # Runs the script without just or the Rust cache: it reads rust/Cargo.toml and the
   # Cargo.lock files git tracks, so it needs a git checkout, and asks the GitHub API whether a
-  # fork tag is on its branch, authenticated by the context's MISE_GITHUB_TOKEN.
+  # fork tag is on its branch and the evm2 rev on upstream main, authenticated by the
+  # context's MISE_GITHUB_TOKEN.
   rust-reth-tag-pin:
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
@@ -109,6 +111,29 @@ jobs:
           name: Check reth is pinned by tag
           working_directory: rust
           command: python3 scripts/upstream-mirrors.py --check-tag-pin
+      # GitHub serves a fork-only commit through the upstream URL, which `cargo deny`'s
+      # allow-git accepts, so only the compare API shows that a rev is on upstream main.
+      - run:
+          name: Check evm2 is pinned to a commit on upstream main
+          working_directory: rust
+          command: python3 scripts/upstream-mirrors.py --check-evm2-pin
+
+  # Fails a change to the op-revm sources that does not also change op-evm2, unless a commit
+  # carries an `Op-Evm2-Parity: n/a (<reason>)` trailer.
+  rust-op-evm2-parity:
+    docker:
+      - image: <<pipeline.parameters.c-rust_base_image>>
+    resource_class: small.gen2
+    steps:
+      - checkout-with-mise:
+          checkout-method: blobless
+      - get-target-branch
+      - run:
+          name: Check op-evm2 parity
+          working_directory: rust
+          # In the merge queue, the files come from the queue entry and the trailers from the
+          # queued PR's head, because the squash drops them.
+          command: just check-op-evm2-parity --base "origin/$TARGET_BRANCH" --branch "${CIRCLE_BRANCH:-}"
 
   # Shared clippy lint job
   rust-ci-clippy:
@@ -340,6 +365,11 @@ jobs:
       # nextest writes JUnit to <workspace>/target/nextest/default/junit.xml.
       - store_test_results:
           path: <<parameters.directory>>/target/nextest/default
+          when: always
+      # `just test` also runs op-evm2 under the op-evm2-pure-rust profile. Other recipes leave
+      # this directory absent, which only logs that no results were found.
+      - store_test_results:
+          path: <<parameters.directory>>/target/nextest/op-evm2-pure-rust
           when: always
       # Raw JUnit as an artifact, for debugging when store_test_results reports 0
       # results (see ethereum-optimism/optimism#19577).
@@ -1059,6 +1089,10 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
 
+      - rust-op-evm2-parity:
+          context:
+            - circleci-repo-readonly-authenticated-github-token
+
       - rust-ci-clippy:
           name: rust-clippy
           directory: rust
@@ -1143,14 +1177,14 @@ workflows:
           name: rust-wasm-unknown
           directory: rust
           target: wasm32-unknown-unknown
-          flags: "-p op-alloy-consensus -p op-alloy-rpc-types -p op-alloy-rpc-types-engine -p alloy-op-evm --no-default-features"
+          flags: "-p op-alloy-consensus -p op-alloy-rpc-types -p op-alloy-rpc-types-engine -p alloy-op-evm -p op-evm2 --no-default-features"
           context: *rust-ci-context
 
       - rust-ci-cargo-hack-build:
           name: rust-wasm-wasi
           directory: rust
           target: wasm32-wasip1
-          flags: "-p op-alloy-consensus -p op-alloy-rpc-types-engine -p alloy-op-evm"
+          flags: "-p op-alloy-consensus -p op-alloy-rpc-types-engine -p alloy-op-evm -p op-evm2"
           context: *rust-ci-context
 
       # -----------------------------------------------------------------------
@@ -1197,6 +1231,7 @@ workflows:
           requires:
             - rust-fmt: terminal
             - rust-reth-tag-pin: terminal
+            - rust-op-evm2-parity: terminal
             - rust-clippy: terminal
             - rust-deny: terminal
             - rust-typos: terminal

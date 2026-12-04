@@ -19,6 +19,30 @@ Stack carries on top of upstream Ethereum execution.
   [upstream-go-ethereum.md](upstream-go-ethereum.md) when Go code touches those or reads L2 blocks
   and receipts.
 
+## EVM crates
+
+- **op-revm** (`rust/op-revm`) executes a single transaction on revm: deposits, the L1 and
+  operator fees, the OP precompile set and the fork-to-L1-spec mapping.
+- **alloy-op-evm** (`rust/alloy-op-evm`) executes a block on op-revm: system calls, the DA
+  footprint, post-exec refunds and receipts. op-reth and kona-executor build on these two.
+- **op-evm2** (`rust/op-evm2`) implements the transaction level on the
+  [evm2](https://github.com/alloy-rs/evm2) engine: transaction handlers in `src/handler/`,
+  precompiles in `src/precompiles.rs` and fees in `src/l1block.rs`. Its tests check it against
+  op-revm.
+
+A transaction execution rule lives in both op-evm2 and op-revm, so a change to one side needs the
+same change on the other. The required `rust-op-evm2-parity` check fails a PR that changes
+`rust/op-revm/src/` without changing `rust/op-evm2/`. For a change with no op-evm2 counterpart,
+add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit of the PR. Run it locally with
+`just check-op-evm2-parity` from `rust/`.
+
+`rust/Cargo.toml` pins evm2 by a full `rev`. The required `rust-reth-tag-pin` job also runs
+`just check-evm2-pin`, which fails unless every evm2 git dependency and `[patch]` entry pins that
+one `rev` from a repository GitHub resolves to `alloy-rs/evm2`, every tracked `Cargo.lock`
+resolves evm2 to it, and the commit is on the upstream default branch. GitHub serves fork-only
+commits through the upstream URL, so a repository allow-list alone does not catch them. Locally
+it uses `GITHUB_TOKEN` or `GH_TOKEN` when set.
+
 ## Scope
 
 The execution layer: EVM execution, state transitions, block processing, and the L2-specific
