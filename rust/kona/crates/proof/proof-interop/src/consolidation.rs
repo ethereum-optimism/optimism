@@ -360,7 +360,7 @@ mod tests {
             insert_test_receipts,
         },
     };
-    use alloc::{collections::BTreeMap, sync::Arc};
+    use alloc::sync::Arc;
     use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559};
     use alloy_eips::eip2718::Encodable2718;
     use alloy_op_evm::{OpEvmFactory, OpTx};
@@ -483,7 +483,7 @@ mod tests {
         let base_fee_defaults = rollup_config.chain_op_config.post_canyon_params();
         let extra_data =
             encode_jovian_extra_data(EIP_1559_PARAMS, base_fee_defaults, MIN_BASE_FEE).unwrap();
-        let mut client = MockCommsClient { preimages: BTreeMap::new(), reads: Default::default() };
+        let mut client = MockCommsClient::default();
 
         let mut initiating = ChainBuilder::default();
         initiating.add_initiating_message(b"payload".to_vec().into());
@@ -572,15 +572,16 @@ mod tests {
             [(INITIATING_CHAIN, rollup_config.clone()), (EXECUTING_CHAIN, rollup_config)]
                 .into_iter()
                 .collect();
+        let super_root = SuperRoot::new(
+            HEAD_TIMESTAMP - 1,
+            alloc::vec![
+                OutputRootWithChain::new(INITIATING_CHAIN, B256::ZERO),
+                OutputRootWithChain::new(EXECUTING_CHAIN, B256::ZERO),
+            ],
+        );
         let mut boot = BootInfo {
             agreed_pre_state: PreState::TransitionState(TransitionState::new(
-                SuperRoot::new(
-                    HEAD_TIMESTAMP - 1,
-                    alloc::vec![
-                        OutputRootWithChain::new(INITIATING_CHAIN, B256::ZERO),
-                        OutputRootWithChain::new(EXECUTING_CHAIN, B256::ZERO),
-                    ],
-                ),
+                super_root.clone(),
                 alloc::vec![
                     initiating_block.clone(),
                     OptimisticBlock::new(executing_head.hash(), B256::repeat_byte(0x02)),
@@ -646,15 +647,16 @@ mod tests {
         .await
         .unwrap();
 
-        let PreState::TransitionState(transition_state) = boot.agreed_pre_state else {
-            panic!("consolidation must keep the transition state");
-        };
         assert_eq!(
-            transition_state.pending_progress,
-            alloc::vec![
-                initiating_block,
-                OptimisticBlock::new(deposit_only_header.hash(), deposit_only_output_root),
-            ]
+            boot.agreed_pre_state,
+            PreState::TransitionState(TransitionState::new(
+                super_root,
+                alloc::vec![
+                    initiating_block,
+                    OptimisticBlock::new(deposit_only_header.hash(), deposit_only_output_root),
+                ],
+                TRANSITION_STATE_MAX_STEPS,
+            ))
         );
     }
 }

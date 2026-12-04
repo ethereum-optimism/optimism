@@ -17,7 +17,7 @@ use kona_registry::HashMap;
 use op_alloy_consensus::OpReceiptEnvelope;
 
 /// In-memory preimage oracle for testing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct MockCommsClient {
     pub(crate) preimages: BTreeMap<[u8; 32], Vec<u8>>,
     pub(crate) reads: Arc<spin::Mutex<Vec<PreimageKey>>>,

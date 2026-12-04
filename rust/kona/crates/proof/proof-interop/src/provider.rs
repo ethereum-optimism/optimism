@@ -593,7 +593,7 @@ mod tests {
         const HEAD: u64 = 1_000;
         const STALE_TS: u64 = (HEAD - 1) * BLOCK_TIME;
 
-        let mut client = MockCommsClient { preimages: BTreeMap::new(), reads: Default::default() };
+        let mut client = MockCommsClient::default();
         client
             .preimages
             .insert(PreimageKey::new_keccak256(*EMPTY_ROOT_HASH).into(), vec![EMPTY_STRING_CODE]);
@@ -1080,7 +1080,7 @@ mod tests {
 
         const A: u64 = 1;
         const B: u64 = 2;
-        let mut client = MockCommsClient { preimages: BTreeMap::new(), reads: Default::default() };
+        let mut client = MockCommsClient::default();
         let message = |chain, number, payload: &[u8]| {
             ExecutingMessageBuilder::default()
                 .with_message_hash(keccak256(payload))
