@@ -19,9 +19,16 @@ struct ChainExit {
 #[derive(Debug)]
 pub struct L1Feed<BlockStream> {
     /// The blocks polled at this label, yielded whenever the block changes.
-    pub blocks: BlockStream,
-    /// Where the latest block at this label is published.
-    pub latest: watch::Sender<Option<BlockInfo>>,
+    blocks: BlockStream,
+    /// Where the latest block at this label is published. Only the watcher publishes to it.
+    latest: watch::Sender<Option<BlockInfo>>,
+}
+
+impl<BlockStream> L1Feed<BlockStream> {
+    /// Creates a feed that publishes each block polled from `blocks` to `latest`.
+    pub const fn new(blocks: BlockStream, latest: watch::Sender<Option<BlockInfo>>) -> Self {
+        Self { blocks, latest }
+    }
 }
 
 impl<BlockStream: Stream<Item = BlockInfo> + Unpin> L1Feed<BlockStream> {

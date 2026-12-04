@@ -673,7 +673,7 @@ fn l1_feeds(
     let feed = |label, interval| {
         let (latest, published) = watch::channel(None);
         let blocks = BlockStream::new_as_stream(provider.clone(), label, interval);
-        (L1Feed { blocks, latest }, published)
+        (L1Feed::new(blocks, latest), published)
     };
     let (head, head_l1) = feed(BlockLabel::Latest, Duration::from_secs(HEAD_STREAM_POLL_INTERVAL));
     // The safe and finalized blocks change at most once per epoch; op-node polls them at the same
