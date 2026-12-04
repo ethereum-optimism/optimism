@@ -11,7 +11,7 @@ use kona_derive::{
     ActivationSignal, Pipeline, PipelineError, PipelineErrorKind, ResetError, ResetSignal, Signal,
     SignalReceiver, StepResult,
 };
-use kona_engine::FinalizeBlockId;
+use kona_engine::{EngineState, FinalizeBlockId};
 use kona_protocol::{BlockInfo, L2BlockInfo, OpAttributesWithParent};
 use kona_safedb::{SafeDb, SafeDbError};
 use std::{sync::Arc, time::Duration};
@@ -53,6 +53,8 @@ where
     pub(super) attributes_awaiting_confirmation: Option<OpAttributesWithParent>,
     /// A pipeline reset that has not yet succeeded. Derivation must not resume before it does.
     pending_reset: Option<PendingReset>,
+    /// The engine's published state, which a reset checks before it publishes its origin.
+    engine_state: Option<watch::Receiver<EngineState>>,
 }
 
 /// A pipeline reset that has not yet succeeded.
@@ -122,7 +124,17 @@ where
             l1_block_zero,
             attributes_awaiting_confirmation: None,
             pending_reset: None,
+            engine_state: None,
         }
+    }
+
+    /// Makes a reset publish its origin only while the engine's local-safe head, in
+    /// `engine_state`, is not below the reset's head. An engine that moved local-safe back past
+    /// that head, as an undo does, cleared the origin and sends a reset of its own, which
+    /// publishes instead.
+    pub fn with_engine_state(mut self, engine_state: watch::Receiver<EngineState>) -> Self {
+        self.engine_state = Some(engine_state);
+        self
     }
 
     /// Forwards an activation or channel flush to the pipeline. Either failure leaves the
@@ -171,7 +183,22 @@ where
         }
         self.pending_reset = None;
         metrics::gauge!(Metrics::DERIVATION_PENDING_RESET_ATTEMPTS).set(0.0);
-        self.derivation_origin_tx.send_replace(self.pipeline.origin());
+        let origin = self.pipeline.origin();
+        let engine_state = self.engine_state.as_ref();
+        // Under the origin's lock, under which the engine clears it with publishing a state that
+        // moved local-safe back.
+        self.derivation_origin_tx.send_if_modified(|published| {
+            let rewound = engine_state.is_some_and(|state| {
+                state.borrow().sync_state.local_safe_head().block_info.number <
+                    reset.l2_safe_head.block_info.number
+            });
+            if rewound {
+                warn!(target: "derivation", ?reset, "The engine moved local-safe back past the reset head; leaving the origin to its next reset");
+            } else {
+                *published = origin;
+            }
+            !rewound
+        });
         self.derivation_state_machine.update(&DerivationStateUpdate::SignalProcessed)?;
         // Adopt the reset head and resume in this request. A separate confirmation could arrive
         // after an L1 update has already resumed derivation.

@@ -15,7 +15,7 @@ use alloy_primitives::B256;
 use alloy_rpc_types_engine::{INVALID_FORK_CHOICE_STATE_ERROR, PayloadStatusEnum};
 use kona_derive::test_utils::TestChainProvider;
 use kona_engine::{
-    Engine, EngineState, EngineSyncState, EngineSyncStateUpdate, NoopBlockSink,
+    Engine, EngineState, EngineSyncState, EngineSyncStateUpdate, NoopBlockSink, SafeLabel,
     test_utils::{
         RpcMock, TestEngineStateBuilder, expect_sync_start, test_engine_client, test_l2_block,
         test_rpc_block,
@@ -167,13 +167,15 @@ fn l2_block_info(block: &OpBlock, config: &RollupConfig) -> L2BlockInfo {
     L2BlockInfo::from_block_and_genesis(block, &config.genesis).unwrap()
 }
 
-/// A synced engine whose local-safe and safe heads are the same block, as before interop.
+/// A synced engine whose local-safe and safe heads are the same block, as before interop, and
+/// whose safe label the source's cross-safe head moves, as kona sets it up in Light CL mode.
 fn synced_engine(
     finalized: L2BlockInfo,
     safe: L2BlockInfo,
     unsafe_head: L2BlockInfo,
 ) -> EngineState {
     TestEngineStateBuilder::new()
+        .with_safe_label(SafeLabel::Delegated)
         .with_finalized_head(finalized)
         .with_safe_head(safe)
         .with_unsafe_head(unsafe_head)
@@ -696,7 +698,11 @@ async fn reset_to_genesis_while_finalized_is_missing_finalizes_once_the_el_has_i
     let (target_safe, target_finalized) = (chain.block(30), chain.block(20));
     let catching_up = genesis.with_safe_and_unsafe(target_safe);
     let caught_up = catching_up.with_finalized(target_finalized);
-    let mut node = DelegatedNode::start(&chain, EngineState::default());
+    let initial = EngineState {
+        sync_state: EngineSyncState::new(SafeLabel::Delegated),
+        ..Default::default()
+    };
+    let mut node = DelegatedNode::start(&chain, initial);
 
     // The startup reset finds only genesis, and the first poll starts the EL's sync.
     chain.el_reset_to_genesis(&node.l1, &node.el);

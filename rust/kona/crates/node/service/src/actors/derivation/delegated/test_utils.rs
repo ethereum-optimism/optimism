@@ -9,8 +9,9 @@ use kona_rpc::OutputResponse;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
 
 pub(super) type SyncStatusReply = Result<SyncStatus, &'static str>;
 
@@ -31,11 +32,12 @@ struct ScriptedBlock {
     status: Option<SyncStatus>,
 }
 
-/// Answers each poll with the next scripted reply. It counts every poll, and separately the polls
-/// it answered with a sync status. It serves outputs at the blocks it was given, counts those
-/// lookups, and fails a lookup at any other height like a delegate that cannot serve the output.
-/// An output carries the status the delegate last reported, as one node's would, unless another
-/// status was given for that block, as a different node behind a load balancer would answer.
+/// Answers each poll with the next scripted reply, after its delay. It counts every poll, and
+/// separately the polls it answered with a sync status. It serves outputs at the blocks it was
+/// given, counts those lookups, and fails a lookup at any other height like a delegate that cannot
+/// serve the output. An output carries the status the delegate last reported, as one node's would,
+/// unless another status was given for that block, as a different node behind a load balancer would
+/// answer.
 #[derive(Clone, Debug)]
 pub(super) struct ScriptedDelegate {
     answered_polls: watch::Sender<u32>,
@@ -43,13 +45,20 @@ pub(super) struct ScriptedDelegate {
     blocks: Arc<Mutex<HashMap<u64, ScriptedBlock>>>,
     last_status: Arc<Mutex<Option<SyncStatus>>>,
     polls: watch::Sender<u32>,
-    replies: Arc<Mutex<VecDeque<SyncStatusReply>>>,
+    replies: Arc<Mutex<VecDeque<(Duration, SyncStatusReply)>>>,
     unscripted_poll: UnscriptedPoll,
 }
 
 impl ScriptedDelegate {
     /// A delegate whose every poll must be scripted.
     pub(super) fn strict(replies: impl IntoIterator<Item = SyncStatusReply>) -> Self {
+        Self::strict_delayed(replies.into_iter().map(|reply| (Duration::ZERO, reply)))
+    }
+
+    /// A delegate whose every poll must be scripted, answering each after the reply's delay.
+    pub(super) fn strict_delayed(
+        replies: impl IntoIterator<Item = (Duration, SyncStatusReply)>,
+    ) -> Self {
         Self::new(replies, UnscriptedPoll::Panics)
     }
 
@@ -59,7 +68,7 @@ impl ScriptedDelegate {
     }
 
     fn new(
-        replies: impl IntoIterator<Item = SyncStatusReply>,
+        replies: impl IntoIterator<Item = (Duration, SyncStatusReply)>,
         unscripted_poll: UnscriptedPoll,
     ) -> Self {
         Self {
@@ -75,7 +84,7 @@ impl ScriptedDelegate {
 
     /// Scripts `status` as the reply to the next unanswered poll.
     pub(super) fn reports(&self, status: SyncStatus) {
-        self.replies.lock().unwrap().push_back(Ok(status));
+        self.replies.lock().unwrap().push_back((Duration::ZERO, Ok(status)));
     }
 
     /// Makes `block` the delegate's block at its height.
@@ -122,12 +131,16 @@ impl SyncStatusSource for ScriptedDelegate {
 
     async fn sync_status(&self) -> SyncStatusReply {
         self.polls.send_modify(|polls| *polls += 1);
-        let Some(reply) = self.replies.lock().unwrap().pop_front() else {
+        let scripted = self.replies.lock().unwrap().pop_front();
+        let Some((delay, reply)) = scripted else {
             return match self.unscripted_poll {
                 UnscriptedPoll::Fails => Err("no sync status scripted"),
                 UnscriptedPoll::Panics => panic!("unexpected sync status poll"),
             };
         };
+        if !delay.is_zero() {
+            time::sleep(delay).await;
+        }
         if let Ok(status) = &reply {
             *self.last_status.lock().unwrap() = Some(status.clone());
             self.answered_polls.send_modify(|polls| *polls += 1);

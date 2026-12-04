@@ -3,8 +3,8 @@ use crate::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, SuperRootApiServer,
     SuperRootAtTimestampResponse,
     test_utils::{
-        BlockOutput, GENESIS_TIME, l1_block, l1_watcher_at, l2_block, query_client,
-        recorded_query_client, timestamp_of,
+        BlockOutput, GENESIS_TIME, l1_block, l1_watcher_answering, l1_watcher_at, l2_block,
+        query_client, recorded_query_client, timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -258,6 +258,64 @@ async fn an_output_read_failure_returns_an_internal_error() {
     assert_eq!(error.code(), ErrorCode::InternalError.code());
     l1.assert_finished();
     l2.assert_finished();
+}
+
+/// An undo right after the read of derivation's L1 block, and before the view, clears that L1
+/// block as it publishes the undone view. The query is done again, so the answer never pairs the
+/// undone local-safe head with derivation's L1 block from before the undo.
+#[tokio::test]
+async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
+    let config = rollup_config();
+    let (state_tx, state) = tokio::sync::watch::channel(engine_state());
+    let mut origin = Some(l1_block(CURRENT_L1));
+    // The undo lands as the first answer is on its way.
+    let l1_watcher = l1_watcher_answering(move || {
+        let current_l1 = origin;
+        if origin.take().is_some() {
+            state_tx.send_modify(|state| {
+                state.sync_state = state.sync_state.apply_update(EngineSyncStateUpdate {
+                    local_safe_head: Some(l2_block(FINALIZED)),
+                    safe_head: Some(l2_block(FINALIZED)),
+                    ..Default::default()
+                });
+            });
+        }
+        current_l1
+    });
+    let rpc = SuperRootRpc::new(query_client(config.clone()), state, l1_watcher, config, None);
+
+    let response = rpc.superroot_at_timestamp(U64::from(timestamp_of(LOCAL_SAFE))).await.unwrap();
+
+    assert!(response.data.is_none());
+    assert_eq!(response.current_local_safe_timestamp, timestamp_of(FINALIZED));
+    assert_eq!(response.current_l1, BlockNumHash::default());
+}
+
+/// Derivation's L1 block moving on during the query, as while a node catches up through L1
+/// blocks without batches, leaves the claim of the first read true, so that read is answered.
+/// One moving back has the query done again.
+#[rstest]
+#[case::moving_on(CURRENT_L1 + 5, CURRENT_L1)]
+#[case::moving_back(CURRENT_L1 - 5, CURRENT_L1 - 5)]
+#[tokio::test]
+async fn derivations_l1_block_moving_during_the_query(
+    #[case] moved_to: u64,
+    #[case] answered: u64,
+) {
+    let config = rollup_config();
+    let (_, state) = tokio::sync::watch::channel(engine_state());
+    let mut reads = 0;
+    let l1_watcher = l1_watcher_answering(move || {
+        reads += 1;
+        Some(l1_block(if reads == 1 { CURRENT_L1 } else { moved_to }))
+    });
+    let rpc = SuperRootRpc::new(query_client(config.clone()), state, l1_watcher, config, None);
+
+    let response =
+        rpc.superroot_at_timestamp(U64::from(timestamp_of(LOCAL_SAFE + 1))).await.unwrap();
+
+    assert!(response.data.is_none());
+    assert_eq!(response.current_l1, l1_block(answered).id());
 }
 
 #[tokio::test]

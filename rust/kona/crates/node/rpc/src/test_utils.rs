@@ -35,31 +35,63 @@ pub(crate) fn recorded_query_client(
     output: Option<BlockOutput>,
     record: Option<kona_safedb::SafeHeadRecord>,
 ) -> kona_engine::EngineQueryClient {
+    recorded_transport(config, output, record).0
+}
+
+/// [`recorded_query_client`] with its EL transport, for a test to expect more reads.
+pub(crate) fn recorded_transport(
+    config: Arc<RollupConfig>,
+    output: Option<BlockOutput>,
+    record: Option<kona_safedb::SafeHeadRecord>,
+) -> (kona_engine::EngineQueryClient, kona_engine::test_utils::RpcMock) {
     let (engine, _, transport) = kona_engine::test_utils::test_engine_client(config);
+    expect_output_read(&transport, output, record);
+    (engine.query_client(), transport)
+}
+
+/// Expects the read of `output`'s block on the chain through `record`'s safe head.
+pub(crate) fn expect_output_read(
+    transport: &kona_engine::test_utils::RpcMock,
+    output: Option<BlockOutput>,
+    record: Option<kona_safedb::SafeHeadRecord>,
+) {
+    expect_slow_output_read(transport, output, record, std::time::Duration::ZERO);
+}
+
+/// [`expect_output_read`] whose last request is answered after `delay`.
+pub(crate) fn expect_slow_output_read(
+    transport: &kona_engine::test_utils::RpcMock,
+    output: Option<BlockOutput>,
+    record: Option<kona_safedb::SafeHeadRecord>,
+    delay: std::time::Duration,
+) {
     if let (Some(output), Some(record)) = (output, record) {
         let target = rpc_block(output);
-        if record.safe_head.number == output.block.block_info.number {
-            expect_canonical_check(&transport, &target);
+        let last_check = if record.safe_head.number == output.block.block_info.number {
+            expect_canonical_check(transport, &target);
             transport.expect_params(
                 "eth_getBlockByHash",
                 serde_json::json!([record.safe_head.hash, true]),
                 &target,
             );
-            expect_proof(&transport, &target, output.output.bridge_storage_root);
-            expect_canonical_check(&transport, &target);
+            target.clone()
         } else {
             let recorded_head = fixture_rpc_block(record.safe_head.number);
-            expect_canonical_check(&transport, &recorded_head);
+            expect_canonical_check(transport, &recorded_head);
             transport.expect_params(
                 "eth_getBlockByNumber",
                 serde_json::json!([format!("0x{:x}", output.block.block_info.number), true]),
                 &target,
             );
-            expect_proof(&transport, &target, output.output.bridge_storage_root);
-            expect_canonical_check(&transport, &recorded_head);
+            recorded_head
+        };
+        expect_proof(transport, &target, output.output.bridge_storage_root);
+        if delay.is_zero() {
+            expect_canonical_check(transport, &last_check);
+        } else {
+            transport.expect_with_delay("eth_getBlockByNumber", &last_check, delay);
         }
     }
-    engine.query_client()
 }
 
 fn expect_canonical_check(
@@ -119,13 +151,20 @@ pub(crate) fn rpc_block(
 /// A query sender whose L1 watcher reports `current_l1` and nothing else, for as long as the
 /// test runtime lives.
 pub(crate) fn l1_watcher_at(current_l1: Option<BlockInfo>) -> L1WatcherQuerySender {
+    l1_watcher_answering(move || current_l1)
+}
+
+/// [`l1_watcher_at`] reporting what `current_l1` returns at each query.
+pub(crate) fn l1_watcher_answering(
+    mut current_l1: impl FnMut() -> Option<BlockInfo> + Send + 'static,
+) -> L1WatcherQuerySender {
     let (sender, mut receiver) = mpsc::channel(8);
     tokio::spawn(async move {
         while let Some(query) = receiver.recv().await {
             match query {
                 L1WatcherQueries::L1State(reply) => {
                     let _ = reply.send(L1State {
-                        current_l1,
+                        current_l1: current_l1(),
                         current_l1_finalized: None,
                         head_l1: None,
                         safe_l1: None,
@@ -147,23 +186,31 @@ pub(crate) fn l1_block(number: u64) -> BlockInfo {
 }
 
 pub(crate) fn l2_block(number: u64) -> L2BlockInfo {
+    let header = l2_header(number);
+    L2BlockInfo {
+        block_info: BlockInfo {
+            hash: header.hash_slow(),
+            number,
+            parent_hash: header.parent_hash,
+            timestamp: header.timestamp,
+        },
+        ..Default::default()
+    }
+}
+
+/// The header of [`l2_block`] `number`.
+pub(crate) fn l2_header(number: u64) -> alloy_consensus::Header {
     let mut parent_hash = B256::ZERO;
-    let mut block_info = BlockInfo::default();
+    let mut header = alloy_consensus::Header::default();
     for height in 0..=number {
-        let header = alloy_consensus::Header {
+        header = alloy_consensus::Header {
             number: height,
             parent_hash,
             state_root: B256::with_last_byte(0x40 + height as u8),
             timestamp: timestamp_of(height),
             ..Default::default()
         };
-        block_info = BlockInfo {
-            hash: header.hash_slow(),
-            number: height,
-            parent_hash,
-            timestamp: timestamp_of(height),
-        };
-        parent_hash = block_info.hash;
+        parent_hash = header.hash_slow();
     }
-    L2BlockInfo { block_info, ..Default::default() }
+    header
 }

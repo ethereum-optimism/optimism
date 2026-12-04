@@ -10,7 +10,7 @@ TEST_TIMEOUT := env('TEST_TIMEOUT', '10m')
 # dedicated CI jobs or can't run in the standard go-tests environment:
 #   op-acceptance-tests             dedicated acceptance-test job (needs a running devnet)
 #   cannon                          dedicated cannon job (slow MIPS emulation tests)
-#   rust                            rust-e2e pipeline (needs prebuilt Rust binaries)
+#   rust                            Rust e2e and action-test jobs (need prebuilt Rust binaries)
 #   op-e2e/actions                  dedicated go-actions-tests job (its own resource class
 #                                   and timeout; running them here too would run them twice)
 # See the list-test-packages recipe, which expands `go list ./...` minus these.

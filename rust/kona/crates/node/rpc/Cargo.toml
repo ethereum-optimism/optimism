@@ -22,13 +22,14 @@ kona-disc.workspace = true
 kona-peers.workspace = true
 kona-engine.workspace = true
 kona-genesis = {workspace = true, features = ["serde", "std"]}
-kona-interop.workspace = true
+kona-interop = { workspace = true, features = ["serde"] }
 kona-safedb.workspace = true
 
 # OP Alloy
 op-alloy-rpc-types-engine = {workspace = true, features = ["serde", "std"]}
 
 # Alloy
+alloy-consensus = { workspace = true, features = ["serde", "std"] }
 alloy-eips = { workspace = true, features = ["serde", "std"] }
 alloy-rpc-types-engine = { workspace = true, features = ["serde", "std"] }
 alloy-primitives = { workspace = true, features = ["map", "rlp", "serde", "std"] }
@@ -38,7 +39,7 @@ libp2p = { workspace = true, features = ["metrics"] }
 tracing.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 ipnet = { workspace = true }
 enr.workspace = true
 
@@ -54,7 +55,9 @@ op-alloy-rpc-jsonrpsee.workspace = true
 alloy-rpc-client = { workspace = true, features = ["reqwest"], optional = true }
 
 [dev-dependencies]
-alloy-consensus.workspace = true
+alloy-sol-types.workspace = true
+alloy-json-rpc.workspace = true
+alloy-transport.workspace = true
 alloy-rpc-types-eth.workspace = true
 kona-engine = { workspace = true, features = ["test-utils"] }
 kona-safedb = { workspace = true, features = ["rocksdb"] }
@@ -63,7 +66,7 @@ op-alloy-rpc-types.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [features]
 default = []

@@ -2,29 +2,40 @@
 //!
 //! When the attributes match the block the execution layer already has at their height, usually
 //! from gossip, that block becomes safe without being executed again. A mismatch builds the block
-//! from the attributes, which reorgs the unsafe chain. Derived mode sets the local-safe and
-//! cross-safe heads to the same block, since kona verifies no cross-chain messages.
+//! from the attributes, which reorgs the unsafe chain. Derived mode moves the local-safe head, and
+//! the cross-safe head with it, since kona verifies no cross-chain messages itself, unless a
+//! cross-chain verifier moves the cross-safe head ([`crate::SafeLabel::Verified`]). A block the
+//! verifier denied is never adopted: it is replaced with its deposits-only block.
 
 use super::ConsolidateTask;
 use crate::{
-    ConsolidateTaskError, EngineState,
+    ConsolidateTaskError, EngineState, ReplaceDeniedError,
     state::EngineSyncStateUpdate,
-    task_queue::{build_and_import, synchronize, synchronize_unconditionally},
+    task_queue::{build_and_import, replace_denied, synchronize, synchronize_unconditionally},
 };
+use alloy_eips::BlockNumHash;
 use alloy_rpc_types_eth::Block;
 use kona_protocol::{L2BlockInfo, OpAttributesWithParent};
 use op_alloy_rpc_types::Transaction;
 
 impl ConsolidateTask {
-    /// Consolidates derived attributes as long as the unsafe head is ahead of the safe head, and
-    /// builds their block otherwise. The safe head is advanced through the normal derivation flow,
-    /// where the derivation actor and the engine actor coordinate both safe and unsafe heads.
+    /// Consolidates derived attributes as long as the unsafe head is ahead of the local-safe head,
+    /// and builds their block otherwise. The local-safe head is advanced through the normal
+    /// derivation flow, where the derivation actor and the engine actor coordinate both local-safe
+    /// and unsafe heads.
     pub(super) async fn execute_derived(
         &self,
         state: &mut EngineState,
         attributes: &OpAttributesWithParent,
     ) -> Result<(), ConsolidateTaskError> {
-        if state.sync_state.safe_head().block_info.number <
+        // Derivation builds on the local-safe head. Attributes on another block were derived
+        // before a reset or a denied block moved the local-safe head, and derivation restarts.
+        let local_safe = state.sync_state.local_safe_head().block_info.id();
+        let parent = attributes.parent.block_info.id();
+        if parent != local_safe {
+            return Err(ConsolidateTaskError::StaleAttributes { parent, local_safe });
+        }
+        if state.sync_state.local_safe_head().block_info.number <
             state.sync_state.unsafe_head().block_info.number
         {
             self.consolidate_derived(state, attributes).await
@@ -44,6 +55,7 @@ impl ConsolidateTask {
             &self.cfg,
             state,
             attributes.clone(),
+            &self.denied,
             self.block_sink.as_ref(),
         )
         .await?;
@@ -117,6 +129,26 @@ impl ConsolidateTask {
             return self.build_and_import_attributes(state, attributes).await;
         }
 
+        // The block derived attributes produce is never adopted once denied, whether the node
+        // still has it or re-derives it.
+        let block_id = BlockNumHash { number: block_num, hash: block_hash };
+        if self
+            .denied
+            .contains(block_id, block.header.timestamp)
+            .map_err(ReplaceDeniedError::from)?
+        {
+            return Err(replace_denied(
+                self.client.as_ref(),
+                &self.cfg,
+                state,
+                attributes,
+                block_id,
+                self.block_sink.as_ref(),
+            )
+            .await
+            .into());
+        }
+
         trace!(
             target: "engine",
             input = ?self.input,
@@ -147,7 +179,6 @@ impl ConsolidateTask {
             // Apply a transient update to the safe head.
             state.sync_state = state.sync_state.apply_update(EngineSyncStateUpdate {
                 local_safe_head: Some(block_info),
-                safe_head: Some(block_info),
                 ..Default::default()
             });
 
@@ -164,13 +195,11 @@ impl ConsolidateTask {
         // The next attributes built are this block's child, and ask for its config.
         self.block_sink.block_imported(consensus_block, block_info);
 
-        // Derived attributes move the safe head on every consolidation, so an unchanged forkchoice
-        // was already sent.
-        let update = EngineSyncStateUpdate {
-            local_safe_head: Some(block_info),
-            safe_head: Some(block_info),
-            ..Default::default()
-        };
+        // Derived attributes move the local-safe head on every consolidation, so an unchanged
+        // forkchoice was already sent. The safe label moves along unless a cross-chain verifier
+        // moves it, see [`crate::SafeLabel`].
+        let update =
+            EngineSyncStateUpdate { local_safe_head: Some(block_info), ..Default::default() };
         synchronize(self.client.as_ref(), state, update).await.map_err(|e| {
             warn!(target: "engine", ?e, "Consolidation failed");
             e
@@ -558,5 +587,310 @@ mod tests {
         assert_eq!(sink.0.lock().unwrap().as_slice(), &[consolidated.block_info.hash]);
         l1.assert_finished();
         l2.assert_finished();
+    }
+
+    /// The denial cases: attributes with a user transaction on block 9, the engine at block 20.
+    mod denied {
+        use super::*;
+        use crate::{
+            DeniedBlocks, EngineClient, EngineSyncStateUpdate, EngineTaskErrorSeverity,
+            ReplaceDeniedError, test_utils::TestEngineStateBuilder,
+        };
+        use alloy_consensus::{Block, Signed, TxEip1559};
+        use alloy_primitives::Signature;
+        use alloy_rpc_types_engine::{
+            ExecutionPayloadEnvelopeV2, ExecutionPayloadFieldV2, ExecutionPayloadV1,
+            ForkchoiceUpdated, PayloadId, PayloadStatus,
+        };
+        use op_alloy_consensus::{OpBlock, OpTxEnvelope};
+        use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
+
+        fn user_transaction() -> OpTxEnvelope {
+            let tx = TxEip1559 { chain_id: 10, nonce: 1, gas_limit: 21_000, ..Default::default() };
+            OpTxEnvelope::Eip1559(Signed::new_unhashed(tx, Signature::test_signature()))
+        }
+
+        /// Derived attributes on block 9 with the L1 info deposit and a user transaction.
+        fn attributes() -> OpAttributesWithParent {
+            TestAttributesBuilder::new()
+                .with_parent(test_block_info(9))
+                .with_transactions(vec![
+                    l1_info_deposit().encoded_2718().into(),
+                    user_transaction().encoded_2718().into(),
+                ])
+                .build()
+        }
+
+        /// The block `attributes` produce, which a verifier denies.
+        fn denied_block(attributes: &OpAttributesWithParent) -> RpcBlock<Transaction> {
+            let mut block = unsafe_block_matching(attributes);
+            let BlockTransactions::Full(transactions) = &mut block.transactions else {
+                unreachable!()
+            };
+            transactions.push(Transaction::from_transaction(
+                Recovered::new_unchecked(user_transaction(), Address::ZERO),
+                Default::default(),
+            ));
+            block
+        }
+
+        fn id(block: &RpcBlock<Transaction>) -> BlockNumHash {
+            BlockNumHash { number: block.header.number, hash: block.header.hash }
+        }
+
+        /// The engine at block 20, with `attributes`' parent as its local-safe head.
+        fn state(attributes: &OpAttributesWithParent) -> EngineState {
+            TestEngineStateBuilder::new()
+                .with_unsafe_head(test_block_info(20))
+                .with_safe_head(attributes.parent)
+                .with_finalized_head(test_block_info(5))
+                .build()
+        }
+
+        fn denied(blocks: Vec<BlockNumHash>) -> DeniedBlocks {
+            DeniedBlocks::applied(blocks)
+        }
+
+        fn task(
+            client: EngineClient,
+            cfg: Arc<RollupConfig>,
+            attributes: &OpAttributesWithParent,
+            denied: DeniedBlocks,
+        ) -> ConsolidateTask {
+            ConsolidateTask::new(
+                Arc::new(client),
+                cfg,
+                ConsolidateInput::Attributes(Box::new(attributes.clone())),
+                Arc::new(NoopBlockSink),
+            )
+            .with_denied_blocks(denied)
+        }
+
+        /// An empty pre-Canyon payload at block 10 whose advertised hash survives decoding, and the
+        /// config pinning genesis to it so it needs no L1 info deposit.
+        fn payload_at_10(
+            parent: BlockNumHash,
+        ) -> (ExecutionPayloadEnvelopeV2, OpBlock, Arc<RollupConfig>) {
+            let mut block = Block::<OpTxEnvelope>::default();
+            block.header.number = 10;
+            block.header.parent_hash = parent.hash;
+            // V1 round trips restore Some(0); keep the advertised and decoded hashes identical.
+            block.header.base_fee_per_gas = Some(0);
+            let payload = ExecutionPayloadV1::from_block_slow(&block);
+            let decoded: OpBlock =
+                OpExecutionPayloadEnvelope::V1(payload.clone()).try_into_block().unwrap();
+            let mut cfg = RollupConfig::default();
+            cfg.genesis.l2 = BlockNumHash { number: 10, hash: decoded.header.hash_slow() };
+            let envelope = ExecutionPayloadEnvelopeV2 {
+                execution_payload: ExecutionPayloadFieldV2::V1(payload),
+                block_value: Default::default(),
+            };
+            (envelope, decoded, Arc::new(cfg))
+        }
+
+        fn forkchoice_with_payload_id() -> ForkchoiceUpdated {
+            ForkchoiceUpdated {
+                payload_status: PayloadStatus::from_status(PayloadStatusEnum::Valid),
+                payload_id: Some(PayloadId::new([1; 8])),
+            }
+        }
+
+        /// A denied block the engine has is not adopted: the deposits-only block is built on its
+        /// parent, made the head once validated, and read back, and the channel is flushed.
+        #[tokio::test]
+        async fn denied_block_is_replaced_with_the_deposits_only_block() {
+            let attributes = attributes();
+            let denied_block = denied_block(&attributes);
+            let (payload, replacement, cfg) = payload_at_10(attributes.parent.block_info.id());
+            let replacement_info =
+                L2BlockInfo::from_block_and_genesis(&replacement, &cfg.genesis).unwrap();
+            let mut state = state(&attributes);
+            let build_forkchoice = state
+                .sync_state
+                .apply_update(EngineSyncStateUpdate {
+                    unsafe_head: Some(attributes.parent),
+                    ..Default::default()
+                })
+                .create_forkchoice_state();
+            let head_forkchoice = state
+                .sync_state
+                .apply_update(EngineSyncStateUpdate {
+                    unsafe_head: Some(replacement_info),
+                    local_safe_head: Some(replacement_info),
+                    ..Default::default()
+                })
+                .create_forkchoice_state();
+            let (client, l1, l2) = test_engine_client(cfg.clone());
+            for _ in 0..2 {
+                l2.expect_block_by_number(10, Some(denied_block.clone()));
+            }
+            l2.expect_params(
+                "engine_forkchoiceUpdatedV2",
+                serde_json::json!([build_forkchoice, attributes.as_deposits_only().attributes]),
+                forkchoice_with_payload_id(),
+            );
+            l2.expect("engine_getPayloadV2", payload);
+            l2.expect("engine_newPayloadV2", PayloadStatus::from_status(PayloadStatusEnum::Valid));
+            l2.expect_forkchoice_updated(head_forkchoice, PayloadStatusEnum::Valid);
+            l2.expect_block_header_by_number(
+                10,
+                Some(crate::test_utils::test_rpc_block(&replacement)),
+            );
+            let task = task(client, cfg, &attributes, denied(vec![id(&denied_block)]));
+
+            let err = task.execute(&mut state).await.unwrap_err();
+
+            assert!(
+                matches!(
+                    err,
+                    ConsolidateTaskError::Denied(ReplaceDeniedError::Replaced { denied, replacement })
+                        if denied == id(&denied_block) && replacement == replacement_info.block_info.id()
+                ),
+                "{err:?}"
+            );
+            assert_eq!(err.severity(), EngineTaskErrorSeverity::Flush);
+            assert_eq!(state.sync_state.unsafe_head(), replacement_info);
+            assert_eq!(state.sync_state.local_safe_head(), replacement_info);
+            l1.assert_finished();
+            l2.assert_finished();
+        }
+
+        /// A replacement the engine does not validate is never made the head.
+        #[tokio::test]
+        async fn unvalidated_replacement_does_not_become_the_head() {
+            let attributes = attributes();
+            let denied_block = denied_block(&attributes);
+            let (payload, _, cfg) = payload_at_10(attributes.parent.block_info.id());
+            let mut state = state(&attributes);
+            let state_before = state;
+            let (client, l1, l2) = test_engine_client(cfg.clone());
+            for _ in 0..2 {
+                l2.expect_block_by_number(10, Some(denied_block.clone()));
+            }
+            l2.expect("engine_forkchoiceUpdatedV2", forkchoice_with_payload_id());
+            l2.expect("engine_getPayloadV2", payload);
+            l2.expect(
+                "engine_newPayloadV2",
+                PayloadStatus::from_status(PayloadStatusEnum::Syncing),
+            );
+            let task = task(client, cfg, &attributes, denied(vec![id(&denied_block)]));
+
+            let err = task.execute(&mut state).await.unwrap_err();
+
+            assert!(
+                matches!(err, ConsolidateTaskError::Denied(ReplaceDeniedError::NotValidated(_))),
+                "{err:?}"
+            );
+            assert_eq!(err.severity(), EngineTaskErrorSeverity::Temporary);
+            assert_eq!(state, state_before);
+            l1.assert_finished();
+            l2.assert_finished();
+        }
+
+        /// Re-deriving a replaced block, as after a restart, finds the deposits-only block where
+        /// the attributes produce a denied one: it is adopted as local-safe without a reorg, and
+        /// the channel is flushed.
+        #[tokio::test]
+        async fn rederived_denied_block_adopts_the_existing_replacement() {
+            let attributes = attributes();
+            let replacement = unsafe_block_matching(&attributes.as_deposits_only());
+            let (rebuilt_denied, rebuilt_block, _) =
+                payload_at_10(attributes.parent.block_info.id());
+            let rebuilt_denied_id =
+                BlockNumHash { number: 10, hash: rebuilt_block.header.hash_slow() };
+            let cfg = Arc::new(RollupConfig::default());
+            let replacement_info = block_info_of(&cfg, &replacement);
+            let mut state = state(&attributes);
+            let unsafe_head = state.sync_state.unsafe_head();
+            let expected = state.sync_state.apply_update(EngineSyncStateUpdate {
+                local_safe_head: Some(replacement_info),
+                ..Default::default()
+            });
+            let (client, l1, l2) = test_engine_client(cfg.clone());
+            l2.expect_block_by_number(10, Some(replacement.clone()));
+            l2.expect_params(
+                "engine_forkchoiceUpdatedV2",
+                serde_json::json!([
+                    state
+                        .sync_state
+                        .apply_update(EngineSyncStateUpdate {
+                            unsafe_head: Some(attributes.parent),
+                            ..Default::default()
+                        })
+                        .create_forkchoice_state(),
+                    attributes.attributes
+                ]),
+                forkchoice_with_payload_id(),
+            );
+            l2.expect("engine_getPayloadV2", rebuilt_denied);
+            l2.expect_block_by_number(10, Some(replacement.clone()));
+            l2.expect_forkchoice_updated(
+                expected.create_forkchoice_state(),
+                PayloadStatusEnum::Valid,
+            );
+            let task = task(client, cfg, &attributes, denied(vec![rebuilt_denied_id]));
+
+            let err = task.execute(&mut state).await.unwrap_err();
+
+            assert!(
+                matches!(
+                    err,
+                    ConsolidateTaskError::Denied(ReplaceDeniedError::Replaced { replacement, .. })
+                        if replacement == replacement_info.block_info.id()
+                ),
+                "{err:?}"
+            );
+            assert_eq!(state.sync_state, expected);
+            assert_eq!(state.sync_state.unsafe_head(), unsafe_head, "no reorg");
+            l1.assert_finished();
+            l2.assert_finished();
+        }
+
+        /// Until the verifier's denied blocks are known, no derived block is adopted.
+        #[tokio::test]
+        async fn unknown_denied_blocks_hold_derived_attributes() {
+            let attributes = attributes();
+            let cfg = Arc::new(RollupConfig::default());
+            let mut state = state(&attributes);
+            let state_before = state;
+            let (client, l1, l2) = test_engine_client(cfg.clone());
+            l2.expect_block_by_number(10, Some(denied_block(&attributes)));
+            let task = task(client, cfg, &attributes, DeniedBlocks::from_verifier(0).1);
+
+            let err = task.execute(&mut state).await.unwrap_err();
+
+            assert!(
+                matches!(err, ConsolidateTaskError::Denied(ReplaceDeniedError::Unknown(_))),
+                "{err:?}"
+            );
+            assert_eq!(err.severity(), EngineTaskErrorSeverity::AwaitDenials);
+            assert_eq!(state, state_before);
+            l1.assert_finished();
+            l2.assert_finished();
+        }
+
+        /// Attributes that do not build on the local-safe head were derived before it moved, and
+        /// are skipped without touching the engine.
+        #[tokio::test]
+        async fn attributes_off_the_local_safe_head_are_skipped() {
+            let attributes = attributes();
+            let cfg = Arc::new(RollupConfig::default());
+            let mut state = TestEngineStateBuilder::new()
+                .with_unsafe_head(test_block_info(20))
+                .with_safe_head(test_block_info(8))
+                .with_finalized_head(test_block_info(5))
+                .build();
+            let state_before = state;
+            let (client, l1, l2) = test_engine_client(cfg.clone());
+            let task = task(client, cfg, &attributes, DeniedBlocks::none());
+
+            let err = task.execute(&mut state).await.unwrap_err();
+
+            assert!(matches!(err, ConsolidateTaskError::StaleAttributes { .. }), "{err:?}");
+            assert_eq!(err.severity(), EngineTaskErrorSeverity::Skip);
+            assert_eq!(state, state_before);
+            l1.assert_finished();
+            l2.assert_finished();
+        }
     }
 }

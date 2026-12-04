@@ -4,7 +4,7 @@
 //! <https://github.com/ethereum-optimism/optimism/blob/34d5f66ade24bd1f3ce4ce7c0a6cfc1a6540eca1/packages/contracts-bedrock/src/L2/CrossL2Inbox.sol>
 
 use alloc::{vec, vec::Vec};
-use alloy_primitives::{Bytes, ChainId, Log, keccak256};
+use alloy_primitives::{B256, Bytes, ChainId, Log, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use derive_more::{AsRef, Constructor, From};
 use kona_genesis::Predeploys;
@@ -161,6 +161,22 @@ pub fn parse_log_to_executing_message(log: &Log) -> Option<ExecutingMessage> {
         .flatten()
 }
 
+/// The executing messages the `logs` of a block declare, each with the index of its declaring log
+/// among `logs`: its log index in the block when `logs` are all of the block's logs, in order.
+pub fn indexed_executing_messages<'a>(
+    logs: impl IntoIterator<Item = &'a Log>,
+) -> impl Iterator<Item = (u32, ExecutingMessage)> {
+    (0u32..)
+        .zip(logs)
+        .filter_map(|(index, log)| Some((index, parse_log_to_executing_message(log)?)))
+}
+
+/// The hash of the payload of the initiating message `log`, its topics and data, which an
+/// executing message names as its `payloadHash`.
+pub fn payload_hash(log: &Log) -> B256 {
+    keccak256(RawMessagePayload::from(log).as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, B256, LogData, U256};
@@ -238,5 +254,55 @@ mod tests {
         let mut iter = parse_logs_to_executing_msgs(logs.into_iter());
         assert_eq!(iter.next().unwrap().unwrap(), event);
         assert!(iter.next().unwrap().is_none());
+    }
+
+    fn executing_log(log_index: u64) -> (Log, ExecutingMessage) {
+        let identifier = MessageIdentifier {
+            origin: Address::repeat_byte(0x77),
+            blockNumber: U256::from(200),
+            logIndex: U256::from(log_index),
+            timestamp: U256::from(777777),
+            chainId: U256::from(12),
+        };
+        let event = ExecutingMessage { payloadHash: B256::repeat_byte(0x88), identifier };
+        let log = Log {
+            address: Predeploys::CROSS_L2_INBOX,
+            data: ExecutingMessage::encode_log_data(&event),
+        };
+        (log, event)
+    }
+
+    /// Each executing message is indexed by its log's position among all the logs, which counts
+    /// the logs that declare none.
+    #[test]
+    fn executing_messages_are_indexed_by_their_log_among_all_logs() {
+        let other = Log {
+            address: Address::repeat_byte(0x99),
+            data: LogData::new_unchecked(vec![B256::ZERO, B256::ZERO], Bytes::default()),
+        };
+        let (first_log, first) = executing_log(1);
+        let (second_log, second) = executing_log(2);
+        let logs = [other.clone(), first_log, other.clone(), other, second_log];
+
+        let indexed: Vec<_> = indexed_executing_messages(&logs).collect();
+
+        assert_eq!(indexed, vec![(1, first), (4, second)]);
+    }
+
+    /// The payload hash covers the topics, in order, then the data.
+    #[test]
+    fn the_payload_hash_covers_the_topics_then_the_data() {
+        let log = Log {
+            address: Address::repeat_byte(0x99),
+            data: LogData::new_unchecked(
+                vec![B256::repeat_byte(1), B256::repeat_byte(2)],
+                Bytes::from_static(&[3, 4]),
+            ),
+        };
+        let mut preimage = [1u8; 32].to_vec();
+        preimage.extend([2u8; 32]);
+        preimage.extend([3, 4]);
+
+        assert_eq!(payload_hash(&log), keccak256(preimage));
     }
 }

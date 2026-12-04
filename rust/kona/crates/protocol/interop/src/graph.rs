@@ -1,15 +1,14 @@
 //! Interop [`MessageGraph`].
 
 use crate::{
-    RawMessagePayload,
     errors::{MessageGraphError, MessageGraphResult},
-    message::{EnrichedExecutingMessage, parse_log_to_executing_message},
+    message::{EnrichedExecutingMessage, indexed_executing_messages, payload_hash},
     rules::MessageRules,
     traits::{InitiatingLogs, InteropProvider, LogCommitment},
 };
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 use alloy_consensus::{Header, Sealed};
-use alloy_primitives::{B256, Log, U256, keccak256};
+use alloy_primitives::{B256, Log, U256};
 use kona_genesis::{DependencySet, RollupConfig};
 use kona_registry::HashMap;
 use op_alloy_consensus::OpReceiptEnvelope;
@@ -107,22 +106,12 @@ where
 
         let mut messages = Vec::with_capacity(blocks.len());
         for (chain_id, BlockWithReceipts { header, receipts }) in blocks {
-            // Track the global log index across all receipts in the block so we can
-            // record each executing message's position, needed for cycle detection.
-            let mut global_log_index: u32 = 0;
-            for receipt in receipts.as_slice() {
-                for log in receipt.logs() {
-                    if let Some(exec_msg) = parse_log_to_executing_message(log) {
-                        messages.push(EnrichedExecutingMessage::new(
-                            exec_msg,
-                            *chain_id,
-                            header.timestamp,
-                            global_log_index,
-                        ));
-                    }
-                    global_log_index += 1;
-                }
-            }
+            // The index of each message's log among all logs of its block is its position,
+            // needed for cycle detection.
+            let logs = receipts.iter().flat_map(|receipt| receipt.logs());
+            messages.extend(indexed_executing_messages(logs).map(|(log_index, message)| {
+                EnrichedExecutingMessage::new(message, *chain_id, header.timestamp, log_index)
+            }));
         }
 
         info!(
@@ -131,6 +120,18 @@ where
             num_messages = messages.len(),
             "Derived message graph successfully",
         );
+        Self::new(messages, provider, rollup_configs, dependency_set, message_expiry_window)
+    }
+
+    /// The graph of the executing `messages` of a set of blocks, each with the chain, timestamp
+    /// and log index of its block, as [`Self::derive`] finds them in the blocks' receipts.
+    pub const fn new(
+        messages: Vec<EnrichedExecutingMessage>,
+        provider: &'a P,
+        rollup_configs: &'a HashMap<u64, RollupConfig>,
+        dependency_set: &'a DependencySet,
+        message_expiry_window: u64,
+    ) -> Self {
         Self {
             messages,
             provider,
@@ -321,9 +322,8 @@ where
                 }
 
                 // Validate that the message hash is correct.
-                let remote_message_hash = remote_message_hash.get_or_insert_with(|| {
-                    keccak256(RawMessagePayload::from(&*remote_log).as_ref())
-                });
+                let remote_message_hash =
+                    remote_message_hash.get_or_insert_with(|| payload_hash(remote_log));
                 if *remote_message_hash != message.inner.payloadHash {
                     return Err(MessageGraphError::InvalidMessageHash {
                         expected: message.inner.payloadHash,

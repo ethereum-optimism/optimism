@@ -53,6 +53,8 @@ just test-e2e-sysgo node node/common simple-kona
 
 - `just action-tests-interop`: Runs action tests for the interop client program.
 
+- `just action-tests-authority`: Runs the action tests in `authority/`, where per chain a kona-node and its op-reth follow lokahi. Set `RUST_BINARY_PATH_<NAME>` for kona-node, op-reth, lokahi and op-reth-test-engine, or `RUST_JIT_BUILD=1` to build them.
+
 ## Environment Variables
 
 When using `op-devstack` for testing, the following environment variables are set automatically by the justfile recipes:
