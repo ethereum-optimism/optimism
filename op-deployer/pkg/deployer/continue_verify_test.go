@@ -614,14 +614,18 @@ func TestVerifyContinuationDeployment(t *testing.T) {
 }
 
 func TestVerifyContinuationDeploymentPinsReadsToOneBlock(t *testing.T) {
-	fixture := newContinuationVerificationFixture(t, opcm.GameTypeSuperCannonKona)
-	require.NoError(t, fixture.verify(t))
+	for _, gameType := range []opcm.GameType{opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame} {
+		t.Run(fmt.Sprint(gameType), func(t *testing.T) {
+			fixture := newContinuationVerificationFixture(t, gameType)
+			require.NoError(t, fixture.verify(t))
 
-	require.Len(t, fixture.backend.headerBlocks, 2)
-	require.Nil(t, fixture.backend.headerBlocks[0])
-	require.Equal(t, fixture.backend.header.Number, fixture.backend.headerBlocks[1])
-	for _, blockNumber := range append(fixture.backend.callBlocks, fixture.backend.codeBlocks...) {
-		require.Equal(t, fixture.backend.header.Number, blockNumber)
+			require.Len(t, fixture.backend.headerBlocks, 2)
+			require.Nil(t, fixture.backend.headerBlocks[0])
+			require.Equal(t, fixture.backend.header.Number, fixture.backend.headerBlocks[1])
+			for _, blockNumber := range append(fixture.backend.callBlocks, fixture.backend.codeBlocks...) {
+				require.Equal(t, fixture.backend.header.Number, blockNumber)
+			}
+		})
 	}
 }
 

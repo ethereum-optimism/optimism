@@ -174,9 +174,10 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		timeTravelClock = clock.NewAdvancingClock()
 		l1Clock = timeTravelClock
 	}
-	zkInitialGame := zkIsInitialGame(cfg)
-	if zkInitialGame {
+	if cfg.ZKInitialGame {
 		cfg.DeployerOptions = append([]DeployerOption{withZKInitialGame}, cfg.DeployerOptions...)
+		// The world builder, the proposer and the challenger read the fixture's games from this list.
+		cfg.AddedGameTypes = []gameTypes.GameType{gameTypes.ZKDisputeGameType}
 	}
 	var l1EL *L1Geth
 	var l1CL *L1CLNode
@@ -193,7 +194,8 @@ func newSingleChainRuntimeWithConfig(t devtest.T, cfg PresetConfig, spec singleC
 		l2Batcher = startMinimalBatcher(t, keys, world.L2Network, l1EL, primary.CL, primary.EL, cfg.BatcherOptions...)
 	}
 
-	if !zkInitialGame {
+	// A chain deployed with ZK_DISPUTE_GAME has no game left for an OPCM upgrade to add.
+	if !cfg.ZKInitialGame {
 		applyMinimalGameTypeOptions(t, keys, world.L1Network, world.L2Network, l1EL, cfg.AddedGameTypes, cfg.RespectedGameTypes)
 	}
 

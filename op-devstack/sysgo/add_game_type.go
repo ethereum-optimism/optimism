@@ -2,7 +2,6 @@ package sysgo
 
 import (
 	"math/big"
-	"slices"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/devkeys"
 	gameTypes "github.com/ethereum-optimism/optimism/op-challenger/game/types"
@@ -205,16 +204,6 @@ func ZKDisputeGameConfigForRuntime() *opcm.ZKDisputeGameConfig {
 		MaxProveDuration:     259200,            // 3 days
 		ChallengerBond:       new(big.Int).Set(defaultZKChallengerBond),
 	}
-}
-
-// zkIsInitialGame reports whether ZK_DISPUTE_GAME is the only game type the fixture adds and the
-// only one it respects. The chain is then deployed with it, with no OPCM upgrade afterward.
-func zkIsInitialGame(cfg PresetConfig) bool {
-	onlyZK := func(types []gameTypes.GameType) bool {
-		isOther := func(gameType gameTypes.GameType) bool { return gameType != gameTypes.ZKDisputeGameType }
-		return len(types) > 0 && !slices.ContainsFunc(types, isOther)
-	}
-	return onlyZK(cfg.AddedGameTypes) && onlyZK(cfg.RespectedGameTypes)
 }
 
 // withZKInitialGame makes ZK_DISPUTE_GAME the respected game of the initial deployment. op-deployer

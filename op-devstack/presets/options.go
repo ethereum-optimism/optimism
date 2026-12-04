@@ -272,6 +272,19 @@ func WithRespectedGameTypeOverride(gameType gameTypes.GameType) Option {
 	}
 }
 
+// WithZKInitialGame deploys the chain with ZK_DISPUTE_GAME as its respected game, where
+// WithGameTypeAdded installs a game with an OPCM upgrade after the deployment. op-deployer runs
+// the StandardValidator on such a deployment, so a deployer option that sets a non-standard
+// value, such as a short proof maturity delay, fails the setup.
+func WithZKInitialGame() Option {
+	return option{
+		kinds: optionKindZKInitialGame,
+		applyFn: func(cfg *sysgo.PresetConfig) {
+			cfg.ZKInitialGame = true
+		},
+	}
+}
+
 func WithTimeTravelEnabled() Option {
 	return option{
 		kinds: optionKindTimeTravel,
