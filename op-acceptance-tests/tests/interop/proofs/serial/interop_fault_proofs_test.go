@@ -19,7 +19,9 @@ func TestInteropFaultProofs(gt *testing.T) {
 
 func TestInteropFaultProofs_PreForkActivation(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewSimpleInterop(t, presets.WithSuggestedLagoonActivationOffset(365*24*60*60))
+	// No filter: with one, op-reth rejects cross-chain txs before Lagoon activates.
+	sys := presets.NewSimpleInterop(t, presets.WithSuggestedLagoonActivationOffset(365*24*60*60),
+		presets.WithoutInteropFilter())
 	sfp.RunPreForkActivationTest(t, sys)
 }
 
@@ -77,7 +79,8 @@ func TestInteropFaultProofs_VariedBlockTimes_FasterChainB(gt *testing.T) {
 
 func TestInteropFaultProofs_InvalidBlock(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewSimpleInterop(t)
+	// Passthrough lets the invalid executing message into the txpool and a block.
+	sys := presets.NewSimpleInterop(t, presets.WithInteropFilterPassthrough())
 	sfp.RunInvalidBlockTest(t, sys, proofRunners()...)
 }
 
@@ -149,7 +152,8 @@ func TestInteropFaultProofs_CycleReplacementPreservesAcyclicPrerequisite(gt *tes
 
 func TestInteropFaultProofs_DepositMessage_InvalidExecution(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewSimpleInterop(t)
+	// Passthrough lets the invalid executing message into the txpool and a block.
+	sys := presets.NewSimpleInterop(t, presets.WithInteropFilterPassthrough())
 	sfp.RunDepositMessageInvalidExecutionTest(t, sys, proofRunners()...)
 }
 
