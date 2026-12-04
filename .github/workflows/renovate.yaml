@@ -17,7 +17,7 @@ on:
 jobs:
   renovate:
     if: github.repository == 'ethereum-optimism/optimism'
-    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@6e7f689a68004a095366844b0baa07275c3838ec
+    uses: ethereum-optimism/factory/.github/workflows/renovate.yaml@00f27a02f5112da201a1ad4491f3d7379fb0bbc5
     permissions:
       contents: read
       id-token: write

@@ -14,6 +14,10 @@ pub enum InvalidCrossTx {
     /// Rejected because failsafe mode is active — all interop txs are blocked.
     #[error("interop failsafe is active")]
     FailsafeEnabled,
+    /// Declares more accesses than
+    /// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES).
+    #[error("more than {} interop access entries", crate::interop_filter::MAX_ACCESS_ENTRIES)]
+    TooManyAccessEntries,
 }
 
 impl InvalidCrossTx {
@@ -25,7 +29,7 @@ impl InvalidCrossTx {
     /// interop filter cannot drain the pool. Failsafe is handled by the whole-pool eviction.
     pub const fn is_definitive_invalid(&self) -> bool {
         match self {
-            Self::CrossChainTxPreInterop => true,
+            Self::CrossChainTxPreInterop | Self::TooManyAccessEntries => true,
             Self::ValidationError(err) => err.is_definitive_invalid(),
             Self::FailsafeEnabled => false,
         }
@@ -36,7 +40,8 @@ impl PoolTransactionError for InvalidCrossTx {
     fn is_bad_transaction(&self) -> bool {
         match self {
             Self::CrossChainTxPreInterop => true,
-            Self::ValidationError(_) | Self::FailsafeEnabled => false,
+            // A local limit that peers may set differently.
+            Self::ValidationError(_) | Self::FailsafeEnabled | Self::TooManyAccessEntries => false,
         }
     }
 
@@ -95,11 +100,13 @@ mod tests {
         false
     )]
     #[case::pre_interop(InvalidCrossTx::CrossChainTxPreInterop, true, true)]
+    #[case::too_many_entries(InvalidCrossTx::TooManyAccessEntries, true, false)]
     #[case::outer_failsafe(InvalidCrossTx::FailsafeEnabled, false, false)]
     #[case::quorum_not_reached(
         InvalidCrossTx::ValidationError(InteropTxValidatorError::QuorumNotReached {
             received: 1,
             required: 2,
+            cause: crate::interop_filter::NoQuorumCause::FilterUnavailable,
         }),
         false,
         false

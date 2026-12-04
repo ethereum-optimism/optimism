@@ -26,7 +26,6 @@ pub(crate) struct TestNetwork {
     /// Sends gossip commands, such as dialing a peer, to the network actor.
     pub(super) gossip_command_tx: GossipCommandSender,
     /// Sends unsafe payloads to the network actor to gossip, as the admin API does.
-    #[allow(dead_code)]
     pub(super) admin_rpc_tx: mpsc::Sender<OpExecutionPayloadEnvelope>,
     /// Payloads sent here are signed with this node's key and gossiped.
     pub(super) gossip_payload_tx: mpsc::Sender<OpExecutionPayloadEnvelope>,

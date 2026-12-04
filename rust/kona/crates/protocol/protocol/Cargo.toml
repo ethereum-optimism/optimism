@@ -28,11 +28,9 @@ op-alloy-rpc-types-engine.workspace = true
 # Alloy
 alloy-primitives = { workspace = true, features = ["map"] }
 alloy-rlp.workspace = true
-alloy-hardforks.workspace = true
 alloy-eips.workspace = true
 alloy-consensus.workspace = true
 alloy-rpc-types-eth.workspace = true
-alloy-rpc-types-engine.workspace = true
 
 # Misc
 tracing.workspace = true
@@ -51,7 +49,6 @@ arbitrary = { workspace = true, features = ["derive"], optional = true }
 
 # `serde` feature
 serde = { workspace = true, optional = true }
-alloy-serde = { workspace = true, optional = true }
 
 # `test-utils` feature
 spin = { workspace = true, optional = true }
@@ -66,7 +63,6 @@ rand = { workspace = true, features = ["std", "std_rng"] }
 rstest.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
-alloy-sol-types.workspace = true
 tokio = { workspace = true, features = ["full"] }
 arbitrary = { workspace = true, features = ["derive"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
@@ -84,9 +80,7 @@ std = [
 	"alloy-eips/std",
 	"alloy-primitives/std",
 	"alloy-rlp/std",
-	"alloy-rpc-types-engine/std",
 	"alloy-rpc-types-eth/std",
-	"alloy-serde?/std",
 	"brotli-decompressor/std",
 	"derive_more/std",
 	"kona-genesis/std",
@@ -108,9 +102,7 @@ arbitrary = [
 	"alloy-eips/arbitrary",
 	"alloy-primitives/arbitrary",
 	"alloy-primitives/rand",
-	"alloy-rpc-types-engine/arbitrary",
 	"alloy-rpc-types-eth/arbitrary",
-	"alloy-serde?/arbitrary",
 	"dep:arbitrary",
 	"kona-genesis/arbitrary",
 	"op-alloy-consensus/arbitrary",
@@ -121,12 +113,9 @@ arbitrary = [
 serde = [
 	"alloy-consensus/serde",
 	"alloy-eips/serde",
-	"alloy-hardforks/serde",
 	"alloy-op-hardforks/serde",
 	"alloy-primitives/serde",
-	"alloy-rpc-types-engine/serde",
 	"alloy-rpc-types-eth/serde",
-	"dep:alloy-serde",
 	"dep:serde",
 	"kona-genesis/serde",
 	"op-alloy-consensus/serde",

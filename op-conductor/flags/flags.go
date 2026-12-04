@@ -77,6 +77,12 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_HEARTBEAT_TIMEOUT"),
 		Value:   1000 * time.Millisecond,
 	}
+	RaftElectionTimeout = &cli.DurationFlag{
+		Name:    "raft.election-timeout",
+		Usage:   "Time a candidate waits for votes before starting a new election. Must be at least --raft.heartbeat-timeout.",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RAFT_ELECTION_TIMEOUT"),
+		Value:   time.Second,
+	}
 	RaftLeaderLeaseTimeout = &cli.DurationFlag{
 		Name:    "raft.lease-timeout",
 		Usage:   "Leader lease timeout",
@@ -231,6 +237,9 @@ var requiredFlags = []cli.Flag{
 	ConsensusPort,
 	RaftServerID,
 	RaftStorageDir,
+}
+
+var requiredSequencerFlags = []cli.Flag{
 	NodeRPC,
 	ExecutionRPC,
 	HealthCheckInterval,
@@ -250,6 +259,7 @@ var optionalFlags = []cli.Flag{
 	RaftSnapshotThreshold,
 	RaftTrailingLogs,
 	RaftHeartbeatTimeout,
+	RaftElectionTimeout,
 	RaftLeaderLeaseTimeout,
 	RollupBoostEnabled,
 	RollupBoostHealthcheckTimeout,
@@ -273,13 +283,30 @@ func init() {
 	optionalFlags = append(optionalFlags, deprecatedFlags...)
 	optionalFlags = append(optionalFlags, RollupBoostWsURL)
 	optionalFlags = append(optionalFlags, WebsocketServerPort)
-	Flags = append(requiredFlags, optionalFlags...)
+	Flags = append(Flags, requiredFlags...)
+	Flags = append(Flags, requiredSequencerFlags...)
+	Flags = append(Flags, optionalFlags...)
 }
 
 var Flags []cli.Flag
 
 func CheckRequired(ctx *cli.Context) error {
-	for _, f := range requiredFlags {
+	if err := CheckRequiredConsensus(ctx); err != nil {
+		return err
+	}
+	return CheckRequiredSequencer(ctx)
+}
+
+func CheckRequiredConsensus(ctx *cli.Context) error {
+	return checkRequired(ctx, requiredFlags)
+}
+
+func CheckRequiredSequencer(ctx *cli.Context) error {
+	return checkRequired(ctx, requiredSequencerFlags)
+}
+
+func checkRequired(ctx *cli.Context, flags []cli.Flag) error {
+	for _, f := range flags {
 		if !ctx.IsSet(f.Names()[0]) {
 			return fmt.Errorf("flag %s is required", f.Names()[0])
 		}

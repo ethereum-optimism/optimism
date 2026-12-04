@@ -1,10 +1,14 @@
 use super::*;
-use crate::flags::GlobalArgs;
+use crate::{
+    cli::{Cli, Commands},
+    flags::GlobalArgs,
+};
 use anyhow::anyhow;
 use clap::Parser;
-use kona_genesis::{HardForkConfig, RollupConfig};
+use kona_genesis::{ForkOrderError, HardForkConfig, OP_SEPOLIA_CHAIN_ID, RollupConfig};
 use kona_node_service::NodeMode;
 use kona_registry::{DEPENDENCY_SETS, ROLLUP_CONFIGS};
+use rstest::rstest;
 
 #[derive(Debug)]
 struct MockError {
@@ -198,6 +202,111 @@ fn an_unknown_chain_with_lagoon_scheduled_needs_the_flag() {
 
     let cfg = RollupConfig { hardforks: HardForkConfig::default(), ..cfg };
     assert!(NodeCommand::default().load_dependency_set(&cfg).unwrap().is_none());
+}
+
+/// OP Sepolia's registry config without Karst and Lagoon: a rollup config that predates Karst,
+/// for an operator to schedule it with an override.
+fn config_without_karst() -> RollupConfig {
+    let registry_cfg = &ROLLUP_CONFIGS[&OP_SEPOLIA_CHAIN_ID];
+    RollupConfig {
+        hardforks: HardForkConfig { karst_time: None, lagoon_time: None, ..registry_cfg.hardforks },
+        ..registry_cfg.clone()
+    }
+}
+
+/// Parses the full CLI with `flags` placed before the `node` subcommand or after it.
+fn parse_cli(rollup_config: &str, flags: &[&str], before_node: bool) -> Result<Cli, clap::Error> {
+    let (before, after): (&[&str], &[&str]) = if before_node { (flags, &[]) } else { (&[], flags) };
+    let args = std::iter::once("kona-node")
+        .chain(before.iter().copied())
+        .chain(["node", "--rollup-cfg", rollup_config])
+        .chain(default_flags().iter().copied())
+        .chain(after.iter().copied());
+    Cli::try_parse_from(args)
+}
+
+/// Writes `cfg` to a rollup config file and loads it through the full CLI with `flags`, as the
+/// node does at startup.
+fn l2_config_from_cli(
+    cfg: &RollupConfig,
+    flags: &[&str],
+    before_node: bool,
+) -> anyhow::Result<RollupConfig> {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(&mut file, cfg).unwrap();
+
+    let cli = parse_cli(file.path().to_str().unwrap(), flags, before_node).unwrap();
+    let Commands::Node(node) = &cli.subcommand;
+    node.get_l2_config(&cli.global)
+}
+
+/// A fork override schedules a fork that the rollup config does not, under kona-node's name
+/// and op-node's, before or after the `node` subcommand.
+#[rstest]
+#[case::kona_name_after_node("--karst-override", false)]
+#[case::kona_name_before_node("--karst-override", true)]
+#[case::op_node_name_after_node("--override.karst", false)]
+#[case::op_node_name_before_node("--override.karst", true)]
+fn a_fork_override_schedules_the_fork(#[case] flag: &str, #[case] before_node: bool) {
+    let base = config_without_karst();
+    let karst_time = base.hardforks.jovian_time.expect("OP Sepolia schedules Jovian") + 1_000_000;
+
+    let cfg = l2_config_from_cli(&base, &[flag, &karst_time.to_string()], before_node).unwrap();
+
+    assert_eq!(cfg.hardforks, HardForkConfig { karst_time: Some(karst_time), ..base.hardforks });
+    assert!(cfg.is_karst_active(karst_time));
+    assert!(!cfg.is_karst_active(karst_time - 1));
+}
+
+/// `--override.keep-karst-upgrade-gas` takes op-node's bool forms: given alone it means true,
+/// including just before the `node` subcommand.
+#[rstest]
+#[case::bare_after_node("--override.keep-karst-upgrade-gas", false, true)]
+#[case::bare_before_node("--override.keep-karst-upgrade-gas", true, true)]
+#[case::op_node_true("--override.keep-karst-upgrade-gas=true", false, true)]
+#[case::op_node_false("--override.keep-karst-upgrade-gas=false", false, false)]
+#[case::op_node_numeric("--override.keep-karst-upgrade-gas=1", false, true)]
+#[case::kona_name("--keep-karst-upgrade-gas-override=true", false, true)]
+fn the_keep_karst_upgrade_gas_override_is_applied(
+    #[case] flag: &str,
+    #[case] before_node: bool,
+    #[case] expected: bool,
+) {
+    let mut base = config_without_karst();
+    base.hardforks.keep_karst_upgrade_gas = !expected;
+
+    let cfg = l2_config_from_cli(&base, &[flag], before_node).unwrap();
+
+    assert_eq!(cfg.hardforks.keep_karst_upgrade_gas, expected);
+}
+
+/// As with op-node's bool flag, the value must be joined with `=`, so the flag never takes the
+/// argument that follows it.
+#[test]
+fn the_keep_karst_upgrade_gas_override_takes_no_separate_value() {
+    let err = parse_cli("rollup.json", &["--keep-karst-upgrade-gas-override", "true"], false)
+        .unwrap_err();
+
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument, "{err}");
+}
+
+/// An override that schedules a fork before its predecessor fails startup, as it does in op-node.
+#[test]
+fn an_override_that_misorders_the_forks_fails_startup() {
+    let base = config_without_karst();
+    let jovian_time = base.hardforks.jovian_time.expect("OP Sepolia schedules Jovian");
+
+    let err =
+        l2_config_from_cli(&base, &["--override.karst", &(jovian_time - 1).to_string()], false)
+            .unwrap_err();
+
+    assert!(
+        matches!(
+            err.downcast_ref::<ForkOrderError>(),
+            Some(ForkOrderError::PriorForkLater { fork: "karst", prior: "jovian", .. })
+        ),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]

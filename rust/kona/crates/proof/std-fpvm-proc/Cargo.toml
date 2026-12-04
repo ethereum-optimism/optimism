@@ -20,7 +20,6 @@ kona-std-fpvm.workspace = true
 
 # Proc Macros
 quote.workspace = true
-proc-macro2.workspace = true
 syn = { workspace = true, features = ["full"] }
 
 [package.metadata.cargo-udeps.ignore]

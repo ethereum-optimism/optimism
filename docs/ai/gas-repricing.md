@@ -155,6 +155,7 @@ op-node and kona must agree on each item in this section.
 | Blob base fee (`op-service/eth/block_info.go`) | L1 | Copied schedule | The fee uses `eip4844.CalcBlobFee` and the chain config. An old blob schedule gives a wrong fee. |
 | L1 cost formulas (`op-core/fees/fees.go`) | L1 | Copied schedule | The formulas use 4 and 16 gas for each calldata byte and ignore the L1 calldata floor. They must match `op-revm` and `GasPriceOracle`. |
 | Operator fee and DA footprint (`op-core/fees/fees.go`, `op-core/fees/dafootprint.go`) | L2 | Gas-scaled formula | The operator fee scales with gas used. The DA footprint competes with the block gas limit. |
+| RPC response size limits `DefaultMaxResponseSize` and `MaxReceiptsResponseSize` (`op-service/client/rpc.go`) | Both | Limit bound | A cheaper `LOG` or a higher gas limit than the doc comments assume lets anyone fill a block whose receipts a client can no longer fetch: op-node's derivation stops, and op-challenger's keccak fetcher (256 MiB default, about 270M L1 gas) can't check large preimage proposals. |
 
 ## Deployment-only code
 

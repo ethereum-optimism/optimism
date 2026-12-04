@@ -2427,12 +2427,6 @@ impl Proposer {
         }
     }
 
-    /// Returns the loaded program ELFs for `prestate`, if present in the
-    /// cache. The defend path proves with these.
-    pub async fn prestate_programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
-        self.prestates.programs(prestate).await
-    }
-
     /// Operator fee caps applied to every submitted transaction.
     const fn fee_caps_for(config: &ProposerConfig) -> FeeCaps {
         FeeCaps {
@@ -3175,13 +3169,13 @@ impl Proposer {
 
     /// Resolves an in-flight creation left by a confirmation timeout.
     ///
-    /// Looks the recorded uuid up on the factory first ([`Self::try_adopt_recorded_uuid`]).
-    /// Otherwise consult the signer's pool: while the pending transaction
-    /// count exceeds the latest, something of ours is still floating and
-    /// may land, so the record is kept and proposals stay held. Once the
-    /// pool drains, nothing of ours can land anymore - the original was
-    /// mined (the lookup above adopts it) or dropped - so the record
-    /// clears and normal proposals resume on the next tick.
+    /// Reads the signer's pool, then looks the recorded uuid up on the factory
+    /// ([`Self::try_adopt_recorded_uuid`]); in that order, a create mined between the two
+    /// reads shows in the lookup. With the uuid free, the pool read decides: while the
+    /// pending transaction count exceeds the latest, something of ours is still floating and
+    /// may land, so the record is kept and proposals stay held. Once the pool has drained,
+    /// nothing of ours can land anymore - the original was mined (the lookup adopts it) or
+    /// dropped - so the record clears and normal proposals resume on the next tick.
     ///
     /// The pool view is this node's: a transaction evicted here but alive
     /// in another pool can land after the clear. That residual re-creates
@@ -3193,11 +3187,11 @@ impl Proposer {
             return Ok(());
         };
 
+        let nonces = self.l1_view.nonce_state(self.proposer_address).await?;
         if self.try_adopt_recorded_uuid(&record).await? {
             return Ok(());
         }
 
-        let nonces = self.l1_view.nonce_state(self.proposer_address).await?;
         if nonces.pending > nonces.latest {
             tracing::info!(
                 sequence_number = record.sequence_number,
@@ -5053,9 +5047,9 @@ impl PrestateCache {
         }
     }
 
-    /// The loaded programs for `prestate`, if present. The defend path
-    /// proves with these.
-    pub async fn programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
+    /// Test-only: the loaded programs for `prestate`, if present.
+    #[cfg(test)]
+    pub(crate) async fn programs(&self, prestate: B256) -> Option<Arc<PrestatePrograms>> {
         self.programs.read().await.get(&prestate).map(|entry| entry.programs.clone())
     }
 
@@ -5420,6 +5414,8 @@ mod tests {
         claim_preflight: Option<(U256, WithdrawalState)>,
         init_bond: U256,
         game_by_uuid: Address,
+        /// Game the uuid lookup returns once the pool has been read, in place of `game_by_uuid`.
+        game_by_uuid_after_pool_read: Option<Address>,
         proof_inputs: ProofInputs,
         proof_standing: GameStanding,
         latest_l1_timestamp: u64,
@@ -5502,6 +5498,7 @@ mod tests {
                 claim_preflight: None,
                 init_bond: U256::ZERO,
                 game_by_uuid: Address::ZERO,
+                game_by_uuid_after_pool_read: None,
                 proof_inputs: ProofInputs::default(),
                 proof_standing: GameStanding { blacklisted: false, retired: false },
                 latest_l1_timestamp: 1_000,
@@ -5732,7 +5729,9 @@ mod tests {
             _extra_data: Vec<u8>,
         ) -> anyhow::Result<Address> {
             self.record("game_by_uuid");
-            Ok(self.game_by_uuid)
+            let landed =
+                self.game_by_uuid_after_pool_read.filter(|_| self.calls().contains(&"nonce_state"));
+            Ok(landed.unwrap_or(self.game_by_uuid))
         }
 
         async fn game_creator(&self, _game: Address) -> anyhow::Result<Address> {
@@ -8645,6 +8644,48 @@ mod tests {
             assert_eq!(error.is_revert(), !should_retain);
             assert_eq!(proposer.in_flight_creation.lock().await.is_some(), should_retain);
         }
+    }
+
+    /// Pins that a create already mined when the pool reads as drained is adopted.
+    #[tokio::test]
+    async fn create_mined_as_the_pool_drains_is_adopted() {
+        let game = Address::repeat_byte(0x88);
+        let mut proposer = test_proposer().await;
+        proposer.l1_view = Arc::new(RecordingL1View {
+            game_by_uuid_after_pool_read: Some(game),
+            game_creator: Some(TEST_SIGNER),
+            ..Default::default()
+        });
+        *proposer.in_flight_creation.lock().await = Some(InFlightCreation {
+            root_claim: B256::repeat_byte(0x11),
+            extra_data: vec![0x22],
+            sequence_number: 100,
+            parent_game_index: u32::MAX,
+        });
+
+        proposer.resolve_in_flight_creation().await.unwrap();
+
+        let guard = proposer.creation_guard.lock().await.clone();
+        assert_eq!(guard.map(|guard| (guard.address, guard.sequence_number)), Some((game, 100)));
+        assert!(proposer.in_flight_creation.lock().await.is_none());
+    }
+
+    /// Pins that the pool is read first, and that a failed read bubbles and keeps the record.
+    #[tokio::test]
+    async fn failed_pool_read_keeps_the_in_flight_record() {
+        let mut proposer = test_proposer().await;
+        let view = Arc::new(RecordingL1View { fail_on: Some("nonce_state"), ..Default::default() });
+        proposer.l1_view = view.clone();
+        *proposer.in_flight_creation.lock().await = Some(InFlightCreation {
+            root_claim: B256::repeat_byte(0x11),
+            extra_data: vec![0x22],
+            sequence_number: 100,
+            parent_game_index: u32::MAX,
+        });
+
+        assert!(proposer.resolve_in_flight_creation().await.is_err());
+        assert!(proposer.in_flight_creation.lock().await.is_some());
+        assert_eq!(view.calls(), vec!["nonce_state"]);
     }
 
     #[tokio::test]

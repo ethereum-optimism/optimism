@@ -804,11 +804,17 @@ mod tests {
         assert_eq!(state, state_before);
     }
 
-    /// Scenario 3c: `F = 5`, `CS = LS = 12`, `U = 20`, and `CS' = 8`, `LS' = 10` on another chain.
-    /// kona doesn't ask the execution layer, and no label changes.
+    /// Scenario 3c, during the execution layer's first sync (`first_sync`) or after a later
+    /// `SYNCING` answer (`syncing_after_first_sync`): `F = 5`, `CS = LS = 12`, `U = 20`, and
+    /// `CS' = 8`, `LS' = 10` on another chain. kona doesn't ask the execution layer, and no label
+    /// changes.
+    #[rstest::rstest]
+    #[case::first_sync(false)]
+    #[case::syncing_after_first_sync(true)]
     #[tokio::test]
-    async fn source_behind_is_not_judged_against_a_syncing_el() {
+    async fn source_behind_is_not_judged_against_a_syncing_el(#[case] el_sync_finished: bool) {
         let mut state = engine_state_with_safe_labels(12, 12);
+        state.el_sync_finished = el_sync_finished;
         state.el_applied_last_forkchoice = false;
         let state_before = state;
 
@@ -1010,16 +1016,12 @@ mod tests {
     }
 
     /// Scenario 1a: `F = 5`, `CS = LS = 15`, `U = 20`, `LS'` is `U`, and `CS'` is 15
-    /// (`at_safe_label`) or 12 (`behind_safe_label`). `LS = 20`, and `CS` stays 15 without a
-    /// lookup.
+    /// (`at_safe_label`) or 12 (`behind_safe_label`). `LS = 20`, and `CS` stays 15.
     #[rstest::rstest]
-    #[case::at_safe_label(15, no_lookup)]
-    #[case::behind_safe_label(12, no_lookup)]
+    #[case::at_safe_label(15)]
+    #[case::behind_safe_label(12)]
     #[tokio::test]
-    async fn source_heads_at_the_unsafe_head_keep_the_safe_label(
-        #[case] cross_safe_number: u64,
-        #[case] expect_cross_safe_lookup: fn(&RpcMock),
-    ) {
+    async fn source_heads_at_the_unsafe_head_keep_the_safe_label(#[case] cross_safe_number: u64) {
         let local_safe = engine_chain_block(20);
         let mut state = engine_state_with_safe_labels(15, 15);
         let expected = state.sync_state.apply_update(EngineSyncStateUpdate {
@@ -1029,7 +1031,6 @@ mod tests {
         });
 
         run_followed(&mut state, local_safe, engine_chain_block(cross_safe_number), |l2| {
-            expect_cross_safe_lookup(l2);
             l2.expect_forkchoice_updated(
                 expected.create_forkchoice_state(),
                 PayloadStatusEnum::Valid,
@@ -1040,9 +1041,6 @@ mod tests {
 
         assert_eq!(state.sync_state, expected);
     }
-
-    /// A cross-safe head at one of the engine's labels is not looked up.
-    const fn no_lookup(_: &RpcMock) {}
 
     fn expect_invalid_forkchoice_state(l2: &RpcMock) {
         l2.expect_error_code(

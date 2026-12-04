@@ -347,7 +347,7 @@ jobs:
           path: <<parameters.directory>>/target/nextest/default/junit.xml
           destination: junit
           when: always
-      # A retried flake (e.g. the eth69 teardown SIGSEGV, #20973) passes on rerun and
+      # A retried flake (e.g. the eth71 teardown SIGSEGV, #20973) passes on rerun and
       # leaves the job GREEN, so nothing else surfaces it — CircleCI does not parse
       # nextest's <flakyFailure> element, so store_test_results/Insights stay blind. Detect
       # it ourselves and ping Slack. Every occurrence is a rare, precious data point (the

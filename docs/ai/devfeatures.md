@@ -118,16 +118,6 @@ Super-root migration has no parallel hardfork timestamp, and it is default-on in
 - SuperRootGamesMigration is **default-on**: `IsDevFeatureEnabled` / `isDevFeatureEnabled` return `true` for it regardless of the bitmap.
 - **#21662** tracks removing the SuperRootGamesMigration flag and its remaining scaffolding.
 
-## SP1 verifier selection (not dev-feature gated)
-
-ZK implementations are not behind a dev feature. Every implementations deploy includes `ZKDisputeGame` and `SP1PlonkAdapter`, so it always needs a raw SP1 verifier. Deploying them never enables ZK on a chain; that takes an `upgrade()`/`migrate()` game config, or op-deployer's `dangerousAdditionalDisputeGames` on a custom intent.
-
-- Selection applies only when implementations are deployed. With a predeployed OPCM (`opcmAddress` set), `ValidateInputs` rejects `sp1Verifier`.
-- An explicit `--sp1-verifier-address` (bootstrap) or `globalDeployOverrides.sp1Verifier` (apply) always wins. Otherwise live deploys on Ethereum mainnet and Sepolia use `standard.SP1VerifierFor` (`op-deployer/pkg/deployer/standard/standard.go`), so bootstrap and apply cannot drift. On any other L1, op-deployer errors and asks for the verifier; `DeployImplementations` itself reverts without a verifier contract.
-- A generated genesis contains no release verifier, so a genesis apply needs `sp1Verifier` unless the caller sets `ApplyPipelineOpts.DeployMockSP1Verifier` (CLI: `apply --deploy-mock-sp1-verifier`): op-deployer then puts the accept-all `MockSP1Verifier` test artifact into the genesis state (sysgo, op-e2e). The flag also works on a live L1 without a release verifier, such as a local Anvil, and `bootstrap implementations` takes it too. op-deployer refuses it, for every deployment target, on an L1 chain ID that has one. Tests on a live L1 can also deploy it with `testutil.DeployMockSP1Verifier`.
-- `op-deployer/pkg/deployer/standard/sp1-verifier.json` records, per chain, the `VERIFIER_HASH()` of that verifier, the PLONK circuit it accepts proofs for; `standard.SP1VerifierHashFor` reads it. `TestApplyDefaultsSP1VerifierOnSepolia` holds it to the chain, `VerifyOPCM` re-checks it at release, and `op-zk-proposer`'s release-pin test holds the linked sp1-sdk to it, so bumping sp1-sdk to a new circuit fails CI until the address and the file move together. The proposer also derives the hash from its SDK at runtime and pauses creation and skips proving for any adapter whose verifier hash differs.
-- A verifier op-deployer passed is recorded in deployment state (`State.SP1Verifier`) and never written back into intent. A resumed deployment reuses the recorded address rather than re-resolving the default, so upgrading op-deployer mid-deployment cannot swap the verifier under a chain.
-
 ## File index
 
 | Concern | Path |

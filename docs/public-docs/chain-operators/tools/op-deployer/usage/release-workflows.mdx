@@ -125,16 +125,16 @@ branch. Once it merges, cherry-pick the OP Deployer changes to `develop`.
 ### Step 5: Tag the Release
 
 The OP Deployer minor version tracks the contracts major version: contracts `vX.0.0` pairs with `op-deployer/v0.X.0`.
-Check that CI is green on the head of the proposal branch, in particular the CircleCI `contracts-bedrock-build` job. Then tag
-that commit and push the tag:
+Check that the required CircleCI checks, `ci-gate-proposals` and `required-contracts-ci`, are green on the head of the
+proposal branch. Then tag that commit and push the tag:
 
 ```shell
 git tag -a op-deployer/v0.X.0-rc.n -m "op-deployer/v0.X.0-rc.n"
 git push origin op-deployer/v0.X.0-rc.n
 ```
 
-The tag triggers the CircleCI `release` workflow, which publishes the docker images, and the `release-op-deployer`
-GitHub Actions workflow, which attaches the binaries to a draft GitHub release and marks a release candidate as a
+The tag triggers two GitHub Actions workflows: `Build images`, which publishes the docker images, and
+`release-op-deployer`, which attaches the binaries to a draft GitHub release and marks a release candidate as a
 pre-release. Wait for both to finish, then add the release notes and [publish the draft](#publish-a-release). Announce
 the release in `#proj-op-deployer` and `#solutions`.
 

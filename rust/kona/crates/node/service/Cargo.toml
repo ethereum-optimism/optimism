@@ -45,7 +45,6 @@ alloy-transport-http = { workspace = true, features = ["reqwest", "reqwest-rustl
 # op-alloy
 op-alloy-network.workspace = true
 op-alloy-rpc-types-engine = { workspace = true, features = ["std"] }
-op-alloy-provider.workspace = true
 
 # general
 url.workspace = true

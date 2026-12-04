@@ -18,7 +18,7 @@ use kona_sp1_host_utils::metrics::MetricsListen;
 use kona_sp1_super_range_executor::HostInputs;
 use url::Url;
 
-use crate::artifact::ArtifactConfig;
+use crate::artifact::{ArtifactConfig, RANGE_ARTIFACT_SUFFIX};
 
 const ENV_PREFIX: &str = "KONA_ZKVM_CANARY_";
 pub(crate) const MAX_SPAN_LENGTH: u64 = 1800;
@@ -172,11 +172,14 @@ impl CanaryConfig {
         )?;
 
         let artifact_url = parse_artifact_url(values, mode)?;
-        let artifact = ArtifactConfig {
-            url: artifact_url,
-            fetch_timeout: Duration::from_secs(artifact_request_timeout_seconds.get()),
-            allow_file: mode == ServiceMode::Once,
-        };
+        let artifact = ArtifactConfig::new(
+            artifact_url,
+            Duration::from_secs(artifact_request_timeout_seconds.get()),
+            mode == ServiceMode::Once,
+        )
+        .ok_or_else(|| {
+            anyhow!("{} must name a {RANGE_ARTIFACT_SUFFIX} file", env_name("PRESTATES_URL"))
+        })?;
 
         let metrics_listen = parse_or(values, "METRICS_PORT", MetricsListen::default())?;
         let max_parent_response_bytes = parse_or(
@@ -456,7 +459,7 @@ mod tests {
             ("L1_RPC".into(), "https://l1.example".into()),
             ("L1_BEACON_RPC".into(), "https://beacon.example".into()),
             ("L2_RPCS".into(), "10=https://op.example,8453=https://base.example".into()),
-            ("PRESTATES_URL".into(), "https://artifacts.example/develop.bin.gz".into()),
+            ("PRESTATES_URL".into(), "https://artifacts.example/develop.range.bin.gz".into()),
             ("GUEST_CYCLE_LIMIT".into(), "1000000".into()),
         ])
     }
@@ -536,10 +539,24 @@ mod tests {
         assert_rejected(&values, "duplicate chain ID 10");
 
         let mut values = valid_values();
-        values.insert("PRESTATES_URL".into(), "file:///tmp/develop.bin.gz".into());
+        values.insert("PRESTATES_URL".into(), "file:///tmp/develop.range.bin.gz".into());
         assert_rejected(&values, "only with --once");
         let once = CanaryConfig::from_values(&values, ServiceMode::Once).unwrap();
         assert!(once.artifact.allow_file);
+    }
+
+    #[test]
+    fn prestates_url_must_name_a_range_artifact() {
+        let mut values = valid_values();
+        values.insert("PRESTATES_URL".into(), "https://h/p/develop.bin.gz".into());
+        assert_rejected(&values, "KONA_ZKVM_CANARY_PRESTATES_URL must name a .range.bin.gz file");
+
+        values.insert("PRESTATES_URL".into(), "file:///tmp/x.bin.gz".into());
+        let error = CanaryConfig::from_values(&values, ServiceMode::Once).unwrap_err();
+        assert!(format!("{error:#}").contains("must name a .range.bin.gz file"));
+
+        values.insert("PRESTATES_URL".into(), "file:///tmp/x.range.bin.gz".into());
+        CanaryConfig::from_values(&values, ServiceMode::Once).unwrap();
     }
 
     #[test]

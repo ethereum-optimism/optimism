@@ -187,9 +187,9 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
     ///         - Major bump: New required sequential upgrade
     ///         - Minor bump: Replacement OPCM for same upgrade
     ///         - Patch bump: Development changes (expected for normal dev work)
-    /// @custom:semver 11.0.1
+    /// @custom:semver 11.0.2
     function version() public pure returns (string memory) {
-        return "11.0.1";
+        return "11.0.2";
     }
 
     /// @param _standardValidator The standard validator for this OPCM release.
@@ -846,7 +846,7 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
             // Upgrade inputs define their game types. Super root migration removes output root support.
             // DeployOPChain adds the permissioned fallback. StandardValidator checks it. OPCM does not require it.
             bool validForInitialDeploy = superRootGamesMigrationEnabled
-                ? (isSuperPermissionedGame || isSuperCannonKonaGame)
+                ? (isSuperPermissionedGame || isSuperCannonKonaGame || isZkDisputeGame)
                 : (isPermissionedCannonGame || isCannonKonaGame);
             if (_isInitialDeployment && _cfg.disputeGameConfigs[i].enabled && !validForInitialDeploy) {
                 revert OPContractsManagerV2_InvalidGameConfigs();
@@ -868,10 +868,18 @@ contract OPContractsManagerV2 is ISemver, OPContractsManagerUtilsCaller {
                 }
             }
 
-            // The ZK game is permissionless too. Its absolute prestate is the verification key, and
-            // its durations and challenger bond bound the challenge game, so reject configs that
-            // make it unplayable or trivially winnable.
+            // The ZK game is permissionless too, so it cannot start from the placeholder anchor
+            // either. Its absolute prestate is the verification key, and its durations and
+            // challenger bond bound the challenge game, so reject configs that make it unplayable
+            // or trivially winnable.
             if (_cfg.disputeGameConfigs[i].enabled && isZkDisputeGame) {
+                if (
+                    _isInitialDeployment
+                        && _cfg.startingAnchorRoot.root.raw() == Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT
+                ) {
+                    revert OPContractsManagerV2_InvalidGameConfigs();
+                }
+
                 if (!_isValidZKDisputeGameConfig(_cfg.disputeGameConfigs[i].gameArgs)) {
                     revert OPContractsManagerV2_InvalidGameConfigs();
                 }

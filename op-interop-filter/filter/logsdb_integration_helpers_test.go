@@ -576,6 +576,7 @@ func (m *capturingMetrics) RecordCheckAccessListDuration(duration float64)      
 func (m *capturingMetrics) RecordCheckAccessListRejection(reason string) {
 	m.locked(func() { m.rejections[reason]++ })
 }
+func (m *capturingMetrics) RecordCheckAccessListCancelled()                  {}
 func (m *capturingMetrics) RecordBackfillProgress(chainID uint64, p float64) {}
 func (m *capturingMetrics) RecordReorgDetected(chainID uint64) {
 	m.locked(func() { m.reorgs[chainID]++ })

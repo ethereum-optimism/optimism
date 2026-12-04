@@ -2803,11 +2803,11 @@ dependencies = [
 
 [[package]]
 name = "blake2"
-version = "0.10.6"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
 dependencies = [
- "digest 0.10.7",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -3315,37 +3315,26 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "chacha20"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
-dependencies = [
- "cfg-if",
- "cipher 0.4.4",
- "cpufeatures 0.2.17",
-]
-
-[[package]]
-name = "chacha20"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f8d983286843e49675a4b7a2d174efe136dc93a18d69130dd18198a6c167601"
 dependencies = [
  "cfg-if",
+ "cipher 0.5.2",
  "cpufeatures 0.3.0",
  "rand_core 0.10.1",
 ]
 
 [[package]]
 name = "chacha20poly1305"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 dependencies = [
- "aead 0.5.2",
- "chacha20 0.9.1",
- "cipher 0.4.4",
+ "aead 0.6.1",
+ "chacha20",
+ "cipher 0.5.2",
  "poly1305",
- "zeroize",
 ]
 
 [[package]]
@@ -3397,7 +3386,6 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common 0.1.7",
  "inout 0.1.4",
- "zeroize",
 ]
 
 [[package]]
@@ -7271,16 +7259,12 @@ dependencies = [
 name = "kona-cli"
 version = "0.3.2"
 dependencies = [
- "alloy-chains",
  "alloy-primitives",
  "clap",
- "kona-genesis",
- "kona-registry",
  "libc",
  "libp2p",
  "metrics-exporter-prometheus",
  "metrics-process",
- "rstest",
  "serde",
  "thiserror 2.0.21",
  "tracing",
@@ -7298,7 +7282,6 @@ dependencies = [
  "alloy-op-evm",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-engine",
  "async-trait",
  "cfg-if",
  "kona-derive",
@@ -7306,23 +7289,17 @@ dependencies = [
  "kona-executor",
  "kona-genesis",
  "kona-interop",
- "kona-mpt",
  "kona-preimage",
  "kona-proof",
  "kona-proof-interop",
- "kona-protocol",
  "kona-registry",
  "kona-std-fpvm",
  "kona-std-fpvm-proc",
- "lru 0.18.5",
  "op-alloy-consensus",
- "op-alloy-rpc-types-engine",
  "op-revm",
  "revm",
- "serde",
  "serde_json",
  "sha2 0.10.9",
- "spin 0.10.0",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -7347,9 +7324,6 @@ dependencies = [
  "metrics",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
- "proptest",
- "serde",
- "serde_json",
  "spin 0.10.0",
  "thiserror 2.0.21",
  "tokio",
@@ -7373,7 +7347,6 @@ dependencies = [
  "metrics",
  "rand 0.9.4",
  "rstest",
- "serde_json",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -7457,7 +7430,6 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-client",
  "alloy-rpc-types-engine",
- "alloy-transport",
  "alloy-transport-http",
  "alloy-trie",
  "kona-genesis",
@@ -7467,7 +7439,6 @@ dependencies = [
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
  "op-revm",
- "rand 0.9.4",
  "revm",
  "rocksdb",
  "rstest",
@@ -7538,7 +7509,6 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "snap",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -7566,14 +7536,12 @@ version = "1.0.2"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-json-rpc 2.5.0",
  "alloy-op-evm",
  "alloy-primitives",
  "alloy-provider",
  "alloy-rlp",
  "alloy-rpc-client",
  "alloy-rpc-types",
- "alloy-serde 2.5.0",
  "alloy-transport",
  "alloy-transport-http",
  "anyhow",
@@ -7650,7 +7618,6 @@ dependencies = [
  "alloy-provider",
  "alloy-rlp",
  "alloy-rpc-types",
- "alloy-transport-http",
  "alloy-trie",
  "codspeed-criterion-compat",
  "op-alloy-rpc-types-engine",
@@ -7668,7 +7635,6 @@ version = "1.0.0-rc.1"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
- "alloy-genesis",
  "alloy-primitives",
  "alloy-provider",
  "alloy-rpc-client",
@@ -7680,8 +7646,6 @@ dependencies = [
  "anyhow",
  "backon",
  "clap",
- "derive_more 2.1.1",
- "dirs 6.0.0",
  "discv5 0.12.0",
  "enr 0.14.0",
  "kona-cli",
@@ -7693,7 +7657,6 @@ dependencies = [
  "kona-interop",
  "kona-node-service",
  "kona-peers",
- "kona-protocol",
  "kona-providers-alloy",
  "kona-providers-local",
  "kona-registry",
@@ -7713,8 +7676,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-stream",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -7768,7 +7729,6 @@ dependencies = [
  "mockall",
  "op-alloy-consensus",
  "op-alloy-network",
- "op-alloy-provider",
  "op-alloy-rpc-types-engine",
  "rand 0.9.4",
  "rstest",
@@ -7789,7 +7749,6 @@ dependencies = [
 name = "kona-peers"
 version = "0.1.2"
 dependencies = [
- "alloy-consensus 2.5.0",
  "alloy-primitives",
  "alloy-rlp",
  "arbitrary",
@@ -7803,7 +7762,6 @@ dependencies = [
  "lazy_static",
  "libp2p",
  "libp2p-identity 0.3.0",
- "multihash",
  "rstest",
  "secp256k1 0.31.1",
  "serde",
@@ -7856,7 +7814,6 @@ dependencies = [
  "kona-preimage",
  "kona-protocol",
  "kona-registry",
- "lazy_static",
  "lru 0.18.5",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
@@ -7891,7 +7848,6 @@ dependencies = [
  "kona-mpt",
  "kona-preimage",
  "kona-proof",
- "kona-protocol",
  "kona-registry",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
@@ -7913,14 +7869,10 @@ dependencies = [
  "alloc-no-stdlib",
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-hardforks",
  "alloy-op-hardforks",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-engine",
  "alloy-rpc-types-eth 2.5.0",
- "alloy-serde 2.5.0",
- "alloy-sol-types",
  "ambassador",
  "arbitrary",
  "async-trait",
@@ -8031,7 +7983,6 @@ dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth 2.5.0",
  "async-trait",
- "derive_more 2.1.1",
  "enr 0.14.0",
  "getrandom 0.3.4",
  "ipnet",
@@ -8046,7 +7997,6 @@ dependencies = [
  "kona-safedb",
  "kona-sources",
  "libp2p",
- "op-alloy-consensus",
  "op-alloy-rpc-jsonrpsee",
  "op-alloy-rpc-types",
  "op-alloy-rpc-types-engine",
@@ -8070,16 +8020,6 @@ dependencies = [
  "rstest",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kona-serde"
-version = "0.2.2"
-dependencies = [
- "alloy-primitives",
- "serde",
- "serde_json",
- "toml",
 ]
 
 [[package]]
@@ -8159,10 +8099,8 @@ dependencies = [
  "alloy-sol-types",
  "anyhow",
  "async-trait",
- "cfg-if",
  "kona-derive",
  "kona-driver",
- "kona-executor",
  "kona-genesis",
  "kona-interop",
  "kona-mpt",
@@ -8321,7 +8259,6 @@ version = "0.2.0"
 dependencies = [
  "cfg-if",
  "kona-std-fpvm",
- "proc-macro2",
  "quote",
  "syn 2.0.117",
 ]
@@ -8341,6 +8278,7 @@ dependencies = [
  "kona-genesis",
  "kona-interop",
  "kona-sp1-client-utils",
+ "kona-sp1-elfs",
  "kona-sp1-host-utils",
  "kona-sp1-super-range-executor",
  "metrics",
@@ -9908,7 +9846,6 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-types-eth 2.5.0",
  "alloy-serde 2.5.0",
- "alloy-signer 2.5.0",
  "arbitrary",
  "bincode 2.0.1",
  "bytes",
@@ -9980,7 +9917,6 @@ dependencies = [
  "derive_more 2.1.1",
  "jsonrpsee",
  "op-alloy-consensus",
- "rand 0.9.4",
  "reth-rpc-traits",
  "serde",
  "serde_json",
@@ -10016,7 +9952,6 @@ dependencies = [
  "eyre",
  "op-version",
  "reth-cli-util",
- "reth-db",
  "reth-node-builder",
  "reth-node-core",
  "reth-optimism-chainspec",
@@ -10045,7 +9980,6 @@ dependencies = [
  "reth-cli-runner",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -10099,7 +10033,6 @@ dependencies = [
  "reth-tasks",
  "reth-transaction-pool",
  "reth-trie",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -10979,13 +10912,12 @@ dependencies = [
 
 [[package]]
 name = "poly1305"
-version = "0.8.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
- "cpufeatures 0.2.17",
- "opaque-debug",
- "universal-hash 0.5.1",
+ "cpufeatures 0.3.0",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -11597,7 +11529,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
- "chacha20 0.10.0",
+ "chacha20",
  "getrandom 0.4.2",
  "rand_core 0.10.1",
 ]
@@ -12044,7 +11976,7 @@ checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
 [[package]]
 name = "reth-basic-payload-builder"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12071,7 +12003,7 @@ dependencies = [
 [[package]]
 name = "reth-chain-state"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12100,7 +12032,7 @@ dependencies = [
 [[package]]
 name = "reth-chainspec"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
@@ -12120,7 +12052,7 @@ dependencies = [
 [[package]]
 name = "reth-cli"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-genesis",
  "clap",
@@ -12133,7 +12065,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-commands"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
@@ -12223,7 +12155,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-runner"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "reth-tasks",
  "tokio",
@@ -12233,7 +12165,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-util"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -12285,7 +12217,7 @@ dependencies = [
 [[package]]
 name = "reth-config"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "eyre",
  "humantime-serde",
@@ -12302,7 +12234,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -12316,7 +12248,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus-common"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12329,7 +12261,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus-debug-client"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12354,7 +12286,7 @@ dependencies = [
 [[package]]
 name = "reth-db"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "derive_more 2.1.1",
@@ -12383,7 +12315,7 @@ dependencies = [
 [[package]]
 name = "reth-db-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12410,7 +12342,7 @@ dependencies = [
 [[package]]
 name = "reth-db-common"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-genesis",
@@ -12440,7 +12372,7 @@ dependencies = [
 [[package]]
 name = "reth-db-models"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -12455,7 +12387,7 @@ dependencies = [
 [[package]]
 name = "reth-discv4"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -12480,7 +12412,7 @@ dependencies = [
 [[package]]
 name = "reth-discv5"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -12504,7 +12436,7 @@ dependencies = [
 [[package]]
 name = "reth-dns-discovery"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "dashmap",
@@ -12528,7 +12460,7 @@ dependencies = [
 [[package]]
 name = "reth-downloaders"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12564,7 +12496,7 @@ dependencies = [
 [[package]]
 name = "reth-e2e-test-utils"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12628,7 +12560,7 @@ dependencies = [
 [[package]]
 name = "reth-ecies"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "aes 0.8.4",
  "alloy-primitives",
@@ -12655,7 +12587,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-local"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -12678,7 +12610,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-primitives"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12706,7 +12638,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-tree"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -12762,7 +12694,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-util"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -12791,7 +12723,7 @@ dependencies = [
 [[package]]
 name = "reth-era"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12809,7 +12741,7 @@ dependencies = [
 [[package]]
 name = "reth-era-downloader"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -12825,7 +12757,7 @@ dependencies = [
 [[package]]
 name = "reth-era-utils"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -12849,7 +12781,7 @@ dependencies = [
 [[package]]
 name = "reth-errors"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "reth-consensus",
  "reth-execution-errors",
@@ -12860,7 +12792,7 @@ dependencies = [
 [[package]]
 name = "reth-eth-wire"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-chains",
  "alloy-primitives",
@@ -12889,7 +12821,7 @@ dependencies = [
 [[package]]
 name = "reth-eth-wire-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
@@ -12915,7 +12847,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth 2.5.0",
@@ -12956,7 +12888,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-cli"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "clap",
  "eyre",
@@ -12979,7 +12911,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-consensus"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -12995,7 +12927,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-engine-primitives"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -13011,7 +12943,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-forks"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eip2124",
  "alloy-hardforks",
@@ -13025,7 +12957,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-payload-builder"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13055,7 +12987,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-primitives"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13068,7 +13000,7 @@ dependencies = [
 [[package]]
 name = "reth-etl"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "rayon",
  "reth-db-api",
@@ -13078,7 +13010,7 @@ dependencies = [
 [[package]]
 name = "reth-evm"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -13104,7 +13036,7 @@ dependencies = [
 [[package]]
 name = "reth-evm-ethereum"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13124,7 +13056,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-cache"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "fixed-cache",
@@ -13143,7 +13075,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-errors"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-evm",
  "alloy-primitives",
@@ -13156,7 +13088,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -13176,7 +13108,7 @@ dependencies = [
 [[package]]
 name = "reth-exex"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13214,7 +13146,7 @@ dependencies = [
 [[package]]
 name = "reth-exex-test-utils"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "eyre",
@@ -13246,7 +13178,7 @@ dependencies = [
 [[package]]
 name = "reth-exex-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -13260,7 +13192,7 @@ dependencies = [
 [[package]]
 name = "reth-fs-util"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "serde",
  "serde_json",
@@ -13270,7 +13202,7 @@ dependencies = [
 [[package]]
 name = "reth-invalid-block-hooks"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -13296,7 +13228,7 @@ dependencies = [
 [[package]]
 name = "reth-ipc"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "bytes",
  "futures",
@@ -13316,7 +13248,7 @@ dependencies = [
 [[package]]
 name = "reth-libmdbx"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -13333,7 +13265,7 @@ dependencies = [
 [[package]]
 name = "reth-mdbx-sys"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "bindgen",
  "cc",
@@ -13342,7 +13274,7 @@ dependencies = [
 [[package]]
 name = "reth-metrics"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "futures",
  "libc",
@@ -13356,7 +13288,7 @@ dependencies = [
 [[package]]
 name = "reth-net-banlist"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "ipnet",
@@ -13365,7 +13297,7 @@ dependencies = [
 [[package]]
 name = "reth-net-nat"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "futures-util",
  "if-addrs 0.14.0",
@@ -13379,7 +13311,7 @@ dependencies = [
 [[package]]
 name = "reth-network"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13439,7 +13371,7 @@ dependencies = [
 [[package]]
 name = "reth-network-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -13464,7 +13396,7 @@ dependencies = [
 [[package]]
 name = "reth-network-p2p"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -13488,7 +13420,7 @@ dependencies = [
 [[package]]
 name = "reth-network-peers"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -13503,7 +13435,7 @@ dependencies = [
 [[package]]
 name = "reth-network-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eip2124",
  "humantime-serde",
@@ -13517,7 +13449,7 @@ dependencies = [
 [[package]]
 name = "reth-nippy-jar"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "anyhow",
  "bincode 1.3.3",
@@ -13535,7 +13467,7 @@ dependencies = [
 [[package]]
 name = "reth-node-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-rpc-types-engine",
  "eyre",
@@ -13559,7 +13491,7 @@ dependencies = [
 [[package]]
 name = "reth-node-builder"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13627,7 +13559,7 @@ dependencies = [
 [[package]]
 name = "reth-node-core"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13682,7 +13614,7 @@ dependencies = [
 [[package]]
 name = "reth-node-ethereum"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13741,7 +13673,7 @@ dependencies = [
 [[package]]
 name = "reth-node-ethstats"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -13765,7 +13697,7 @@ dependencies = [
 [[package]]
 name = "reth-node-events"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -13789,7 +13721,7 @@ dependencies = [
 [[package]]
 name = "reth-node-metrics"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "bytes",
  "eyre",
@@ -13820,7 +13752,7 @@ dependencies = [
 [[package]]
 name = "reth-node-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "reth-chainspec",
  "reth-db-api",
@@ -14017,7 +13949,6 @@ dependencies = [
  "reth-storage-errors",
  "revm",
  "rstest",
- "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -14029,7 +13960,6 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "eyre",
- "futures",
  "futures-util",
  "reth-db",
  "reth-ethereum-primitives",
@@ -14132,7 +14062,6 @@ dependencies = [
  "metrics",
  "metrics-util",
  "op-alloy-consensus",
- "op-alloy-network",
  "op-alloy-rpc-types-engine",
  "op-revm",
  "reth-basic-payload-builder",
@@ -14474,7 +14403,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-builder"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -14498,7 +14427,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-builder-primitives"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "pin-project",
  "reth-payload-primitives",
@@ -14510,7 +14439,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-primitives"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -14533,7 +14462,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-util"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -14543,7 +14472,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-validator"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-rpc-types-engine",
@@ -14587,7 +14516,7 @@ dependencies = [
 [[package]]
 name = "reth-provider"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -14636,7 +14565,7 @@ dependencies = [
 [[package]]
 name = "reth-prune"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -14663,7 +14592,7 @@ dependencies = [
 [[package]]
 name = "reth-prune-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -14679,7 +14608,7 @@ dependencies = [
 [[package]]
 name = "reth-revm"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -14694,7 +14623,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-dyn-abi",
@@ -14771,7 +14700,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-genesis",
@@ -14801,7 +14730,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-builder"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-network 2.5.0",
  "alloy-provider",
@@ -14844,7 +14773,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-convert"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-evm",
@@ -14864,7 +14793,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-engine-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -14895,7 +14824,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-eth-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-dyn-abi",
@@ -14942,7 +14871,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-eth-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
@@ -14992,7 +14921,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-layer"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-rpc-types-engine",
  "http 1.4.0",
@@ -15008,7 +14937,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-server-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-rpc-types-engine",
@@ -15038,7 +14967,7 @@ dependencies = [
 [[package]]
 name = "reth-snap-sync"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
@@ -15067,7 +14996,7 @@ dependencies = [
 [[package]]
 name = "reth-stages"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -15119,7 +15048,7 @@ dependencies = [
 [[package]]
 name = "reth-stages-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -15147,7 +15076,7 @@ dependencies = [
 [[package]]
 name = "reth-stages-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -15162,7 +15091,7 @@ dependencies = [
 [[package]]
 name = "reth-static-file"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
@@ -15182,7 +15111,7 @@ dependencies = [
 [[package]]
 name = "reth-static-file-types"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "clap",
@@ -15197,7 +15126,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-api"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
@@ -15224,7 +15153,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-errors"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -15241,7 +15170,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-overlay"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
@@ -15269,7 +15198,7 @@ dependencies = [
 [[package]]
 name = "reth-tasks"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "crossbeam-utils",
  "dashmap",
@@ -15290,7 +15219,7 @@ dependencies = [
 [[package]]
 name = "reth-testing-utils"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -15306,7 +15235,7 @@ dependencies = [
 [[package]]
 name = "reth-tokio-util"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "tokio",
  "tokio-stream",
@@ -15316,7 +15245,7 @@ dependencies = [
 [[package]]
 name = "reth-tracing"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "clap",
  "eyre",
@@ -15336,7 +15265,7 @@ dependencies = [
 [[package]]
 name = "reth-tracing-otlp"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -15355,7 +15284,7 @@ dependencies = [
 [[package]]
 name = "reth-transaction-pool"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -15400,7 +15329,7 @@ dependencies = [
 [[package]]
 name = "reth-trie"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
@@ -15426,7 +15355,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-common"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -15454,7 +15383,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-db"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "reth-db-api",
@@ -15470,7 +15399,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-parallel"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-evm",
  "alloy-primitives",
@@ -15491,7 +15420,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-sparse"
 version = "2.8.1"
-source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-0#e3c4d7bd89cc543ace21455bc3e40da9ca17dcee"
+source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-primitives",
  "alloy-trie",
@@ -17322,18 +17251,18 @@ checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "snow"
-version = "0.10.0"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
- "aes-gcm 0.10.3",
+ "aes-gcm 0.11.1",
  "blake2",
  "chacha20poly1305",
- "curve25519-dalek 4.1.3",
- "getrandom 0.3.4",
+ "curve25519-dalek 5.1.0",
+ "getrandom 0.4.2",
  "ring",
  "rustc_version 0.4.1",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "subtle",
 ]
 

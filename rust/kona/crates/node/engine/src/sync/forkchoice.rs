@@ -55,7 +55,7 @@ impl L2ForkchoiceState {
                         .get_l2_block(cfg.genesis.l2.number.into())
                         .full()
                         .await?
-                        .ok_or(SyncStartError::BlockNotFound(cfg.genesis.l2.number.into()))?,
+                        .ok_or(SyncStartError::L2GenesisMissing(cfg.genesis.l2.number))?,
                     Err(e) => return Err(e.into()),
                 }
                 .into_consensus();
@@ -98,5 +98,33 @@ async fn get_block_compat(
             }
         }
         r => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::{TestRpcBlock, test_engine_client};
+    use std::sync::Arc;
+
+    /// An execution layer without a finalized label and without a block at the L2 genesis height
+    /// serves another chain or was set up for another config, so the lookup names the genesis.
+    #[tokio::test]
+    async fn missing_l2_genesis_is_its_own_error() {
+        let mut cfg = RollupConfig::default();
+        cfg.genesis.l2.number = 7;
+        let (client, l1, l2) = test_engine_client(Arc::new(cfg.clone()));
+        l2.expect_params(
+            "eth_getBlockByNumber",
+            serde_json::json!(["finalized", true]),
+            None::<TestRpcBlock>,
+        );
+        l2.expect_block_by_number(7, None);
+
+        let err = L2ForkchoiceState::current(&cfg, &client).await.unwrap_err();
+
+        assert!(matches!(err, SyncStartError::L2GenesisMissing(7)), "got {err:?}");
+        l1.assert_finished();
+        l2.assert_finished();
     }
 }

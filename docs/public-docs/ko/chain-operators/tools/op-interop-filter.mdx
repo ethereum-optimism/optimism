@@ -110,6 +110,7 @@ op-interop-filter는 CLI 플래그 또는 이에 대응하는 `OP_INTEROP_FILTER
 | `--poll-interval` | `2s` | 새 블록을 확인하기 위해 L2 RPC를 폴링하는 주기입니다. |
 | `--failsafe-enabled` | off | 설정하면 필터가 시작 시 수동 페일세이프를 활성화합니다. admin RPC로 해제할 수 있지만, 다음 시작 시 다시 활성화됩니다. |
 | `--reorg-recovery-enabled` | off | 설정하면 필터가 finalized로 되돌려 reorg로 트리거된 페일세이프를 자동으로 해제합니다. |
+| `--max-access-entries` | `64` | 하나의 `interop_checkAccessList` 요청에 포함될 수 있는 access entry(실행 메시지)의 최대 개수이며, 반복 항목도 포함하여 셉니다. 필터는 이보다 큰 요청을 데이터베이스를 읽기 전에 거부합니다. op-reth는 필터를 호출하기 전에 자체 고정 한도인 64를 적용하므로, 더 높은 값을 설정해도 op-reth를 통해 더 큰 트랜잭션이 허용되지는 않습니다. |
 | `--admin.rpc.addr` | (비활성화) | JWT로 보호되는 admin RPC의 바인드 주소입니다. 설정하면 `--admin.jwt-secret`도 필요합니다. |
 
 ### 주의해서 사용해야 하는 플래그

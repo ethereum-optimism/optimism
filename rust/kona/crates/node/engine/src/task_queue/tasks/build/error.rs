@@ -24,9 +24,14 @@ use thiserror::Error;
 /// [`BuildTask`]: crate::BuildTask
 #[derive(Debug, Clone, Error)]
 pub enum EngineBuildError {
-    /// The finalized head is ahead of the unsafe head.
-    #[error("Finalized head is ahead of unsafe head")]
-    FinalizedAheadOfUnsafe(u64, u64),
+    /// The unsafe head is below the finalized head.
+    #[error("Unsafe head {unsafe_head} is below finalized head {finalized}")]
+    FinalizedAheadOfUnsafe {
+        /// The number of the unsafe head.
+        unsafe_head: u64,
+        /// The number of the finalized head.
+        finalized: u64,
+    },
     /// The forkchoice update call to the engine api failed.
     #[error("Failed to build payload attributes in the engine. Forkchoice RPC error: {0}")]
     AttributesInsertionFailed(#[source] Arc<RpcError<TransportErrorKind>>),
@@ -90,7 +95,7 @@ impl EngineTaskError for BuildTaskError {
             {
                 EngineTaskErrorSeverity::Reset
             }
-            Self::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe(_, _)) => {
+            Self::EngineBuildError(EngineBuildError::FinalizedAheadOfUnsafe { .. }) => {
                 EngineTaskErrorSeverity::Critical
             }
             // Retrying the same invalid head cannot recover. Reconcile with the EL's chain.

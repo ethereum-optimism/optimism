@@ -44,7 +44,6 @@ derive_more = { workspace = true, features = ["as_ref", "deref_mut", "try_from"]
 thiserror.workspace = true
 
 [dev-dependencies]
-rand.workspace = true
 arbitrary = { workspace = true, features = ["derive"] }
 alloy-consensus = { workspace = true, features = ["arbitrary"] }
 alloy-primitives = { workspace = true, features = ["arbitrary"] }
