@@ -29,7 +29,9 @@ impl InvalidCrossTx {
     /// interop filter cannot drain the pool. Failsafe is handled by the whole-pool eviction.
     pub const fn is_definitive_invalid(&self) -> bool {
         match self {
-            Self::CrossChainTxPreInterop | Self::TooManyAccessEntries => true,
+            Self::CrossChainTxPreInterop |
+            Self::TooManyAccessEntries |
+            Self::ValidationError(InteropTxValidatorError::NoFilterConfigured) => true,
             Self::ValidationError(err) => err.is_definitive_invalid(),
             Self::FailsafeEnabled => false,
         }
@@ -39,9 +41,12 @@ impl InvalidCrossTx {
 impl PoolTransactionError for InvalidCrossTx {
     fn is_bad_transaction(&self) -> bool {
         match self {
-            Self::CrossChainTxPreInterop => true,
-            // A local limit that peers may set differently.
-            Self::ValidationError(_) | Self::FailsafeEnabled | Self::TooManyAccessEntries => false,
+            // Not the relaying peer's fault: op-geth and older op-reth peers relay interop txs
+            // before interop, and the rest are verdicts or limits that peers may not share.
+            Self::CrossChainTxPreInterop |
+            Self::ValidationError(_) |
+            Self::FailsafeEnabled |
+            Self::TooManyAccessEntries => false,
         }
     }
 
@@ -99,7 +104,12 @@ mod tests {
         true,
         false
     )]
-    #[case::pre_interop(InvalidCrossTx::CrossChainTxPreInterop, true, true)]
+    #[case::pre_interop(InvalidCrossTx::CrossChainTxPreInterop, true, false)]
+    #[case::no_filter(
+        InvalidCrossTx::ValidationError(InteropTxValidatorError::NoFilterConfigured),
+        true,
+        false
+    )]
     #[case::too_many_entries(InvalidCrossTx::TooManyAccessEntries, true, false)]
     #[case::outer_failsafe(InvalidCrossTx::FailsafeEnabled, false, false)]
     #[case::quorum_not_reached(

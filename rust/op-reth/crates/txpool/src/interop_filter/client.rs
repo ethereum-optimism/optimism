@@ -53,6 +53,9 @@ pub struct InteropFilterClient {
 
 impl InteropFilterClient {
     /// Returns a new [`InteropFilterClientBuilder`] for the given interop filter endpoints.
+    ///
+    /// With no endpoints, the client stands in for an unconfigured filter: it behaves like a filter
+    /// that rejects every interop tx and never reports failsafe.
     pub const fn builder(
         interop_endpoints: Vec<String>,
         chain_id: u64,
@@ -88,6 +91,9 @@ impl InteropFilterClient {
         inbox_entries: &[B256],
         executing_descriptor: ExecutingDescriptor,
     ) -> Result<(), InteropTxValidatorError> {
+        if self.inner.endpoints.is_empty() {
+            return Err(InteropTxValidatorError::NoFilterConfigured);
+        }
         let mut futs: FuturesUnordered<_> = self
             .inner
             .endpoints
@@ -321,6 +327,10 @@ impl InteropFilterClient {
     /// If no endpoint replies, the cache is left unchanged and an error is returned (matching the
     /// previous single-endpoint behavior).
     pub async fn is_failsafe_enabled(&self) -> Result<bool, InteropTxValidatorError> {
+        if self.inner.endpoints.is_empty() {
+            self.apply_failsafe_state(false);
+            return Ok(false);
+        }
         let endpoint_count = self.inner.endpoints.len();
         let mut futs: FuturesUnordered<_> = self
             .inner
@@ -512,19 +522,22 @@ impl InteropFilterClientBuilder {
 
     /// Creates a new interop RPC client.
     ///
-    /// Panics if no endpoints are configured, or if `min_responses` is 0 or exceeds the number of
+    /// Panics if `min_responses` is set without endpoints, or is 0 or exceeds the number of
     /// endpoints. This is a startup-boundary validation, matching the existing
     /// `.expect("building interop filter client")` failure mode.
     pub async fn build(self) -> InteropFilterClient {
         let Self { endpoints, min_responses, chain_id, timeout, safety, failsafe } = self;
 
-        assert!(!endpoints.is_empty(), "interop filter client requires at least one endpoint");
         let min_responses = min_responses.unwrap_or(endpoints.len());
         assert!(
-            min_responses >= 1 && min_responses <= endpoints.len(),
+            endpoints.is_empty() || (1..=endpoints.len()).contains(&min_responses),
             "interop filter min_responses ({min_responses}) must be between 1 and the number of \
              endpoints ({})",
             endpoints.len()
+        );
+        assert!(
+            !endpoints.is_empty() || min_responses == 0,
+            "interop filter min_responses ({min_responses}) set without any endpoints"
         );
 
         let mut clients = Vec::with_capacity(endpoints.len());
@@ -1184,10 +1197,46 @@ mod tests {
         let _ = client_for(&[&a], Some(2)).await;
     }
 
+    /// With no endpoints configured, the client behaves like a filter that rejects every interop
+    /// tx: the local checks run first, as with a filter, and the filter check then fails closed.
+    #[tokio::test]
+    async fn unconfigured_client_rejects_every_interop_tx() {
+        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+        let access_list = interop_access_list();
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, true).await;
+        assert!(
+            matches!(
+                outcome,
+                Some(Err(InvalidCrossTx::ValidationError(
+                    InteropTxValidatorError::NoFilterConfigured
+                )))
+            ),
+            "got {outcome:?}"
+        );
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, false).await;
+        assert!(matches!(outcome, Some(Err(InvalidCrossTx::CrossChainTxPreInterop))));
+
+        assert!(client.is_valid_cross_tx(None, &TxHash::ZERO, 0, None, true).await.is_none());
+    }
+
+    /// A filter that never reports failsafe: the failsafe poll succeeds without an RPC, so it
+    /// neither warns about a failed query nor turns the gate on.
+    #[tokio::test]
+    async fn unconfigured_client_reports_failsafe_off() {
+        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+
+        assert!(matches!(client.is_failsafe_enabled().await, Ok(false)));
+        assert!(!client.is_failsafe_enabled_cached());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    #[should_panic(expected = "at least one endpoint")]
-    async fn builder_rejects_no_endpoints() {
-        let _ = InteropFilterClient::builder(Vec::new(), 10).build().await;
+    #[should_panic(expected = "min_responses")]
+    async fn unconfigured_client_rejects_min_responses() {
+        let _ = InteropFilterClient::builder(Vec::new(), 10).min_responses(1).build().await;
     }
 
     /// An access list over the cap is rejected locally: a slow endpoint would otherwise hold the

@@ -201,6 +201,13 @@ pub trait OpHardforks: EthereumHardforks {
     fn is_interop_active_at_timestamp(&self, timestamp: u64) -> bool {
         self.is_lagoon_active_at_timestamp(timestamp)
     }
+
+    /// Returns `true` if the interop feature activates at some point, now or in the future.
+    ///
+    /// The scheduling counterpart of [`Self::is_interop_active_at_timestamp`].
+    fn is_interop_scheduled(&self) -> bool {
+        self.op_fork_activation(OpHardfork::Lagoon) != ForkCondition::Never
+    }
 }
 
 /// A type allowing to configure activation [`ForkCondition`]s for a given list of
@@ -413,6 +420,12 @@ mod tests {
         // Forks past the end of the list never activate.
         assert_eq!(forks.op_fork_activation(OpHardfork::Lagoon), ForkCondition::Never);
         assert!(!forks.is_lagoon_active_at_timestamp(u64::MAX));
+    }
+
+    #[test]
+    fn interop_is_scheduled_only_with_lagoon() {
+        assert!(!staggered_hardforks(OpHardfork::Karst).is_interop_scheduled());
+        assert!(staggered_hardforks(OpHardfork::Lagoon).is_interop_scheduled());
     }
 
     #[test]
