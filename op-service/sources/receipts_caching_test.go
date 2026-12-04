@@ -84,3 +84,31 @@ func TestCachingReceiptsProvider_FailedFetchReleasesLock(t *testing.T) {
 	require.Empty(t, rp.fetching, "a failed fetch must not leave its per-block lock behind")
 	mrp.AssertExpectations(t)
 }
+
+func TestCachingReceiptsProvider_FailedFetchKeepsWaitersOnSameLock(t *testing.T) {
+	block, receipts := randomRpcBlockAndReceipts(rand.New(rand.NewSource(69)), 4)
+	blockID := block.BlockID()
+	txHashes := receiptTxHashes(receipts)
+	mrp := new(mockReceiptsProvider)
+	rp := NewCachingReceiptsProvider(mrp, nil, 1)
+	var waiting *receiptFetchLock
+	unavailable := errors.New("temporarily unavailable")
+	mrp.On("FetchReceipts", mock.Anything, blockID, txHashes).
+		Run(func(mock.Arguments) {
+			// Retain the reference a second caller takes before waiting.
+			waiting = rp.retainFetchingLock(blockID.Hash)
+		}).
+		Return(optypes.Receipts(nil), unavailable).
+		Once()
+
+	bInfo, _, _ := block.Info(true, true)
+	_, err := rp.FetchReceipts(t.Context(), bInfo, txHashes)
+	require.ErrorIs(t, err, unavailable)
+	late := rp.retainFetchingLock(blockID.Hash)
+	require.Same(t, waiting, late)
+	rp.releaseFetchingLock(blockID.Hash, late)
+	require.Same(t, waiting, rp.fetching[blockID.Hash])
+	rp.releaseFetchingLock(blockID.Hash, waiting)
+	require.Empty(t, rp.fetching)
+	mrp.AssertExpectations(t)
+}
