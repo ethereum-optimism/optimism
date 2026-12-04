@@ -142,3 +142,26 @@ func TestAtomicWriter_ApplyGzip(t *testing.T) {
 		})
 	}
 }
+
+func TestAtomicWriter_RenameFailureCleansTemporaryFile(t *testing.T) {
+	for _, name := range []string{"target.txt", "target.gz"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, name)
+			require.NoError(t, os.Mkdir(target, 0o755))
+			marker := filepath.Join(target, "keep")
+			require.NoError(t, os.WriteFile(marker, []byte("original"), 0o600))
+			writer, err := NewAtomicWriterCompressed(target, 0o600)
+			require.NoError(t, err)
+			_, err = writer.Write([]byte("replacement"))
+			require.NoError(t, err)
+			require.Error(t, writer.Close())
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Len(t, entries, 1, "rename failure must not leak temporary files")
+			data, err := os.ReadFile(marker)
+			require.NoError(t, err)
+			require.Equal(t, "original", string(data))
+		})
+	}
+}
