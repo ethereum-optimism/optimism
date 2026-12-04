@@ -60,7 +60,7 @@ graph LR
 The EL points at the filter through op-reth's `--rollup.interop-http` flag and calls the filter's `interop_checkAccessList` method to validate each interop transaction.
 On a chain that schedules interop, an op-reth node without `--rollup.interop-http` rejects every interop transaction from its pool, as if its filter rejected them all.
 Such a node neither includes interop transactions in the blocks it builds nor relays them to its peers, though a node that forwards transactions to the sequencer (`--rollup.sequencer`) still forwards them.
-Set the flag on every node that builds blocks and on every node on the ingress path to one.
+Set `--rollup.interop-http` on every node that builds blocks and on every node on the ingress path to one.
 
 This is a different job from what [op-supernode](/op-stack/interop/supernode) does.
 The supernode operates at the consensus layer (CL): it verifies that a block's cross-chain dependencies have been reproduced from L1, then promotes the block to *safe* through the chain's own CL.
