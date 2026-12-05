@@ -19,3 +19,7 @@ reth-payload-primitives.workspace = true
 
 crossbeam-channel.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+reth-tasks.workspace = true
+reth-metrics.workspace = true
+reth-primitives-traits.workspace = true
+metrics.workspace = true

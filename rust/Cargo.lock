@@ -13988,10 +13988,14 @@ name = "reth-optimism-engine"
 version = "2.0.0"
 dependencies = [
  "crossbeam-channel",
+ "metrics",
  "reth-engine-primitives",
  "reth-engine-tree",
+ "reth-metrics",
  "reth-optimism-primitives",
  "reth-payload-primitives",
+ "reth-primitives-traits",
+ "reth-tasks",
  "tokio",
 ]
 
