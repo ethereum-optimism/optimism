@@ -97,13 +97,15 @@ func (m *MIPSEVM) Step(t testing.TB, stepWitness *mipsevm.StepWitness, step uint
 		poInput, err := m.encodePreimageOracleInput(t, stepWitness.PreimageKey, stepWitness.PreimageValue, stepWitness.PreimageOffset, mipsevm.LocalContext{})
 		m.lastPreimageOracleInput = poInput
 		require.NoError(t, err, "encode preimage oracle input")
-		_, leftOver, err := m.env.Call(m.sender, m.addrs.Oracle, poInput, vm.NewGasBudget(m.startingGas, 0), common.U2560)
-		require.NoErrorf(t, err, "evm should not fail, took %d gas", m.startingGas-leftOver.ExecutionGas)
+		budget := vm.NewGasBudget(m.startingGas, 0)
+		_, leftOver, err := m.env.Call(m.sender, m.addrs.Oracle, poInput, budget, common.U2560)
+		require.NoErrorf(t, err, "evm should not fail, took %d gas", leftOver.Used(budget))
 	}
 
 	input := EncodeStepInput(t, stepWitness, mipsevm.LocalContext{}, m.artifacts.MIPS)
 	m.lastStepInput = input
-	ret, leftOver, err := m.env.Call(m.sender, m.addrs.MIPS, input, vm.NewGasBudget(m.startingGas, 0), common.U2560)
+	budget := vm.NewGasBudget(m.startingGas, 0)
+	ret, leftOver, err := m.env.Call(m.sender, m.addrs.MIPS, input, budget, common.U2560)
 	require.NoError(t, err, "evm should not fail, but got %v with return value 0x%x", err, ret)
 	require.Len(t, ret, 32, "expecting 32-byte state hash")
 	// remember state hash, to check it against state
@@ -118,7 +120,7 @@ func (m *MIPSEVM) Step(t testing.TB, stepWitness *mipsevm.StepWitness, step uint
 
 	m.env.StateDB.RevertToSnapshot(snap)
 	if step%100_000 == 0 {
-		t.Logf("EVM step %d took %d gas, and returned stateHash %s", step, m.startingGas-leftOver.ExecutionGas, postHash)
+		t.Logf("EVM step %d took %d gas, and returned stateHash %s", step, leftOver.Used(budget), postHash)
 	}
 	return evmPost
 }

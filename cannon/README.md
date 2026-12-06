@@ -12,7 +12,7 @@ one instruction at a time, as part of an interactive dispute game.
 * It's Go code
 * ...that runs an EVM
 * ...emulating a MIPS machine
-* ...running compiled Rust code
+* ...running compiled Go or Rust code
 * ...that runs an EVM
 
 For more information, see [Docs](./docs/README.md).
