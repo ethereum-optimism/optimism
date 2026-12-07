@@ -260,7 +260,7 @@ impl GossipDriverBuilder {
             config.max_transmit_size()
         );
         let mut gate = gate::Behaviour::restricted_to(allowed_subnets);
-        // Static peers are exempt from the redial limit.
+        // Static peers are protected: outside the peer limits and exempt from the redial limit.
         for peer_id in static_peers.keys() {
             gate.protect_peer(*peer_id);
         }
