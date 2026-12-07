@@ -418,12 +418,12 @@ where
     /// Protects `peer_id` from the redial limit. It can still be banned for its score, unless it is
     /// a static peer.
     pub fn protect_peer(&mut self, peer_id: PeerId) {
-        self.connection_gate.protect_peer(peer_id);
+        self.swarm.behaviour_mut().gate.protect_peer(peer_id);
     }
 
     /// Lists the protected peers, the static peers among them.
     pub fn list_protected_peers(&self) -> Vec<PeerId> {
-        self.connection_gate.list_protected_peers()
+        self.swarm.behaviour().gate.list_protected_peers()
     }
 
     /// Removes the protection of `peer_id`, unless it is a static peer, which stays protected.
@@ -435,7 +435,7 @@ where
             info!(target: "gossip", %peer_id, "Static peer stays protected");
             return;
         }
-        self.connection_gate.unprotect_peer(peer_id);
+        self.swarm.behaviour_mut().gate.unprotect_peer(&peer_id);
     }
 
     /// Blocks `peer_id`: closes its connections and aborts our dials to it, the gate refuses to

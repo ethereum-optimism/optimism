@@ -325,7 +325,6 @@ async fn test_peers_to_ban_skips_static_peers() {
 /// The `UnprotectPeer` command leaves a static peer protected, but unprotects others.
 #[tokio::test]
 async fn test_unprotect_peer_keeps_static_peers_protected() {
-    use crate::ConnectionGate;
     use std::collections::HashSet;
 
     let (_, _, static_peer) = random_identity();
@@ -334,12 +333,12 @@ async fn test_unprotect_peer_keeps_static_peers_protected() {
     let other_peer = PeerId::random();
     crate::GossipCommand::ProtectPeer { peer_id: other_peer }.handle(&mut driver);
     // Both are protected to begin with, so unprotecting has something to remove.
-    let protected: HashSet<_> = driver.connection_gate.list_protected_peers().into_iter().collect();
+    let protected: HashSet<_> = driver.list_protected_peers().into_iter().collect();
     assert_eq!(protected, HashSet::from([static_peer_id, other_peer]));
 
     for peer_id in [static_peer_id, other_peer] {
         crate::GossipCommand::UnprotectPeer { peer_id }.handle(&mut driver);
     }
 
-    assert_eq!(driver.connection_gate.list_protected_peers(), vec![static_peer_id]);
+    assert_eq!(driver.list_protected_peers(), vec![static_peer_id]);
 }

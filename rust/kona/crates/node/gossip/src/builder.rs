@@ -16,8 +16,8 @@ use std::{convert::Infallible, error::Error, time::Duration};
 use tokio::sync::watch;
 
 use crate::{
-    Behaviour, BlockHandler, ConnectionGate, GaterConfig, GossipDriverBuilderError,
-    GossipDriverConfig, GossipDriverStarter, PeerAddr, gate,
+    Behaviour, BlockHandler, GaterConfig, GossipDriverBuilderError, GossipDriverConfig,
+    GossipDriverStarter, PeerAddr, gate,
 };
 
 /// How long a connection with no open streams stays open, unless set with
@@ -253,12 +253,13 @@ impl GossipDriverBuilder {
             config.validation_mode(),
             config.max_transmit_size()
         );
-        let mut behaviour = Behaviour::new(
-            keypair.public(),
-            config,
-            &[Box::new(handler.clone())],
-            gate::Behaviour::restricted_to(allowed_subnets),
-        )?;
+        let mut gate = gate::Behaviour::restricted_to(allowed_subnets);
+        // Static peers are exempt from the redial limit.
+        for peer_id in static_peers.keys() {
+            gate.protect_peer(*peer_id);
+        }
+        let mut behaviour =
+            Behaviour::new(keypair.public(), config, &[Box::new(handler.clone())], gate)?;
 
         // If peer scoring is configured, set it on the behaviour.
         match scoring {
@@ -307,20 +308,16 @@ impl GossipDriverBuilder {
                 .build(),
         };
 
-        let mut gate = crate::ConnectionGater::new(gater_config);
-        // Static peers are exempt from the redial limit.
-        for peer_id in static_peers.keys() {
-            gate.protect_peer(*peer_id);
-        }
+        let mut gater = crate::ConnectionGater::new(gater_config);
         if custom_transport {
-            gate = gate.allowing_addrs_without_ip();
+            gater = gater.allowing_addrs_without_ip();
         }
 
         Ok(GossipDriverStarter {
             swarm,
             addr,
             handler,
-            connection_gate: gate,
+            connection_gate: gater,
             static_peers,
             config: driver_config,
         })
@@ -466,7 +463,7 @@ pub(crate) mod tests {
                 .expect("build gossip driver");
 
         assert_eq!(driver.static_peers.keys().collect::<Vec<_>>(), vec![&other]);
-        assert_eq!(driver.connection_gate.list_protected_peers(), vec![other]);
+        assert_eq!(driver.swarm.behaviour().gate.list_protected_peers(), vec![other]);
     }
 
     /// A dropped driver frees its memory address, so a new one can listen there, as on TCP.

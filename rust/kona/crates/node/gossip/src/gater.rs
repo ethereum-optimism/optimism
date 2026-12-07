@@ -33,8 +33,8 @@ impl Default for DialInfo {
 
 /// Configuration parameters for the connection gater.
 ///
-/// Controls rate limiting, connection management, and peer protection policies
-/// to maintain network health and prevent abuse.
+/// Controls how often an address may be redialed. Protected peers are exempt, see
+/// [`gate::Behaviour::protect_peer`].
 #[derive(Debug, Clone)]
 pub struct GaterConfig {
     /// Maximum number of connection attempts per dial period for a single peer.
@@ -70,10 +70,6 @@ pub struct ConnectionGater {
     pub current_dials: HashSet<PeerId>,
     /// The dial info for each address dialed.
     pub(crate) dialed_addrs: HashMap<Multiaddr, DialInfo>,
-    /// A set of protected peers that cannot be disconnected.
-    ///
-    /// Protecting a peer prevents the peer from any redial thresholds or peer scoring.
-    pub protected_peers: HashSet<PeerId>,
     /// Whether addresses without an IP, such as `/memory` ones, may be dialed.
     ///
     /// The checks on the peer ID still apply to them, but IP and subnet blocks cannot, so they
@@ -88,7 +84,6 @@ impl ConnectionGater {
             config,
             current_dials: HashSet::new(),
             dialed_addrs: HashMap::new(),
-            protected_peers: HashSet::new(),
             allow_addrs_without_ip: false,
         }
     }
@@ -218,7 +213,7 @@ impl ConnectionGater {
         gate: &gate::Behaviour,
     ) -> Result<(), DialError> {
         // Protected peers aren't held to the redial limit.
-        if !self.protected_peers.contains(peer_id) &&
+        if !gate.is_protected_peer(peer_id) &&
             self.dial_threshold_reached(addr) &&
             !self.dial_period_expired(addr)
         {
@@ -264,10 +259,6 @@ impl ConnectionGate for ConnectionGater {
         })
     }
 
-    fn list_protected_peers(&self) -> Vec<PeerId> {
-        self.protected_peers.iter().copied().collect()
-    }
-
     fn dialing(&mut self, peer_id: &PeerId) {
         self.current_dials.insert(*peer_id);
     }
@@ -290,30 +281,6 @@ impl ConnectionGate for ConnectionGater {
 
     fn remove_dial(&mut self, peer_id: &PeerId) {
         self.current_dials.remove(peer_id);
-    }
-
-    fn can_disconnect(&self, addr: &Multiaddr) -> bool {
-        let Some(peer_id) = Self::peer_id_from_addr(addr) else {
-            warn!(target: "p2p", peer=?addr, "Failed to extract PeerId from Multiaddr when checking disconnect");
-            // If we cannot extract the PeerId, disconnection is allowed.
-            return true;
-        };
-        // If the peer is protected, do not disconnect.
-        if !self.protected_peers.contains(&peer_id) {
-            return true;
-        }
-        // Peer is protected, cannot disconnect.
-        false
-    }
-
-    fn protect_peer(&mut self, peer_id: PeerId) {
-        self.protected_peers.insert(peer_id);
-        debug!(target: "gossip", peer=?peer_id, "Protected peer");
-    }
-
-    fn unprotect_peer(&mut self, peer_id: PeerId) {
-        self.protected_peers.remove(&peer_id);
-        debug!(target: "gossip", peer=?peer_id, "Unprotected peer");
     }
 }
 
