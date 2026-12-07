@@ -41,7 +41,7 @@ pub const DEFAULT_MESH_DLAZY: usize = 6;
 
 /// The default mesh D out: the fewest outbound peers kept in each topic mesh. libp2p-gossipsub's
 /// default, restated to be explicit about it.
-pub const DEFAULT_MESH_DOUT: usize = 2;
+pub const DEFAULT_MESH_OUTBOUND_MIN: usize = 2;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 // Duration Constants
@@ -84,7 +84,7 @@ pub fn default_config_builder() -> ConfigBuilder {
         .mesh_n_low(DEFAULT_MESH_DLO)
         .mesh_n_high(DEFAULT_MESH_DHI)
         .gossip_lazy(DEFAULT_MESH_DLAZY)
-        .mesh_outbound_min(DEFAULT_MESH_DOUT)
+        .mesh_outbound_min(DEFAULT_MESH_OUTBOUND_MIN)
         .heartbeat_interval(*GOSSIP_HEARTBEAT)
         .fanout_ttl(Duration::from_secs(60))
         .history_length(12)
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(cfg.mesh_n_high(), DEFAULT_MESH_DHI);
     }
 
-    /// Gossipsub keeps some outbound peers in each mesh, as go-libp2p-pubsub's `Dout`, so peers
+    /// Gossipsub keeps some outbound peers in each mesh, as go-libp2p-pubsub's `D_out`, so peers
     /// that dial in alone can't fill it.
     #[test]
     fn test_default_config_keeps_outbound_peers_in_each_mesh() {
