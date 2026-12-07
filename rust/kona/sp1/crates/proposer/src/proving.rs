@@ -60,7 +60,7 @@ use crate::{
     log_proofs::{
         CollectedRequest, EstimateOverBudget, LogBatch, LogBatchProver, MockLogProver,
         Sp1LogProver, check_collected, consolidation_cost, cover, log_batch_poll_interval,
-        make_log_batches, request_budget, scan::scan_span, timestamp_costs,
+        make_log_batches, own_log_batches, request_budget, scan::scan_span, timestamp_costs,
     },
     metrics::ProposerGauge,
     ports::{L2BlockSource, SuperRootSource},
@@ -402,6 +402,15 @@ struct LogBatchProgress {
 impl LogBatchProgress {
     fn new(batch: LogBatch) -> Self {
         Self { batch: Arc::new(batch), request: Mutex::default(), split: Halves::default() }
+    }
+
+    /// This batch's progress for a later stage: the same batch, request and split.
+    fn carried(&self) -> Self {
+        Self {
+            batch: Arc::clone(&self.batch),
+            request: Mutex::new(self.request.lock().clone()),
+            split: Halves(Mutex::new(self.split.get())),
+        }
     }
 
     /// Visits the live batches under this one, in batch order: once it is split, its halves'.
@@ -1256,9 +1265,9 @@ impl SpanProver for GameAttempt<'_, '_> {
 
 /// Collects and checks the range of a span of several timestamps, unless `range_proved` says a
 /// previous attempt proved it, so that one over a limit is bisected before its consolidation is
-/// collected, then collects and checks the consolidation against the stage's live batches. The
-/// range of a single timestamp is collected when it is proved, by chain once it is split (see
-/// [`prove_range`]).
+/// collected, then collects and checks the consolidation against the span's live batches (see
+/// [`LogStage::leaf_batches`]). The range of a single timestamp is collected when it is proved, by
+/// chain once it is split (see [`prove_range`]).
 async fn check_span(
     attempt: &GameAttempt<'_, '_>,
     span: ChunkSpan,
@@ -1285,7 +1294,7 @@ async fn check_span(
         false => None,
     };
     let consolidation =
-        check_consolidation(attempt, span, &synthesized, &configs, &logs.stage.leaf_batches())
+        check_consolidation(attempt, span, &synthesized, &configs, &logs.stage.leaf_batches(span))
             .await?;
     Ok(CheckedSpan { span, synthesized, configs, range, consolidation })
 }
@@ -1441,10 +1450,11 @@ async fn prove_range_halves<P: RangeProver>(
     Ok(ranges)
 }
 
-/// Collects the consolidation of `span` against `batches`, estimates it, and checks it against
-/// its budget and, with [`LOG_BATCH_PROOF_STDIN_BYTES`] for each batch proof it will carry,
-/// against the stdin limit. The collection takes the batches' entries, since each batch proof is
-/// verified to commit exactly them.
+/// Collects the consolidation of `span` against `batches`, the span's live batches (see
+/// [`LogStage::leaf_batches`]), estimates it, and checks it against its budget and, with
+/// [`LOG_BATCH_PROOF_STDIN_BYTES`] for each batch proof it will carry, against the stdin limit.
+/// The collection takes the batches' entries, since each batch proof is verified to commit
+/// exactly them.
 async fn check_consolidation(
     attempt: &GameAttempt<'_, '_>,
     span: ChunkSpan,
@@ -1503,8 +1513,33 @@ async fn check_consolidation(
         &log_commitments,
         None,
     )?;
-    let consolidation_stdin_bytes =
-        ensure_consolidation_fits(&stdin, carried.len(), settings.max_stdin_bytes)?;
+    let consolidation_stdin_bytes = match ensure_consolidation_fits(
+        &stdin,
+        carried.len(),
+        settings.max_stdin_bytes,
+    ) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let (budget, witness_limit) =
+                (request_budget(settings.log_gas_limit), settings.max_stdin_bytes.get());
+            if is_too_large(&err) &&
+                stage.record_own_batches(
+                    span,
+                    &carried,
+                    &collected.served,
+                    budget,
+                    witness_limit,
+                )?
+            {
+                // Flattened, so the attempt fails without the game counting as unprovable.
+                bail!(
+                    "timestamp {} needs its own log batches, which the next attempt proves: {err:#}",
+                    span.claimed
+                );
+            }
+            return Err(err);
+        }
+    };
     tracing::info!(
         estimate,
         budget = request_budget(settings.range_gas_limit),
@@ -1533,20 +1568,19 @@ fn covering_proofs(
 }
 
 /// `consolidation` with the proofs of the batches it carries, from `proven`. A consolidation that
-/// carries a batch split since its collection is dropped and collected again, by `recollect`,
-/// against the proven batches.
+/// carries a batch split since its collection is dropped and collected again by `recollect`,
+/// against the live batches of its span, which `proven` holds once every batch is proven.
 async fn with_batch_proofs(
     consolidation: CheckedConsolidation,
     proven: &[ProvenBatch],
-    recollect: impl AsyncFnOnce(Vec<Arc<LogBatch>>) -> Result<CheckedConsolidation>,
+    recollect: impl AsyncFnOnce() -> Result<CheckedConsolidation>,
 ) -> Result<(CheckedConsolidation, Vec<Arc<SP1ProofWithPublicValues>>)> {
     if let Some(proofs) = covering_proofs(&consolidation.covering, proven) {
         return Ok((consolidation, proofs));
     }
     tracing::info!("A carried log batch was split; collecting the consolidation again");
     drop(consolidation);
-    let leaves = proven.iter().map(|proven| Arc::clone(&proven.batch)).collect();
-    let consolidation = recollect(leaves).await?;
+    let consolidation = recollect().await?;
     let proofs = covering_proofs(&consolidation.covering, proven)
         .context("a carried log batch has no proof")?;
     Ok((consolidation, proofs))
@@ -1583,8 +1617,9 @@ async fn prove_checked_span(
     if !consolidation.covering.is_empty() {
         let proven = logs.proofs.clone().await.map_err(|err| batch_failure(&err))?;
         let (proven_consolidation, proofs) =
-            with_batch_proofs(consolidation, &proven, async |leaves| {
-                check_consolidation(attempt, span, &synthesized, &configs, &leaves).await
+            with_batch_proofs(consolidation, &proven, async || {
+                let batches = logs.stage.leaf_batches(span);
+                check_consolidation(attempt, span, &synthesized, &configs, &batches).await
             })
             .await?;
         consolidation = proven_consolidation;
@@ -1881,8 +1916,16 @@ struct LogStage {
     table: bool,
     /// The scanned costs of the game's transitions, by timestamp (see [`LogStage::span_costs`]).
     costs: Vec<ScannedTimestampCost>,
-    /// The table path's batches; empty on the receipts path.
+    /// The table path's batches, each once by ID: the game's, then those of timestamps given their
+    /// own. Empty on the receipts path.
     batches: Vec<LogBatchProgress>,
+    /// How many of `batches` are the game's.
+    game_batches: usize,
+    /// The indices into `batches` of each timestamp's own batches, by timestamp.
+    timestamp_batches: BTreeMap<u64, Vec<usize>>,
+    /// Own batches recorded for timestamps by [`LogStage::record_own_batches`], which the next
+    /// attempt adds (see [`LogStage::with_own_batches`]).
+    recorded_own_batches: Mutex<BTreeMap<u64, Vec<LogBatch>>>,
     /// Set when the next attempt must scan the span again.
     stale: AtomicBool,
 }
@@ -1896,11 +1939,26 @@ impl LogStage {
         self.stale.load(Ordering::Relaxed)
     }
 
-    /// The live batches, in batch order.
-    fn leaf_batches(&self) -> Vec<Arc<LogBatch>> {
+    /// The live batches that a consolidation of `span` is collected against, in batch order: a
+    /// single timestamp's own batches when it has them, otherwise the game-wide batches. A split
+    /// batch's halves stand for it in either group.
+    fn leaf_batches(&self, span: ChunkSpan) -> Vec<Arc<LogBatch>> {
+        let own = self.timestamp_batches.get(&span.claimed).filter(|_| !span.is_splittable());
         let mut leaves = Vec::new();
-        for progress in &self.batches {
+        let mut visit = |progress: &LogBatchProgress| {
             progress.visit_leaves(&mut |leaf| leaves.push(Arc::clone(&leaf.batch)));
+        };
+        match own {
+            Some(indices) => {
+                for &index in indices {
+                    visit(&self.batches[index]);
+                }
+            }
+            None => {
+                for progress in &self.batches[..self.game_batches] {
+                    visit(progress);
+                }
+            }
         }
         leaves
     }
@@ -1914,6 +1972,105 @@ impl LogStage {
         let first = (span.agreed - game.starting_ts) as usize;
         let last = (span.claimed - game.starting_ts) as usize;
         self.costs.get(first..last).context("the log stage has no costs for the span")
+    }
+
+    /// Records the own batches of the single timestamp of `span`, whose consolidation carries
+    /// `carried`, the game's batches that hold `served`, over the stdin limit, when they are fewer
+    /// than `carried` (see [`own_log_batches`]), and returns whether it did. A span of several
+    /// timestamps, or a timestamp that has its own batches already, gets none.
+    fn record_own_batches(
+        &self,
+        span: ChunkSpan,
+        carried: &[&LogBatch],
+        served: &[B256],
+        budget: u64,
+        witness_limit: u64,
+    ) -> Result<bool> {
+        if span.is_splittable() || self.timestamp_batches.contains_key(&span.claimed) {
+            return Ok(false);
+        }
+        let own = own_log_batches(carried, served, budget, witness_limit)?;
+        if own.len() >= carried.len() {
+            return Ok(false);
+        }
+        tracing::warn!(
+            timestamp = span.claimed,
+            game_batches = carried.len(),
+            own_batches = own.len(),
+            "Timestamp's consolidation does not fit with the game's log batches; giving it its own"
+        );
+        ProposerGauge::LogTimestampBatchSets.increment(1.0);
+        self.recorded_own_batches.lock().insert(span.claimed, own);
+        Ok(true)
+    }
+
+    /// This stage with the recorded own batches added (see [`LogStage::new`]); `None` when none
+    /// are recorded.
+    fn with_own_batches(&self) -> Option<Self> {
+        if self.recorded_own_batches.lock().is_empty() {
+            return None;
+        }
+        let game =
+            self.batches[..self.game_batches].iter().map(LogBatchProgress::carried).collect();
+        Some(Self::new(self.table, self.costs.clone(), game, self.take_own_batches()))
+    }
+
+    /// The own batches of each timestamp, applied or recorded since (which it takes), each carried
+    /// with its request and split when this stage holds it already.
+    fn take_own_batches(&self) -> BTreeMap<u64, Vec<LogBatchProgress>> {
+        let held: HashMap<B256, &LogBatchProgress> =
+            self.batches.iter().map(|progress| (progress.batch.id, progress)).collect();
+        let mut own: BTreeMap<u64, Vec<LogBatchProgress>> = self
+            .timestamp_batches
+            .iter()
+            .map(|(&timestamp, indices)| {
+                (timestamp, indices.iter().map(|&index| self.batches[index].carried()).collect())
+            })
+            .collect();
+        for (timestamp, batches) in std::mem::take(&mut *self.recorded_own_batches.lock()) {
+            let batches = batches
+                .into_iter()
+                .map(|batch| {
+                    held.get(&batch.id)
+                        .map_or_else(|| LogBatchProgress::new(batch), |progress| progress.carried())
+                })
+                .collect();
+            own.insert(timestamp, batches);
+        }
+        own
+    }
+
+    /// The stage of the game's batches `game` and each timestamp's `own` batches, added after them
+    /// once by ID.
+    fn new(
+        table: bool,
+        costs: Vec<ScannedTimestampCost>,
+        game: Vec<LogBatchProgress>,
+        own: BTreeMap<u64, Vec<LogBatchProgress>>,
+    ) -> Self {
+        let game_batches = game.len();
+        let mut batches = game;
+        let mut index_of: HashMap<B256, usize> = batches
+            .iter()
+            .enumerate()
+            .map(|(index, progress)| (progress.batch.id, index))
+            .collect();
+        let timestamp_batches = own
+            .into_iter()
+            .map(|(timestamp, own)| {
+                let indices = own
+                    .into_iter()
+                    .map(|progress| {
+                        *index_of.entry(progress.batch.id).or_insert_with(|| {
+                            batches.push(progress);
+                            batches.len() - 1
+                        })
+                    })
+                    .collect();
+                (timestamp, indices)
+            })
+            .collect();
+        Self { table, costs, batches, game_batches, timestamp_batches, ..Default::default() }
     }
 }
 
@@ -1954,7 +2111,9 @@ async fn start_game_logs<'a>(
     progress: &GameProgress,
 ) -> Result<GameLogs<'a>> {
     let stage = match progress.log_stage() {
-        Some(stage) if !stage.is_stale() => stage,
+        Some(stage) if !stage.is_stale() => {
+            stage.with_own_batches().map_or(stage, |extended| progress.store_log_stage(extended))
+        }
         previous => progress.store_log_stage(
             scan_log_stage(host_inputs, request, plans, previous.as_deref()).await?,
         ),
@@ -1979,8 +2138,9 @@ async fn start_game_logs<'a>(
 }
 
 /// Scans the span and, on the table path, makes the batches, with the requests of `previous` (see
-/// [`batch_progress`]). A replaced head is read through the first chunk's host, which serves every
-/// timestamp of the game, since the re-execution reads only the game's L1 head.
+/// [`batch_progress`]) and its own batches (see [`LogStage::take_own_batches`]). A replaced head is
+/// read through the first chunk's host, which serves every timestamp of the game, since the
+/// re-execution reads only the game's L1 head.
 async fn scan_log_stage(
     host_inputs: &HostInputs,
     request: &ProveGameRequest<'_>,
@@ -2020,7 +2180,8 @@ async fn scan_log_stage(
     } else {
         Vec::new()
     };
-    Ok(LogStage { table, costs, batches, stale: AtomicBool::new(false) })
+    let own = previous.map(LogStage::take_own_batches).unwrap_or_default();
+    Ok(LogStage::new(table, costs, batches, own))
 }
 
 /// The progress of `batches`. A batch of `previous` with the same ID keeps its request and its
@@ -2034,14 +2195,9 @@ fn batch_progress(batches: Vec<LogBatch>, previous: Option<&LogStage>) -> Vec<Lo
     batches
         .into_iter()
         .map(|batch| {
-            carried.remove(&batch.id).map_or_else(
-                || LogBatchProgress::new(batch),
-                |previous| LogBatchProgress {
-                    batch: Arc::clone(&previous.batch),
-                    request: Mutex::new(previous.request.lock().clone()),
-                    split: Halves(Mutex::new(previous.split.get())),
-                },
-            )
+            carried
+                .remove(&batch.id)
+                .map_or_else(|| LogBatchProgress::new(batch), LogBatchProgress::carried)
         })
         .collect()
 }
@@ -2311,7 +2467,7 @@ pub(crate) async fn prove_game_inner(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{BTreeMap, HashMap},
+        collections::{BTreeMap, BTreeSet, HashMap},
         fmt::Write,
         path::Path,
         sync::{
@@ -2323,12 +2479,14 @@ mod tests {
     use alloy_primitives::{Address, U256, keccak256};
     use futures::StreamExt;
     use kona_sp1_client_utils::{
+        log_commitment::LOG_COMMITMENT_ENTRY_LEN,
         super_root::{SuperOptimisticBlock, SuperRangeTransition, SuperRootError},
         test_utils::valid_aggregation_inputs,
     };
     use kona_sp1_super_range_executor::{
-        BlockId, ChainId, ChainIdAndOutput, OutputV0, OutputWithRequiredL1, SuperRootResponseData,
-        SuperV1, WitnessTooLarge,
+        BlockId, ChainId, ChainIdAndOutput, LogBatchBlock, OutputV0, OutputWithRequiredL1,
+        SuperRootResponseData, SuperV1, WitnessTooLarge, batch_log_blocks,
+        estimate_log_commitment_pgu,
     };
     use sp1_sdk::SP1PublicValues;
     use tracing::{
@@ -2338,6 +2496,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::config::DEFAULT_LOG_GAS_LIMIT;
 
     #[derive(Debug, Default)]
     struct CapturedSpan {
@@ -3959,8 +4118,8 @@ mod tests {
     }
 
     /// A batch of the blocks `numbers`, with one entry per block.
-    fn multi_block_batch(numbers: std::ops::RangeInclusive<u64>) -> LogBatch {
-        let blocks: Vec<_> = numbers.map(log_block).collect();
+    fn multi_block_batch(numbers: impl IntoIterator<Item = u64>) -> LogBatch {
+        let blocks: Vec<_> = numbers.into_iter().map(log_block).collect();
         let expected = blocks.iter().flat_map(|block| vec![block.number as u8; 72]).collect();
         LogBatch::new(blocks, expected)
     }
@@ -3970,11 +4129,8 @@ mod tests {
     }
 
     fn table_stage(batches: impl IntoIterator<Item = LogBatch>) -> LogStage {
-        LogStage {
-            table: true,
-            batches: batch_progress(batches.into_iter().collect(), None),
-            ..Default::default()
-        }
+        let batches = batch_progress(batches.into_iter().collect(), None);
+        LogStage { table: true, game_batches: batches.len(), batches, ..Default::default() }
     }
 
     /// Pins every batch request submitted before the first poll.
@@ -4090,7 +4246,8 @@ mod tests {
         let proven_batches: Vec<_> =
             proven.iter().map(|proven| Arc::clone(&proven.batch)).collect();
         assert_eq!(ids(&proven_batches), half_ids);
-        assert_eq!(ids(&stage.leaf_batches()), half_ids);
+        let span = ChunkSpan { agreed: 100, claimed: 102 };
+        assert_eq!(ids(&stage.leaf_batches(span)), half_ids);
         assert_eq!([halves[0].blocks.len(), halves[1].blocks.len()], [2, 2]);
         assert_eq!(
             [halves[0].expected.clone(), halves[1].expected.clone()].concat(),
@@ -4107,7 +4264,7 @@ mod tests {
             covering,
         };
         let (current, proofs) =
-            with_batch_proofs(consolidation(proven_batches[1..].to_vec()), &proven, async |_| {
+            with_batch_proofs(consolidation(proven_batches[1..].to_vec()), &proven, async || {
                 Err(anyhow!("a consolidation of proven batches is collected again"))
             })
             .await
@@ -4117,16 +4274,195 @@ mod tests {
 
         let recollected = AtomicUsize::new(0);
         let (current, proofs) =
-            with_batch_proofs(consolidation(vec![Arc::new(parent)]), &proven, async |leaves| {
+            with_batch_proofs(consolidation(vec![Arc::new(parent)]), &proven, async || {
                 recollected.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(ids(&leaves), half_ids);
-                Ok(consolidation(leaves[1..].to_vec()))
+                Ok(consolidation(stage.leaf_batches(span)[1..].to_vec()))
             })
             .await
             .unwrap();
         assert_eq!(recollected.load(Ordering::SeqCst), 1);
         assert_eq!(ids(&current.covering), half_ids[1..]);
         assert_eq!(proofs[0].public_values.as_slice(), halves[1].expected);
+    }
+
+    /// Pins a timestamp's own batches chosen only for its single-timestamp span, and an own batch
+    /// split after an unexecutable proof replaced by its halves.
+    #[tokio::test]
+    async fn leaf_batches_choose_own_batches_only_for_their_single_timestamp() {
+        let game = [multi_block_batch(1..=2), multi_block_batch(3..=4)];
+        let own = multi_block_batch(5..=8);
+        let stage = Arc::new(LogStage {
+            table: true,
+            batches: batch_progress(vec![game[0].clone(), game[1].clone(), own.clone()], None),
+            game_batches: 2,
+            timestamp_batches: BTreeMap::from([(105, vec![2])]),
+            ..Default::default()
+        });
+        let ids = |span| stage.leaf_batches(span).iter().map(|batch| batch.id).collect::<Vec<_>>();
+        let game_ids = [game[0].id, game[1].id];
+        let single = ChunkSpan { agreed: 104, claimed: 105 };
+        let other_single = ChunkSpan { agreed: 105, claimed: 106 };
+        assert_eq!(ids(single), [own.id]);
+        assert_eq!(ids(ChunkSpan { agreed: 103, claimed: 105 }), game_ids);
+        assert_eq!(ids(other_single), game_ids);
+
+        let prover = Arc::new(ScriptedLogProver::default());
+        prover.unexecutable.lock().unwrap().insert(own.id);
+        start_log_batches(prover, Arc::clone(&stage)).await.unwrap().await.unwrap();
+        let half_ids: Vec<_> = own.halves().unwrap().iter().map(|half| half.id).collect();
+        assert_eq!(ids(single), half_ids);
+        assert_eq!(ids(other_single), game_ids);
+    }
+
+    /// Pins own batches recorded only for a single timestamp without them, and only when they are
+    /// fewer than the game's batches its consolidation carried.
+    #[test]
+    fn own_batches_are_recorded_only_when_fewer_for_a_single_timestamp() {
+        let game = [multi_block_batch(1..=2), multi_block_batch(3..=4), multi_block_batch(5..=6)];
+        let carried: Vec<&LogBatch> = game.iter().collect();
+        let served = [1, 3, 5].map(|number| log_block(number).receipts_root);
+        let stage = LogStage {
+            timestamp_batches: BTreeMap::from([(106, vec![0])]),
+            ..table_stage(game.clone())
+        };
+        let record = |agreed, claimed, budget| {
+            stage.record_own_batches(ChunkSpan { agreed, claimed }, &carried, &served, budget, 9)
+        };
+        // One block per batch: as many own batches as carried ones.
+        assert!(!record(104, 105, estimate_log_commitment_pgu([1])).unwrap());
+        assert!(!record(103, 105, u64::MAX).unwrap());
+        assert!(!record(105, 106, u64::MAX).unwrap());
+        assert!(record(104, 105, u64::MAX).unwrap());
+        assert_eq!(
+            *stage.recorded_own_batches.lock(),
+            BTreeMap::from([(105, vec![multi_block_batch([1, 3, 5])])])
+        );
+    }
+
+    /// Pins recorded own batches added once by ID after the game's, two timestamps with the same
+    /// blocks sharing them, with the game's batches keeping their requests.
+    #[test]
+    fn with_own_batches_adds_recorded_batches_once_and_keeps_requests() {
+        let game = [multi_block_batch(1..=2), multi_block_batch(3..=4)];
+        let carried: Vec<&LogBatch> = game.iter().collect();
+        let served = [1, 3].map(|number| log_block(number).receipts_root);
+        let stage = table_stage(game.clone());
+        *stage.batches[0].request.lock() = RequestState::Submitted(B256::repeat_byte(9));
+        assert!(stage.with_own_batches().is_none());
+        for claimed in [105, 106] {
+            let span = ChunkSpan { agreed: claimed - 1, claimed };
+            assert!(stage.record_own_batches(span, &carried, &served, u64::MAX, 9).unwrap());
+        }
+
+        let extended = stage.with_own_batches().expect("own batches were recorded");
+        assert!(stage.with_own_batches().is_none(), "the recorded batches are taken once");
+        let own = multi_block_batch([1, 3]);
+        let ids: Vec<_> = extended.batches.iter().map(|progress| progress.batch.id).collect();
+        assert_eq!(ids, [game[0].id, game[1].id, own.id]);
+        assert_eq!(extended.game_batches, 2);
+        assert_eq!(extended.timestamp_batches, BTreeMap::from([(105, vec![2]), (106, vec![2])]));
+        assert!(matches!(
+            *extended.batches[0].request.lock(),
+            RequestState::Submitted(id) if id == B256::repeat_byte(9)
+        ));
+        let leaves = extended.leaf_batches(ChunkSpan { agreed: 104, claimed: 105 });
+        assert_eq!(leaves.iter().map(|batch| batch.id).collect::<Vec<_>>(), [own.id]);
+    }
+
+    /// Pins own batches, applied or recorded in any timestamp order, kept with their requests
+    /// across a rescan, which builds the stage from a new cut of the game's batches.
+    #[test]
+    fn own_batches_survive_a_rescan_with_their_requests() {
+        let game = [multi_block_batch(1..=2), multi_block_batch(3..=4)];
+        let carried: Vec<&LogBatch> = game.iter().collect();
+        let served = [1, 3].map(|number| log_block(number).receipts_root);
+        let record = |stage: &LogStage, claimed| {
+            let span = ChunkSpan { agreed: claimed - 1, claimed };
+            assert!(stage.record_own_batches(span, &carried, &served, u64::MAX, 9).unwrap());
+        };
+        let stage = table_stage(game.clone());
+        record(&stage, 105);
+        let previous = stage.with_own_batches().expect("own batches were recorded");
+        *previous.batches[2].request.lock() = RequestState::Submitted(B256::repeat_byte(9));
+        record(&previous, 104);
+        record(&previous, 106);
+
+        // As `scan_log_stage` builds it, from a cut that also holds block 5.
+        let rescanned = vec![multi_block_batch(1..=2), multi_block_batch(3..=5)];
+        let stage = LogStage::new(
+            true,
+            Vec::new(),
+            batch_progress(rescanned, Some(&previous)),
+            previous.take_own_batches(),
+        );
+        assert_eq!(stage.batches[2].batch.id, multi_block_batch([1, 3]).id);
+        let own_indices = BTreeMap::from([(104, vec![2]), (105, vec![2]), (106, vec![2])]);
+        assert_eq!(stage.timestamp_batches, own_indices);
+        assert!(matches!(
+            *stage.batches[2].request.lock(),
+            RequestState::Submitted(id) if id == B256::repeat_byte(9)
+        ));
+    }
+
+    /// Pins, at production limits, a timestamp that references one block of every game batch: its
+    /// consolidation over the game's batches is over the stdin limit, while the own batches
+    /// recorded for it fit and serve only its single-timestamp span. The 40,000 uniform blocks cut
+    /// into about 1,100 game batches, and the timestamp's own into about 25.
+    #[test]
+    fn timestamp_batches_keep_a_scattered_timestamp_under_the_stdin_limit() {
+        const BLOCKS: u64 = 40_000;
+        let limit = StdinByteLimit::default();
+        let budget = request_budget(DEFAULT_LOG_GAS_LIMIT);
+        let blocks: Vec<LogBatchBlock> = (0..BLOCKS)
+            .map(|number| {
+                let root = B256::left_padding_from(&number.to_be_bytes());
+                LogBatchBlock {
+                    chain_id: 1,
+                    number,
+                    hash: root,
+                    receipts_root: root,
+                    pgu: 1_766_488_300,
+                    witness_bytes: 3_800_000,
+                }
+            })
+            .collect();
+        let game: Vec<LogBatch> = batch_log_blocks(blocks, budget, limit.get())
+            .into_iter()
+            .map(|blocks| {
+                let expected = blocks
+                    .iter()
+                    .flat_map(|block| {
+                        let mut entry = [0; LOG_COMMITMENT_ENTRY_LEN];
+                        entry[..8].copy_from_slice(&block.number.to_be_bytes());
+                        entry
+                    })
+                    .collect();
+                LogBatch::new(blocks, expected)
+            })
+            .collect();
+        let carried: Vec<&LogBatch> = game.iter().collect();
+        let served: Vec<B256> = game.iter().map(|batch| batch.blocks[0].receipts_root).collect();
+        let err = ensure_consolidation_fits(&SP1Stdin::new(), carried.len(), limit).unwrap_err();
+        assert!(err.downcast_ref::<StdinTooLarge>().is_some(), "{err}");
+
+        let scattered = ChunkSpan { agreed: 99, claimed: 100 };
+        let stage = table_stage(game.clone());
+        assert!(
+            stage.record_own_batches(scattered, &carried, &served, budget, limit.get()).unwrap()
+        );
+        let stage = stage.with_own_batches().expect("own batches were recorded");
+        let own = stage.leaf_batches(scattered);
+        ensure_consolidation_fits(&SP1Stdin::new(), own.len(), limit).unwrap();
+        let own_roots: BTreeSet<B256> = own
+            .iter()
+            .flat_map(|batch| batch.blocks.iter().map(|block| block.receipts_root))
+            .collect();
+        assert_eq!(own_roots, served.iter().copied().collect());
+
+        let game_ids: Vec<_> = game.iter().map(|batch| batch.id).collect();
+        let ids = |span| stage.leaf_batches(span).iter().map(|batch| batch.id).collect::<Vec<_>>();
+        assert_eq!(ids(ChunkSpan { agreed: 100, claimed: 101 }), game_ids);
+        assert_eq!(ids(ChunkSpan { agreed: 98, claimed: 100 }), game_ids);
     }
 
     /// Pins a slot whose submission is dropped mid-flight left missing, so a later attempt can
