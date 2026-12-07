@@ -61,6 +61,36 @@ impl core::fmt::Display for NoQuorumCause {
     }
 }
 
+/// Why [`InteropFilterClientBuilder::build`](super::InteropFilterClientBuilder::build) refused its
+/// configuration. Endpoints are named by index, never by URL, since a URL can carry basic-auth
+/// credentials.
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteropFilterBuildError {
+    /// `min_responses` was set but no endpoint was configured.
+    #[error("min_responses ({min_responses}) is set but no endpoint is configured")]
+    MinResponsesWithoutEndpoints {
+        /// The configured minimum.
+        min_responses: usize,
+    },
+    /// `min_responses` is 0 or exceeds the number of endpoints.
+    #[error(
+        "min_responses ({min_responses}) must be between 1 and the number of endpoints ({endpoints})"
+    )]
+    MinResponsesOutOfRange {
+        /// The configured minimum.
+        min_responses: usize,
+        /// The number of configured endpoints.
+        endpoints: usize,
+    },
+    /// An endpoint is not a URL the RPC client can connect to. The underlying error is dropped
+    /// because its message can quote the URL.
+    #[error("endpoint #{idx} is not a valid RPC URL")]
+    InvalidEndpoint {
+        /// Zero-based position of the endpoint in the configured list.
+        idx: usize,
+    },
+}
+
 /// Starts the message of every definitive rejection. RPC clients such as op-service/txinclude
 /// match it to stop resubmitting a transaction, so it must not change.
 const DEFINITIVE_REJECTION_PREFIX: &str = "interop filter rejected access list";
