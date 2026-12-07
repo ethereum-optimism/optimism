@@ -168,6 +168,13 @@
     "type": "contract IBridgeHook"
   },
   {
+    "bytes": "1",
+    "label": "holdingDeposit",
+    "offset": 20,
+    "slot": "65",
+    "type": "bool"
+  },
+  {
     "bytes": "32",
     "label": "heldDeposits",
     "offset": 0,

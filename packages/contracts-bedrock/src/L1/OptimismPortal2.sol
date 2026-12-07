@@ -148,6 +148,9 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     /// @custom:network-specific
     IBridgeHook public bridgeHook;
 
+    /// @notice Whether a deposit is being held.
+    bool internal holdingDeposit;
+
     /// @notice Deposits the hook is holding, keyed by item ID.
     mapping(bytes32 => bool) public heldDeposits;
 
@@ -894,7 +897,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     ///         If a bridge hook is set, the hook can hold the deposit, unless the sender is the
     ///         ProxyAdmin owner. A held deposit does not emit TransactionDeposited until the hook
     ///         completes it. It is charged before it is held, so the gas the hold spends,
-    ///         including in the token's code, is paid on **top of the charge**.
+    ///         including in the token's code, is paid on **top of the charge**. No deposit can
+    ///         start while another is being held.
     /// @dev    The `msg.value` is locked on the ETHLockbox and minted as ETH when the deposit
     ///         arrives on L2, while `_value` specifies how much ETH to send to the target.
     /// @param _to         Target address on L2.
@@ -948,6 +952,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
 
         // The L1PAO skips the hook so that governance can always reach L2.
         if (_isUsingBridgeHook() && msg.sender != proxyAdminOwner()) {
+            if (holdingDeposit) revert OptimismPortal_NoReentrancy();
+
             BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
                 direction: BridgeHookTypes.Direction.Deposit,
                 asset: BridgeHookTypes.Asset.ETH,
@@ -965,9 +971,11 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
             bytes memory message = _recognize(item);
             if (!bridgeHook.screenDeposit(item)) {
                 _metered(_gasLimit, initialGas);
+                holdingDeposit = true;
                 bytes32 id = _commitHold(item, message, heldDeposits);
                 emit DepositHeld(id);
                 bridgeHook.holdDeposit{ value: msg.value }(item);
+                holdingDeposit = false;
                 return;
             }
         }

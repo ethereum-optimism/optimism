@@ -356,9 +356,9 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _assertReleased(ids[1]);
     }
 
-    /// @notice Tests that a deposit made from a held token deposit's transfer does not lower the
-    ///         held deposit's charge, so the two deposits pay for all the gas they buy (Cantina #28).
-    function test_erc20Deposit_nestedDepositChargedInFull_succeeds() external {
+    /// @notice Tests that a held token deposit's transfer cannot start a deposit, so the two cannot
+    ///         share one gas charge.
+    function test_erc20Deposit_depositWhileHolding_reverts() external {
         CallbackERC20 token = new CallbackERC20();
         token.setCallback(
             address(optimismPortal2),
@@ -367,16 +367,10 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         deal(address(token), alice, AMOUNT, true);
         vm.prank(alice);
         token.approve(address(l1StandardBridge), AMOUNT);
-        vm.roll(block.number + 1);
-        vm.getRecordedLogs();
 
-        uint256 gasBefore = gasleft();
+        vm.expectRevert(IOptimismPortal.OptimismPortal_NoReentrancy.selector);
         vm.prank(alice, alice);
         l1StandardBridge.bridgeERC20To(address(token), remoteToken, bob, AMOUNT, BRIDGE_GAS_LIMIT, hex"");
-        uint256 gasUsed = gasBefore - gasleft();
-
-        assertEq(_heldCount(), 2, "there should be 2 items held");
-        assertGe(gasUsed, _charged(), "the user should have paid for more gas than the deposit's charge");
     }
 
     /// @notice Tests that state gas a held deposit's token spends and refills in the same
@@ -415,7 +409,7 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
     }
 
     /// @notice Returns the number of items the module held since the last log read.
-    function _heldCount() internal returns (uint256 count_) {
+    function _heldCount() internal view returns (uint256 count_) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(module) && logs[i].topics[0] == Held.selector) count_++;
