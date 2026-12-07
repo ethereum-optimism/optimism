@@ -3551,6 +3551,7 @@
                   "op-stack/protocol/privileged-roles",
                   "op-stack/security/faq-sec-model",
                   "op-stack/security/security-policy",
+                  "op-stack/security/security-advisories",
                   "op-stack/security/audit-reports",
                   "op-stack/security/pause",
                   "op-stack/security/exchanges-and-bridges",
