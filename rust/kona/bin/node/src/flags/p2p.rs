@@ -286,7 +286,8 @@ pub struct P2PArgs {
     #[arg(long = "p2p.redial.period", env = "KONA_NODE_P2P_REDIAL_PERIOD", default_value = "60")]
     pub redial_period: u64,
 
-    /// An optional list of bootnode ENRs or node records to start the node with.
+    /// An optional list of bootnode ENRs or node records to start the node with, in place of the
+    /// chain's built-in bootnodes.
     ///
     /// Each entry is an ENR (`enr:...`) or an enode URL (`enode://...`). The flag can be repeated,
     /// or given a comma-separated list.

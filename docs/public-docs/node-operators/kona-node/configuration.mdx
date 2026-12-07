@@ -93,7 +93,7 @@ Supported chain names include all those recognized by `alloy_chains` (e.g., `opt
 | `--p2p.no-bootstore` | `KONA_NODE_P2P_NO_BOOTSTORE` | Disable the bootstore: the node neither saves peers' records nor reads saved ones | `false` |
 | `--p2p.redial <N>` | `KONA_NODE_P2P_REDIAL` | Peer redialing threshold | `500` |
 | `--p2p.redial.period <MINUTES>` | `KONA_NODE_P2P_REDIAL_PERIOD` | Peer dial period | `60` |
-| `--p2p.bootnodes <ENR,...>` | `KONA_NODE_P2P_BOOTNODES` | List of bootnode ENRs or enode URLs. A bootnode at a non-public address needs `--p2p.discovery.private`, see [discovered addresses](#discovered-addresses) | - |
+| `--p2p.bootnodes <ENR,...>` | `KONA_NODE_P2P_BOOTNODES` | List of bootnode ENRs or enode URLs, in place of the chain's built-in bootnodes. A bootnode at a non-public address needs `--p2p.discovery.private`, see [discovered addresses](#discovered-addresses) | - |
 | `--p2p.static-peers <MULTIADDR,...>` | `KONA_NODE_P2P_STATIC_PEERS` | Peers to dial at startup and keep connected, see [static peers](#static-peers). Alias: `--p2p.static` | - |
 | `--p2p.netrestrict <CIDR,...>` | `KONA_NODE_P2P_NETRESTRICT` | Subnets the node connects with, in either direction, and finds peers in, see [allowed subnets](#allowed-subnets) | - |
 | `--p2p.topic-scoring` | `KONA_NODE_P2P_TOPIC_SCORING` | Enable topic scoring | `false` |
@@ -166,7 +166,7 @@ kona-node node --p2p.netrestrict 10.0.0.0/8,192.168.0.0/16 --p2p.discovery.priva
 ```
 
 - Gossip connects only with addresses in the subnets, whether the node dials or is dialed. That covers static peers, peers added with [`opp2p_connectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_connectpeer), and the peers discovery finds. `opp2p_connectPeer` fails at once for an address outside them, and `kona_node_gossip_inbound_connections_refused` counts the connections refused with the reason `outside_allowed_subnets`.
-- Discovery skips the bootnodes outside the subnets, the chain's built-in ones too, and doesn't contact those given as enode URLs. It logs a warning for each bootnode it skips. It neither dials nor saves the nodes outside them that it has a session with, and the bootstore drops the saved records outside them at startup. For a record with both an IPv4 and an IPv6 address, the one discovery uses counts: the IPv4 one, unless discovery listens on IPv6.
+- Discovery skips the bootnodes outside the subnets, the chain's built-in ones too, and doesn't contact those given as enode URLs. It logs a warning for each bootnode it skips. Bootnodes given with `--p2p.bootnodes` replace the built-in ones, so give ones inside the subnets. It neither dials nor saves the nodes outside them that it has a session with, and the bootstore drops the saved records outside them at startup. For a record with both an IPv4 and an IPv6 address, the one discovery uses counts: the IPv4 one, unless discovery listens on IPv6.
 - Discovery still uses only public addresses without `--p2p.discovery.private`, so private subnets need that flag too, as in the example. The node logs a warning at startup when the flag isn't set.
 - The node logs a warning at startup if a static peer given by IP is outside the subnets. One given by DNS name is checked when it's dialed.
 
@@ -186,7 +186,7 @@ op-node applies `--p2p.netrestrict` only to discovery: it accepts gossip connect
 
 <Warning>
 
-Static peers don't turn discovery off. On a chain in the superchain registry, discovery starts from the chain's built-in bootnodes, even with no `--p2p.bootnodes`, and from the peers saved in its bootstore. So the node still finds other nodes and connects to them, and they can find it. To connect only to static peers, also set `--p2p.no-discovery`, see [running without discovery](#running-without-discovery).
+Static peers don't turn discovery off. On a chain in the superchain registry, discovery starts from the chain's built-in bootnodes when no `--p2p.bootnodes` are given, and from the peers saved in its bootstore. So the node still finds other nodes and connects to them, and they can find it. To connect only to static peers, also set `--p2p.no-discovery`, see [running without discovery](#running-without-discovery).
 
 </Warning>
 
@@ -240,7 +240,7 @@ The node finds its peers as follows:
 |-----------|-----------|--------------|----------|
 | On | None, chain in the registry | Any | Connects to the peers it finds from the chain's built-in bootnodes, to the peers it finds from its bootstore, and to its static peers. |
 | On | None, chain not in the registry | Any | Connects to the peers it finds from its bootstore, if any, and to its static peers. Otherwise it finds nobody until other nodes bootstrap from it, as the first bootnode of a new network does. |
-| On | Set | Any | Connects to the peers it finds from the bootnodes given and the built-in ones, to the peers it finds from its bootstore, and to its static peers. |
+| On | Set | Any | Connects to the peers it finds from the bootnodes given, to the peers it finds from its bootstore, and to its static peers. |
 | Off | Ignored | Set | Connects only to its static peers and the peers that dial it. A static peer that's down is dialed again once a minute, so a node can start before its peers. |
 | Off | Ignored | None | Connects only to peers that dial it, or that are added with `opp2p_connectPeer`, as the hub of a group does. |
 

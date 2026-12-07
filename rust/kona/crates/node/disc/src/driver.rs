@@ -265,7 +265,7 @@ impl Discv5Driver {
         Some(RecordToDial { event: kind, enr, socket })
     }
 
-    /// Bootstraps the [`Discv5`] table with bootnodes, and adds those of our chain to `store`.
+    /// Bootstraps the [`Discv5`] table with `bootnodes`, and adds those of our chain to `store`.
     /// Returns the records of those of our chain, for gossip to dial.
     async fn bootstrap_peers(
         store: &mut BootStore,
@@ -277,7 +277,7 @@ impl Discv5Driver {
         let initial_store_length = store.len();
         let mut ours = Vec::new();
 
-        for bn in bootnodes.0.into_iter().chain(BootNodes::from_chain_id(chain_id).0) {
+        for bn in bootnodes.0 {
             let res = match bn {
                 BootNode::Enr(enr) => Ok(enr),
                 BootNode::Enode(enode) => {
@@ -463,9 +463,9 @@ impl Discv5Driver {
             // Evidence from before the restart, dated after it by a clock that ran ahead, would
             // count as reached since, see `forward_saved`.
             store.cap_evidence(started_at);
-            let bootnodes =
-                Self::bootstrap_peers(&mut store, self.bootnodes, chain_id, &filter, &self.disc)
-                    .await;
+            let bootnodes = self.bootnodes.or_built_in(chain_id);
+            let ours =
+                Self::bootstrap_peers(&mut store, bootnodes, chain_id, &filter, &self.disc).await;
 
             // Step 4: Remove the saved records the filter rejects: the bootstore may hold records
             // saved by an earlier version, which didn't check them, or while the filter allowed
@@ -483,7 +483,7 @@ impl Discv5Driver {
             // it has reached it, and one that doesn't answer discovery, as a bootnode that runs
             // gossip only, gets no session that would hand it over.
             if self.forward {
-                forward_bootnodes(bootnodes, &enr_sender);
+                forward_bootnodes(ours, &enr_sender);
             }
 
             // Step 6: Run the core driver loop.

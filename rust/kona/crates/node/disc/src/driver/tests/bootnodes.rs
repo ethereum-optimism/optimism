@@ -251,7 +251,7 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
     // If an ENR is added, this check will fail.
     Discv5Driver::bootstrap_peers(
         &mut discovery.bootstore,
-        discovery.bootnodes,
+        BootNodes::testnet(),
         OP_SEPOLIA_CHAIN_ID,
         &discovery.filter,
         &discovery.disc,
@@ -330,7 +330,7 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
     // If an ENR is added, this check will fail.
     Discv5Driver::bootstrap_peers(
         &mut discovery.bootstore,
-        discovery.bootnodes,
+        BootNodes::mainnet(),
         OP_MAINNET_CHAIN_ID,
         &discovery.filter,
         &discovery.disc,
