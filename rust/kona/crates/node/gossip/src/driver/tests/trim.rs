@@ -136,6 +136,47 @@ async fn test_trim_closes_peers_that_dialed_in_first(#[case] cross_dial: bool) {
     assert_eq!(hub_peers(&drivers), vec![1]);
 }
 
+/// A peer's grace runs from its first connection, and closing that connection as a duplicate
+/// while a later one stays open doesn't restart it. Otherwise a peer could stay in grace, out of
+/// the trim's reach, by dialing again now and then. For a pair, both close the connection the
+/// larger peer ID dialed, so the hub has the larger ID and dials first.
+#[tokio::test(start_paused = true)]
+async fn test_a_closed_duplicate_does_not_restart_a_peers_grace() {
+    let (smaller, larger) = ordered_keypairs();
+    let memory = || Multiaddr::empty().with(Protocol::Memory(0));
+    let mut drivers = Vec::new();
+    for keypair in [larger, smaller] {
+        let mut starter = memory_driver_builder_at(keypair, memory()).build().expect("build");
+        starter.config.duplicate_connection_grace = Duration::from_millis(100);
+        drivers.push(starter.start().await.expect("listen"));
+    }
+    let (hub_id, peer_id) = (*drivers[0].local_peer_id(), *drivers[1].local_peer_id());
+    let peer_addr = drivers[1].peer_addr();
+    drivers[0].dial_multiaddr(peer_addr).expect("dial");
+    poll_all_until(&mut drivers, |drivers| drivers[0].is_connected(&peer_id)).await;
+    let first = drivers[0].connections[&peer_id].first_established;
+
+    // Later, the peer dials too. `dial_peer` refuses a connected peer, so through the swarm.
+    poll_all_for(&mut drivers, GRACE / 2).await;
+    let opts = DialOpts::peer_id(hub_id)
+        .addresses(vec![drivers[0].peer_addr().into()])
+        .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+        .allocate_new_port()
+        .build();
+    drivers[1].swarm.dial(opts).expect("dial");
+    // The hub's own connection, the first, is closed as the duplicate.
+    poll_all_until(&mut drivers, |drivers| {
+        let open = &drivers[0].connections[&peer_id].open;
+        open.len() == 1 && open.values().all(|connection| connection.dialer == peer_id)
+    })
+    .await;
+
+    let peer = &drivers[0].connections[&peer_id];
+    let open = peer.open.values().next().expect("one connection");
+    assert!(open.established > first, "the open connection is the later one");
+    assert_eq!(peer.first_established, first);
+}
+
 /// Two keypairs, the one with the smaller peer ID first.
 fn ordered_keypairs() -> (Keypair, Keypair) {
     let (a, b) = (Keypair::generate_secp256k1(), Keypair::generate_secp256k1());
