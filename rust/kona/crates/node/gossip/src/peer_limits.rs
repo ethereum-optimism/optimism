@@ -42,8 +42,13 @@
 //! - op-node counts connections, not peers. Duplicates are closed within seconds anyway, and a peer
 //!   with two connections shouldn't take two slots.
 //! - op-node ranks by connection manager tags, which only mark peers discovery has seen, then by
-//!   streams and direction. kona ranks peers it chose to dial first: an inbound peer can't promote
-//!   itself by starting a discovery session.
+//!   streams and direction. kona ranks peers it dialed first: a peer already connected inbound
+//!   can't promote itself by starting a discovery session.
+//!
+//! Discovery hands over the record of any node that starts a session with ours, so a node that
+//! isn't connected yet can still get itself dialed while a slot is free, and then counts as a peer
+//! the node dialed. Limits on dials per subnet, and dialing verified records first, are left to
+//! later changes.
 
 use crate::InvalidPeerLimits;
 use libp2p::PeerId;
