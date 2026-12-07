@@ -637,6 +637,15 @@ func (oc *OpConductor) HTTPEndpoint() string {
 	return fmt.Sprintf("http://%s", oc.rpcServer.Endpoint())
 }
 
+// MetricsEndpoint returns the bound HTTP metrics endpoint after Start.
+// It returns an empty string if metrics are disabled.
+func (oc *OpConductor) MetricsEndpoint() string {
+	if oc.metricsServer == nil {
+		return ""
+	}
+	return oc.metricsServer.HTTPEndpoint()
+}
+
 func (oc *OpConductor) OverrideLeader(override bool) {
 	oc.leaderOverride.Store(override)
 }
