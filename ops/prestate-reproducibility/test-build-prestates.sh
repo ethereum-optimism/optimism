@@ -28,7 +28,7 @@ case "$1 $2" in
       ln -s "$TEST_ROOT/outside" "$3/rust/kona/sp1/programs/target/elf-compilation"
     fi ;;
   "worktree remove") ;;
-  "tag --list") ;;
+  "tag --list") [[ "$3" != 'kona-sp1-program/v*' ]] || printf 'kona-sp1-program/v0.0.5\n' ;;
   "rev-parse --verify")
     [[ "$3" == refs/tags/kona-sp1-program/v*'^{commit}' ]] || exit 1
     [[ "$TEST_SCENARIO" != "missing-tag" ]] || exit 1
@@ -64,6 +64,10 @@ case "$1" in
     shift 2
     case "$1 $2" in
       "go run")
+        [[ "$4" == "--tags" ]] && grep -qx 'kona-sp1-program/v0.0.5' "$5" || {
+          echo 'kona-sp1-program tags were not passed to the version selector' >&2
+          exit 1
+        }
         while [[ "$1" != "--output" ]]; do shift; done
         printf 'snapshot\n' > "$2"
         if [[ "$TEST_SCENARIO" == "zero" ]]; then
