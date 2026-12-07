@@ -319,7 +319,7 @@ impl NetworkBehaviour for Behaviour {
             return Err(Self::refuse_inbound(refusal));
         }
         if self.pending_inbound.len() >= self.max_inbound {
-            let refusal = DialError::PendingInboundLimit { limit: self.max_inbound };
+            let refusal = DialError::InboundHandshakeLimit { limit: self.max_inbound };
             debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection while the inbound handshakes are full");
             return Err(Self::refuse_inbound(refusal));
         }
@@ -361,7 +361,7 @@ impl NetworkBehaviour for Behaviour {
             !self.connected_peers.contains_key(&peer) &&
             self.unprotected_inbound_peers() >= self.max_inbound
         {
-            let refusal = DialError::InboundLimit { limit: self.max_inbound };
+            let refusal = DialError::InboundPeerLimit { limit: self.max_inbound };
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection while the inbound peers are full");
             return Err(Self::refuse_inbound(refusal));
         }
@@ -593,11 +593,11 @@ mod tests {
     #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
     })]
-    #[case::pending_inbound("pending_inbound", |gate: &mut Behaviour, _: PeerId| {
+    #[case::inbound_handshakes("inbound_handshakes", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::default().with_max_inbound(1);
         pending(gate, 1).expect("the first handshake is let in");
     })]
-    #[case::inbound("inbound", |gate: &mut Behaviour, _: PeerId| {
+    #[case::inbound_peers("inbound_peers", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::default().with_max_inbound(1);
         establish(gate, PeerId::random(), 1, true);
     })]
@@ -640,7 +640,10 @@ mod tests {
         assert!(pending(&mut gate, 0).is_ok());
         assert!(pending(&mut gate, 1).is_ok());
 
-        assert!(matches!(pending(&mut gate, 2), Err(DialError::PendingInboundLimit { limit: 2 })));
+        assert!(matches!(
+            pending(&mut gate, 2),
+            Err(DialError::InboundHandshakeLimit { limit: 2 })
+        ));
     }
 
     /// A handshake that completes, whether the gate then lets the connection in or not, or that
@@ -701,7 +704,7 @@ mod tests {
     /// refused once its handshake completes. A protected peer, and a peer already connected, in
     /// either direction, are let in.
     #[rstest]
-    #[case::new_peer(Peer::New, Some("inbound"))]
+    #[case::new_peer(Peer::New, Some("inbound_peers"))]
     #[case::protected_peer(Peer::Protected, None)]
     #[case::connected_peer(Peer::DialedIn, None)]
     #[case::peer_we_dialed(Peer::WeDialed, None)]
@@ -723,7 +726,7 @@ mod tests {
 
         assert_eq!(refused.as_ref().map(DialError::reason), refusal);
         if let Some(refused) = refused {
-            assert!(matches!(refused, DialError::InboundLimit { limit: 1 }), "{refused:?}");
+            assert!(matches!(refused, DialError::InboundPeerLimit { limit: 1 }), "{refused:?}");
         }
     }
 

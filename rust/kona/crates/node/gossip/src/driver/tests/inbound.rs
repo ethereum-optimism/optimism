@@ -23,7 +23,7 @@ async fn test_a_stalled_handshake_holds_the_only_slot() {
 
     peer.dial_multiaddr(hub_addr.clone()).expect("dial");
     let refusal = inbound_refusal(&mut hub, &mut peer).await;
-    assert!(matches!(refusal, Some(DialError::PendingInboundLimit { limit: 1 })), "{refusal:?}");
+    assert!(matches!(refusal, Some(DialError::InboundHandshakeLimit { limit: 1 })), "{refusal:?}");
 
     drop(stalled);
     let failed = async {
@@ -72,7 +72,7 @@ async fn test_inbound_peers_are_capped_at_hi() {
 
     other.dial_multiaddr(hub.peer_addr()).expect("dial");
     let refusal = inbound_refusal(&mut hub, &mut other).await;
-    assert!(matches!(refusal, Some(DialError::InboundLimit { limit: 1 })), "{refusal:?}");
+    assert!(matches!(refusal, Some(DialError::InboundPeerLimit { limit: 1 })), "{refusal:?}");
 
     protected.dial_multiaddr(hub.peer_addr()).expect("dial");
     let refusal = inbound_refusal(&mut hub, &mut protected).await;
