@@ -31,7 +31,8 @@ type OpRethConfig struct {
 	// reject --proofs-history in the mode under test.
 	DisableProofsHistory bool
 	// InteropURLs are the interop filter HTTP endpoints, combined by quorum. With none, on a chain
-	// that schedules interop, the node gets a filter that accepts every interop tx.
+	// that schedules interop, devstack starts a filter that accepts every interop tx and points the
+	// node at it; op-reth itself would reject every interop tx without a filter.
 	InteropURLs []string
 }
 
