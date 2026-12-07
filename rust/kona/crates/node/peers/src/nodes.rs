@@ -25,6 +25,12 @@ impl BootNodes {
         }
     }
 
+    /// Returns these bootnodes, or the built-in ones of the chain with `chain_id` if there are
+    /// none: bootnodes given to the node replace the built-in ones, as in op-node.
+    pub fn or_built_in(self, chain_id: u64) -> Self {
+        if self.is_empty() { Self::from_chain_id(chain_id) } else { self }
+    }
+
     /// Returns the bootnodes for the mainnet.
     pub fn mainnet() -> Self {
         Self(OP_BOOTNODES.clone())
@@ -150,6 +156,16 @@ mod tests {
 
         let unknown = BootNodes::from_chain_id(0);
         assert!(unknown.is_empty());
+    }
+
+    /// The built-in bootnodes are used only if none are given, so that an operator can replace
+    /// them, such as with ones inside the allowed subnets.
+    #[test]
+    fn test_bootnodes_or_built_in() {
+        assert_eq!(BootNodes::default().or_built_in(OP_MAINNET_CHAIN_ID), BootNodes::mainnet());
+
+        let given = BootNodes(vec![BootNodes::testnet().0[0].clone()]);
+        assert_eq!(given.clone().or_built_in(OP_MAINNET_CHAIN_ID), given);
     }
 
     #[test]

@@ -299,7 +299,7 @@ Removes protection from a peer, allowing it to be disconnected by automatic prun
 
 Connects to a specific peer using a multiaddress, and returns once the peer is connected.
 
-It respects blocks and bans: if the peer, its IP address or its subnet is [blocked](#opp2p_blockpeer), or the peer is banned for its score, the call fails at once with the reason, and nothing is dialed. To connect such a peer, unblock it first; [`opp2p_unblockPeer`](#opp2p_unblockpeer) lifts a ban too. The call also fails at once if the peer has reached its redial limit. A dial that fails, for example because nothing listens at the address, returns the dial's error, and one that doesn't finish within 30 seconds times out.
+It respects blocks and bans: if the peer, its IP address or its subnet is [blocked](#opp2p_blockpeer), or the peer is banned for its score, the call fails at once with the reason, and nothing is dialed. To connect such a peer, unblock it first; [`opp2p_unblockPeer`](#opp2p_unblockpeer) lifts a ban too. The call also fails at once if the peer has reached its redial limit, or if its address is outside the [allowed subnets](/node-operators/kona-node/configuration#allowed-subnets). A dial that fails, for example because nothing listens at the address, returns the dial's error, and one that doesn't finish within 30 seconds times out.
 
 | Client | Method invocation                                      |
 | ------ | ------------------------------------------------------ |

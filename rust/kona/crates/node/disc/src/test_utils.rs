@@ -5,9 +5,19 @@ use std::net::{IpAddr, Ipv4Addr};
 use alloy_rlp::Encodable;
 use discv5::Enr;
 use enr::CombinedKey;
-use kona_peers::OpStackEnr;
+use kona_peers::{AllowedSubnets, OpStackEnr};
 
 use crate::LocalNode;
+
+/// A table filter that accepts every record, for the tests of the other rules.
+pub(crate) fn accept_all(_: &Enr) -> bool {
+    true
+}
+
+/// The subnets given, parsed.
+pub(crate) fn subnets(subnets: &[&str]) -> AllowedSubnets {
+    subnets.iter().map(|subnet| subnet.parse().expect("a valid subnet")).collect()
+}
 
 /// The chain ID of the offline tests: not in the registry, so a node on it has no bootnodes of
 /// its own.
