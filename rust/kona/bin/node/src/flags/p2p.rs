@@ -1115,6 +1115,13 @@ mod tests {
         assert_eq!(network_config(flags).await.peer_limits, expected);
     }
 
+    /// The gossipsub config the node runs with keeps some outbound peers in each mesh, as the
+    /// default the mesh flags are applied on top of does.
+    #[tokio::test]
+    async fn test_gossip_config_keeps_outbound_peers_in_each_mesh() {
+        assert!(network_config(&[]).await.gossip_config.mesh_outbound_min() > 0);
+    }
+
     /// Peer limits that op-node refuses fail the config, so the node doesn't start.
     #[rstest]
     #[case::lo_zero(&["--p2p.peers.lo", "0"])]
