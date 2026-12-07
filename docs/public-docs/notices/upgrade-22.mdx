@@ -134,7 +134,7 @@ See the [`op-contracts/v10.0.0` release notes](https://github.com/ethereum-optim
 
 ### ZK proofs postponed
 
-The move of OP Mainnet and Unichain to the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game) (`ZK_DISPUTE_GAME`, game type `10`), previously planned for **Friday, December 11, 2026** on Sepolia and **Thursday, January 14, 2027** on Mainnet, is postponed until further notice, following the Ethereum Foundation's [BN254 security warning](https://blog.ethereum.org/2026/12/06/bn254-security-warning).
+The planned move of OP Mainnet, Unichain, and Ink to the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game) (`ZK_DISPUTE_GAME`, game type `10`) is postponed until further notice, following the Ethereum Foundation's [BN254 security warning](https://blog.ethereum.org/2026/12/06/bn254-security-warning).
 
 * Upgrade 22 does not register the ZK dispute game on any chain. `SUPER_CANNON_KONA` (game type `9`) remains the respected game type on OP Mainnet, Unichain, OP Sepolia, and Unichain Sepolia.
 * Do not deploy `op-zk-proposer` or add the `zk` game type to `op-challenger` for Upgrade 22.
@@ -262,7 +262,7 @@ The hardfork does not change the respected game type. `OP_PROPOSER_GAME_TYPE` st
 | Governance veto period ends | Not applicable | **Wednesday, December 9, 2026** |
 | L1 contract upgrade and migration (OP and Unichain) | **Tuesday, December 8, 2026** | **Monday, December 14, 2026** |
 | Lagoon activation | **Thursday, December 10, 2026, 16:00:01 UTC** (`1796918401`) | **Monday, January 11, 2027, 16:00:01 UTC** (`1799683201`) |
-| [ZK dispute game](#zk-proofs-postponed) becomes the respected game type (OP and Unichain) | Postponed | Postponed |
+| [ZK dispute game](#zk-proofs-postponed) becomes the respected game type (OP, Unichain, and Ink) | Postponed | Postponed |
 
 The activation timestamps are set per chain in the superchain-registry, for example [`sepolia/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/sepolia/op.toml) and [`mainnet/op.toml`](https://github.com/ethereum-optimism/superchain-registry/blob/main/superchain/configs/mainnet/op.toml).
 The mainnet contract upgrade and migration depend on Optimism Governance approval, so these dates can move.
