@@ -23,6 +23,7 @@ import (
 //   - returning blobs filtered by a single versioned_hash
 //   - returning blobs filtered by multiple versioned_hashes (both should be returned)
 //   - returning blobs filtered by comma-joined versioned_hashes, as kona-node sends them
+//   - rejecting a malformed versioned_hash with status 400
 func TestBlobsEndpoints(t *testing.T) {
 	t.Parallel()
 
@@ -160,7 +161,6 @@ func TestBlobsEndpoints(t *testing.T) {
 		vhA := eth.KZGToVersionedHash(commitA)
 		vhC := eth.KZGToVersionedHash(commitC)
 
-		// kona-node joins the hashes with commas in one versioned_hashes param.
 		url := fmt.Sprintf("%s/eth/v1/beacon/blobs/%d?versioned_hashes=%s,%s", beaconApi.BeaconAddr(), slot15, vhC.Hex(), vhA.Hex())
 		apiResp, err := getBlobs(url)
 		require.NoError(t, err)

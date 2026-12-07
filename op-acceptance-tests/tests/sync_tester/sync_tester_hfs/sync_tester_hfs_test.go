@@ -23,20 +23,19 @@ const forkActivationDelta = 6
 // which the sync tester preset does not build.
 var newestFork = forks.Prev(forks.Lagoon)
 
-// TestSyncTesterHardforksStopOnlyBeforeLagoon fails when a fork is added after Lagoon, because the
-// tests below cannot reach it without activating Lagoon after genesis.
-func TestSyncTesterHardforksStopOnlyBeforeLagoon(gt *testing.T) {
+// TestSyncTesterHardforksMissOnlyLagoon fails when a fork is added after Lagoon: see newestFork.
+func TestSyncTesterHardforksMissOnlyLagoon(gt *testing.T) {
 	t := devtest.ParallelT(gt)
 	t.Require().Equal(forks.Lagoon, forks.Latest,
 		"a fork was added after Lagoon, but the sync-from-genesis tests stop at %s: to cover the new fork, "+
 			"the sync tester preset must first activate Lagoon after genesis "+
-			"(a dependency set and nutsstate.PreForkState(forks.Lagoon), as in newSingleChainSupernodeRuntimeWithConfig)",
+			"(a dependency set and nutsstate.PreForkState(forks.Lagoon), as in op-devstack/sysgo/multichain_supernode_runtime.go)",
 		newestFork)
 }
 
-// TestSyncTesterHardforks derives every fork from Bedrock with singular batches and zlib, the only
-// formats that derivation accepts before Delta and Fjord.
-func TestSyncTesterHardforks(gt *testing.T) {
+// TestSyncTesterHardforksSingularBatches derives every fork from Bedrock with singular batches and
+// zlib, the only formats that derivation accepts before Delta and Fjord.
+func TestSyncTesterHardforksSingularBatches(gt *testing.T) {
 	t := devtest.ParallelT(gt)
 	sys := newSyncTesterWithForksFrom(t, forks.Bedrock, func(cfg *bss.CLIConfig) {
 		cfg.BatchType = derive.SingularBatchType
@@ -105,9 +104,7 @@ func requireResyncFromGenesis(t devtest.T, sys *presets.SimpleWithSyncTester) {
 	)
 
 	current := sys.L2CL2.HeadBlockRef(safety.LocalUnsafe)
-	require.Greater(current.Time, *newestForkTime, "must pass %s", newestFork)
-	// Check block hash state from L2CL2 which was synced using the sync tester
-	require.Equal(sys.L2EL.BlockRefByNumber(current.Number).Hash, current.Hash, "hash mismatch")
+	requirePastNewestFork(t, sys, current, *newestForkTime)
 	logger.Info("Advancement using CLP2P done", "head", sys.L2EL.UnsafeHead())
 
 	// Disconnect CLP2P to solely rely on derivation
@@ -128,8 +125,13 @@ func requireResyncFromGenesis(t devtest.T, sys *presets.SimpleWithSyncTester) {
 	sys.SyncTesterL2EL.Reached(eth.Safe, current.Number, 10)
 
 	current = sys.L2CL2.HeadBlockRef(safety.LocalSafe)
-	require.Greater(current.Time, *newestForkTime, "must pass %s", newestFork)
-	// Check block hash state from L2CL2 which was synced using the sync tester
-	require.Equal(sys.L2EL.BlockRefByNumber(current.Number).Hash, current.Hash, "hash mismatch")
+	requirePastNewestFork(t, sys, current, *newestForkTime)
 	logger.Info("Advancement using derivation done", "head", sys.L2EL.UnsafeHead())
+}
+
+// requirePastNewestFork checks that head, from L2CL2 behind the sync tester, is past the newest fork
+// and matches the sequencer's block.
+func requirePastNewestFork(t devtest.T, sys *presets.SimpleWithSyncTester, head eth.L2BlockRef, newestForkTime uint64) {
+	t.Require().Greater(head.Time, newestForkTime, "must pass %s", newestFork)
+	t.Require().Equal(sys.L2EL.BlockRefByNumber(head.Number).Hash, head.Hash, "synced block must match the sequencer's")
 }
