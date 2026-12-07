@@ -222,6 +222,7 @@ const supernodeProofsPresetSupportedOptionKinds = optionKindDeployer |
 const singleChainInteropNoSupernodePresetSupportedOptionKinds = optionKindOpReth
 
 const twoL2SupernodeProofsPresetSupportedOptionKinds = supernodeProofsPresetSupportedOptionKinds |
+	optionKindInteropFilter |
 	optionKindPreGenesisSuperGame |
 	optionKindZKDisputeGame |
 	optionKindZKProposer |

@@ -67,6 +67,8 @@ pub(crate) const RESULT_REJECTED_DISAGREEMENT: &str = "rejected_disagreement";
 /// `reason` label carries the [`NoQuorumCause`]: `message_not_yet_seen` means the filters answered
 /// but had not yet seen the initiating message, and every `filter_*` reason is a filter problem.
 pub(crate) const RESULT_REJECTED_NO_QUORUM: &str = "rejected_no_quorum";
+/// Rejected because no interop filter is configured. A local gate — no filter to contact.
+pub(crate) const RESULT_REJECTED_NO_FILTER: &str = "rejected_no_filter";
 /// No trustworthy answer was produced for this tx (a non-response surfaced as the decision). The
 /// quorum aggregator never returns this — it folds non-responses into `rejected_no_quorum` — so
 /// this is a defensive catch-all that keeps every decision counted.
@@ -261,6 +263,7 @@ pub(crate) const fn decision_for_error(
             (RESULT_REJECTED_NO_QUORUM, cause.as_str())
         }
         InteropTxValidatorError::FailsafeEnabled => (RESULT_REJECTED_FAILSAFE, REASON_NONE),
+        InteropTxValidatorError::NoFilterConfigured => (RESULT_REJECTED_NO_FILTER, REASON_NONE),
         InteropTxValidatorError::Timeout(_) => (RESULT_ERRORED, REASON_TIMEOUT),
         // Non-responses that never surface as the aggregate's decision; counted defensively.
         InteropTxValidatorError::DataUnavailable { .. } | InteropTxValidatorError::Other(_) => {
@@ -278,6 +281,7 @@ const STRUCTURAL_DECISIONS: &[(&str, &str)] = &[
     (RESULT_REJECTED_PRE_INTEROP, REASON_NONE),
     (RESULT_REJECTED_FAILSAFE, REASON_NONE),
     (RESULT_REJECTED_DISAGREEMENT, REASON_NONE),
+    (RESULT_REJECTED_NO_FILTER, REASON_NONE),
     (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::MessageNotYetSeen.as_str()),
     (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::FilterInitializing.as_str()),
     (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::FilterTimeout.as_str()),

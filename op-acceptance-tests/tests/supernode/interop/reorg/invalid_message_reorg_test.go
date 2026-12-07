@@ -22,7 +22,8 @@ import (
 // replacement scenario with the supernode virtual sequencer.
 func TestSupernodeInteropInvalidMessageReplacement(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewTwoL2SupernodeInterop(t, 0)
+	// A permissive filter lets the invalid executing message into the txpool and a block.
+	sys := presets.NewTwoL2SupernodeInterop(t, 0, presets.WithPermissiveInteropFilter())
 	runInteropInvalidMessageReplacementScenario(t, sys)
 }
 
@@ -34,7 +35,8 @@ func TestSupernodeLightSequencerInteropInvalidMessageReplacement(gt *testing.T) 
 	t := devtest.SerialT(gt)
 	// Bootstrap via the supernode VN sequencer and hand off to the light ELSync sequencers, then
 	// run the invalid-message scenario on the live chain.
-	sys := presets.NewTwoL2SupernodeLightSequencerInterop(t, 0, presets.WithSupernodeVNSequencerForBootstrap())
+	sys := presets.NewTwoL2SupernodeLightSequencerInterop(t, 0,
+		presets.WithSupernodeVNSequencerForBootstrap(), presets.WithPermissiveInteropFilter())
 	sys.BootstrapLightSequencersViaVNHandoff()
 	runInteropInvalidMessageReplacementScenario(t, sys)
 }

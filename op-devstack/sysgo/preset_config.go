@@ -58,7 +58,10 @@ type PresetConfig struct {
 	// L2ToL2MessageExpiryPeriod, if non-zero, sets the L2ToL2CrossDomainMessenger's expiry period
 	// in every L2 genesis, in seconds. It must exceed MessageExpiryWindow.
 	L2ToL2MessageExpiryPeriod uint64
-	UseInteropFilter          bool
+	// PermissiveInteropFilter, if set, keeps multi-chain supernode runtimes from running the
+	// in-process op-interop-filter they otherwise point their op-reth ELs at when Lagoon is
+	// scheduled, so the ELs get a filter that accepts every interop tx instead.
+	PermissiveInteropFilter bool
 	// InteropLogBackfillDepth, if non-zero, configures the supernode to backfill
 	// initiating-message logs backward from the tip by this duration at startup.
 	InteropLogBackfillDepth time.Duration

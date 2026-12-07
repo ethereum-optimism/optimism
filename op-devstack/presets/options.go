@@ -304,13 +304,17 @@ func WithMaxSequencingWindow(max uint64) Option {
 	}
 }
 
-// WithInteropFilter enables the in-process op-interop-filter for EL transaction
-// validation. Only supported on supernode interop presets.
-func WithInteropFilter() Option {
+// WithPermissiveInteropFilter points op-reth at a filter that accepts every interop tx, invalid
+// executing messages included, in place of the op-interop-filter that multi-chain supernode
+// interop presets otherwise run. For tests that send invalid executing messages through the
+// txpool to get them included. Tests that reorg, or force-include an invalid message, and then
+// send interop txs through the txpool may need it too: the real filter can enter failsafe on
+// either, and then rejects every interop tx.
+func WithPermissiveInteropFilter() Option {
 	return option{
 		kinds: optionKindInteropFilter,
 		applyFn: func(cfg *sysgo.PresetConfig) {
-			cfg.UseInteropFilter = true
+			cfg.PermissiveInteropFilter = true
 		},
 	}
 }

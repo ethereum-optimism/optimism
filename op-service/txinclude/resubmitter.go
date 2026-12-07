@@ -47,8 +47,13 @@ func NewResubmitter(inner Sender, blockTime time.Duration, opts ...ResubmitterOp
 }
 
 // ErrInteropAccessListRejected matches op-reth's definitive rejection of an invalid executing
-// message. Its transient interop failures have other messages and are retried.
+// message, including the rejection by a node with no interop filter configured. Its transient
+// interop failures have other messages and are retried.
 var ErrInteropAccessListRejected = errors.New("interop filter rejected access list")
+
+// ErrCrossChainTxPreInterop matches op-reth's rejection of a tx with executing messages before
+// interop activates.
+var ErrCrossChainTxPreInterop = errors.New("cross chain tx is invalid before interop")
 
 var fatalErrs = []error{
 	// Nonces
@@ -90,6 +95,7 @@ var fatalErrs = []error{
 	core.ErrSetCodeTxCreate,
 	// Interop.
 	ErrInteropAccessListRejected,
+	ErrCrossChainTxPreInterop,
 }
 
 var recognizedErrs = append([]error{
