@@ -14,10 +14,12 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-func newNonInteropZKSystem(t devtest.T) (*presets.Minimal, *proofs.DisputeGameFactory) {
+// newNonInteropZKSystem starts a non-interop chain that respects ZK_DISPUTE_GAME. installZK
+// selects how the game reaches the chain.
+func newNonInteropZKSystem(t devtest.T, installZK presets.Option) (*presets.Minimal, *proofs.DisputeGameFactory) {
 	sys := presets.NewMinimal(t,
 		presets.WithDeployerOptions(sysgo.WithJovianAtGenesis),
-		presets.WithZKInitialGame(),
+		installZK,
 	)
 	sys.StandardBridge().VerifyRespectedGameType(gameTypes.ZKDisputeGameType)
 	t.Require().Len(sys.L2Networks(), 1)
@@ -29,24 +31,41 @@ func newNonInteropZKSystem(t devtest.T) (*presets.Minimal, *proofs.DisputeGameFa
 	return sys, factory
 }
 
+// TestNonInteropZKProposerCreatesValidProposal runs on a chain deployed with the game and on a
+// chain that got it from an OPCM upgrade, which is how an existing chain gets it.
 func TestNonInteropZKProposerCreatesValidProposal(gt *testing.T) {
-	t := devtest.ParallelT(gt)
-	sys, factory := newNonInteropZKSystem(t)
-	_, anchorSequence := sys.AnchorStateRegistry().AnchorRoot()
+	gt.Parallel()
+	installs := []struct {
+		name      string
+		installZK presets.Option
+	}{
+		{name: "initial", installZK: presets.WithZKInitialGame()},
+		{name: "upgrade", installZK: presets.Combine(
+			presets.WithGameTypeAdded(gameTypes.ZKDisputeGameType),
+			presets.WithRespectedGameTypeOverride(gameTypes.ZKDisputeGameType),
+		)},
+	}
+	for _, install := range installs {
+		gt.Run(install.name, func(gt *testing.T) {
+			t := devtest.SerialT(gt)
+			sys, factory := newNonInteropZKSystem(t, install.installZK)
+			_, anchorSequence := sys.AnchorStateRegistry().AnchorRoot()
 
-	game := factory.WaitForZKGameAtIndex(0)
-	t.Require().Equal(uint32(math.MaxUint32), game.ParentIndex())
-	t.Require().Greater(game.L2SequenceNumber(), anchorSequence)
-	t.Require().Equal(proofs.ZKProposalUnchallenged, game.ProposalStatus())
-	response := dsl.NewOpNodeSuperRoots(sys.L2CL).SuperRootAtTimestamp(game.L2SequenceNumber())
-	t.Require().Equal([]eth.ChainID{sys.L2Chain.ChainID()}, response.ChainIDs)
-	t.Require().NotNil(response.Data)
-	t.Require().Equal(common.Hash(eth.SuperRoot(response.Data.Super)), game.RootClaimValue())
+			game := factory.WaitForZKGameAtIndex(0)
+			t.Require().Equal(uint32(math.MaxUint32), game.ParentIndex())
+			t.Require().Greater(game.L2SequenceNumber(), anchorSequence)
+			t.Require().Equal(proofs.ZKProposalUnchallenged, game.ProposalStatus())
+			response := dsl.NewOpNodeSuperRoots(sys.L2CL).SuperRootAtTimestamp(game.L2SequenceNumber())
+			t.Require().Equal([]eth.ChainID{sys.L2Chain.ChainID()}, response.ChainIDs)
+			t.Require().NotNil(response.Data)
+			t.Require().Equal(common.Hash(eth.SuperRoot(response.Data.Super)), game.RootClaimValue())
+		})
+	}
 }
 
 func TestNonInteropZKChallengerChallengesInvalidProposal(gt *testing.T) {
 	t := devtest.ParallelT(gt)
-	sys, factory := newNonInteropZKSystem(t)
+	sys, factory := newNonInteropZKSystem(t, presets.WithZKInitialGame())
 	factory.WaitForZKGameAtIndex(0)
 
 	_, anchorSequence := sys.AnchorStateRegistry().AnchorRoot()
