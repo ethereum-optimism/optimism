@@ -712,16 +712,14 @@ fn check_enode(
     Ok(filter.check(&record))
 }
 
-/// Logs why a bootnode is ignored. A table filter rejection is a warning, as the bootnode may be
-/// one the operator meant to use, but discovery ignores the built-in bootnodes outside the
-/// allowed subnets by design, so those are only debug.
+/// Logs why a bootnode is ignored, as a warning: the operator may have meant to use it.
 fn log_rejected_bootnode(bootnode: &dyn fmt::Debug, rejection: Rejection) {
     match rejection {
         Rejection::TableFilter => {
             warn!(target: "discovery::bootstrap", ?bootnode, "Ignoring a boot node that the table filter rejects");
         }
         Rejection::OutsideAllowedSubnets => {
-            debug!(target: "discovery::bootstrap", ?bootnode, "Ignoring a boot node outside the allowed subnets");
+            warn!(target: "discovery::bootstrap", ?bootnode, "Ignoring a boot node outside the allowed subnets");
         }
     }
 }
