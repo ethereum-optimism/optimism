@@ -281,9 +281,9 @@ impl NetworkBehaviour for Behaviour {
     /// go-libp2p's basic gater.
     ///
     /// Then refuses it if the most inbound handshakes the gate allows are running already, `hi`,
-    /// see [`PeerLimits`]. The peer
-    /// isn't known yet, so every handshake counts, a protected peer's too. libp2p's connection
-    /// timeout, 10 s for the transports the builder makes, ends a handshake that stalls.
+    /// see [`PeerLimits`]. The peer isn't known yet, so every handshake counts, a protected
+    /// peer's too. libp2p's connection timeout, 10 s for the transports the builder makes, ends a
+    /// handshake that stalls.
     fn handle_pending_inbound_connection(
         &mut self,
         connection_id: ConnectionId,
