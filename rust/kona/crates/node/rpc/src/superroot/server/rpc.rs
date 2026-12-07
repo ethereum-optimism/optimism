@@ -1,9 +1,9 @@
 //! The `superroot_atTimestamp` server.
 
 use crate::{
-    DecimalChainId, L1State, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
+    DecimalChainId, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
     SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response,
-    l1_watcher::L1WatcherQuerySender, safe_db_error::safe_db_error,
+    safe_db_error::safe_db_error,
 };
 use alloy_eips::BlockNumHash;
 use alloy_primitives::{B256, U64};
@@ -15,7 +15,7 @@ use jsonrpsee::{
 use kona_engine::{EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
 use kona_interop::{OutputRootWithChain, SuperRoot};
-use kona_protocol::OutputRoot;
+use kona_protocol::{BlockInfo, OutputRoot};
 use kona_safedb::{SafeDb, SafeDbError, SafeHeadRecord};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -26,7 +26,8 @@ const MAX_HISTORY_READ_ATTEMPTS: usize = 3;
 pub struct SuperRootRpc {
     engine_client: EngineQueryClient,
     engine_state: tokio::sync::watch::Receiver<EngineState>,
-    l1_watcher_sender: L1WatcherQuerySender,
+    /// The L1 block that derivation has reached, published by the derivation pipeline.
+    current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
     rollup_config: Arc<RollupConfig>,
     safe_db: Option<Arc<dyn SafeDb>>,
 }
@@ -36,20 +37,19 @@ impl SuperRootRpc {
     pub const fn new(
         engine_client: EngineQueryClient,
         engine_state: tokio::sync::watch::Receiver<EngineState>,
-        l1_watcher_sender: L1WatcherQuerySender,
+        current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
         rollup_config: Arc<RollupConfig>,
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
-        Self { engine_client, engine_state, l1_watcher_sender, rollup_config, safe_db }
+        Self { engine_client, engine_state, current_l1, rollup_config, safe_db }
     }
 
     fn chain_id(&self) -> DecimalChainId {
         DecimalChainId(self.rollup_config.l2_chain_id.id())
     }
 
-    async fn current_l1(&self) -> RpcResult<BlockNumHash> {
-        let l1_state = L1State::query(&self.l1_watcher_sender).await?;
-        Ok(l1_state.current_l1.map(|block| block.id()).unwrap_or_default())
+    fn current_l1(&self) -> BlockNumHash {
+        self.current_l1.borrow().map(|block| block.id()).unwrap_or_default()
     }
 
     /// The part of the response that describes the node's progress rather than the requested
@@ -165,7 +165,7 @@ impl SuperRootApiServer for SuperRootRpc {
         }
         let block_number = config.block_number_from_timestamp(timestamp);
 
-        let current_l1 = self.current_l1().await?;
+        let current_l1 = self.current_l1();
         let Some((output, required_l1, sync)) = self.verified_output(block_number).await? else {
             return Ok(self.progress_only(current_l1, &self.engine_state.borrow().sync_state));
         };
