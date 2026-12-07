@@ -644,19 +644,13 @@ where
     /// have [`PeerLimits::lo`] unprotected peers, and half of that, rounded up, among unprotected
     /// peers it dialed, counting its dials in flight to unprotected peers toward both. Protected
     /// peers don't count. 0 when the node has enough peers. See [`PeerLimits`].
-    pub fn discovered_dials_wanted(&self) -> usize {
+    pub(crate) fn discovered_dials_wanted(&self) -> usize {
         let gate = &self.swarm.behaviour().gate;
-        let unprotected = |peer_id: &PeerId| !gate.is_protected_peer(peer_id);
-        let connected = self.connections.iter().filter(|(peer_id, _)| unprotected(peer_id));
-        let (connected, dialed) = connected.fold((0, 0), |(connected, dialed), (_, peer)| {
-            (connected + 1, dialed + usize::from(peer.dialed))
-        });
-        // A dial to a peer that dialed us meanwhile is counted as connected.
-        let dialing = self
-            .connection_gate
-            .current_dials()
-            .filter(|peer_id| unprotected(peer_id) && !self.connections.contains_key(peer_id))
-            .count();
+        let (connected, dialed, dialing) = unprotected_counts(
+            &self.connections,
+            self.connection_gate.current_dials(),
+            |peer_id| gate.is_protected_peer(peer_id),
+        );
         self.config.peer_limits.dials_wanted(connected, dialed, dialing)
     }
 
@@ -1083,6 +1077,26 @@ where
 
         None
     }
+}
+
+/// Returns the counts [`PeerLimits::dials_wanted`] takes, leaving out the peers `is_protected`
+/// says are: the peers in `connections`, how many of those we dialed, and how many of the peers
+/// in `dials` aren't in `connections`. A dial to a peer that dialed us meanwhile is counted as
+/// connected.
+fn unprotected_counts<'a>(
+    connections: &HashMap<PeerId, PeerConnections>,
+    dials: impl IntoIterator<Item = &'a PeerId>,
+    is_protected: impl Fn(&PeerId) -> bool,
+) -> (usize, usize, usize) {
+    let connected = connections.iter().filter(|(peer_id, _)| !is_protected(peer_id));
+    let (connected, dialed) = connected.fold((0, 0), |(connected, dialed), (_, peer)| {
+        (connected + 1, dialed + usize::from(peer.dialed))
+    });
+    let dialing = dials
+        .into_iter()
+        .filter(|peer_id| !is_protected(peer_id) && !connections.contains_key(peer_id))
+        .count();
+    (connected, dialed, dialing)
 }
 
 /// Returns the IP and TCP port that `addr` starts with, if it does, as a connection's address

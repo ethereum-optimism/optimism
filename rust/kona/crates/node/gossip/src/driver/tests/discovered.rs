@@ -69,16 +69,16 @@ async fn test_discovered_peers_are_dialed_while_the_node_needs_peers(
     for _ in 0..dialed + dialed_in + protected {
         drivers.push(memory_driver().start().await.expect("listen"));
     }
+    for index in dialed + dialed_in + 1..drivers.len() {
+        let peer_id = *drivers[index].local_peer_id();
+        drivers[0].protect_peer(peer_id);
+    }
     let hub_addr = drivers[0].peer_addr();
     for index in 1..drivers.len() {
         if index <= dialed {
             let addr = drivers[index].peer_addr();
             drivers[0].dial_multiaddr(addr).expect("dial");
         } else {
-            if index > dialed + dialed_in {
-                let peer_id = *drivers[index].local_peer_id();
-                drivers[0].protect_peer(peer_id);
-            }
             drivers[index].dial_multiaddr(hub_addr.clone()).expect("dial");
         }
     }
@@ -121,4 +121,48 @@ async fn test_static_and_connected_peers_are_dialed_at_lo(#[case] static_peer: b
     }
 
     assert!(driver_1.connection_gate.current_dials.contains(&extra.peer_id()));
+}
+
+/// A dial in flight to a static peer, which is protected, doesn't take a discovered peer's slot.
+#[tokio::test]
+async fn test_a_static_peer_dial_leaves_the_slot_to_discovered_peers() {
+    let static_peer = unreachable_peer();
+    let builder = driver_with_lo(1).with_static_peers(vec![static_peer.clone()]);
+    let mut driver = builder.build().expect("build").start().await.expect("listen");
+    driver.dial_static_peers();
+    assert!(driver.connection_gate.current_dials.contains(&static_peer.peer_id()));
+
+    assert_eq!(dial_discovered(&mut driver, 2), 1);
+}
+
+/// The counts behind [`GossipDriver::discovered_dials_wanted`] leave protected peers out, count a
+/// connected peer we dialed toward both, and count a dial only to a peer that isn't connected.
+#[rstest]
+#[case::nothing(&[], &[], (0, 0, 0))]
+#[case::dialed_in(&[(1, false)], &[], (1, 0, 0))]
+#[case::we_dialed(&[(1, true)], &[], (1, 1, 0))]
+#[case::protected_connected(&[(1, true), (9, true)], &[], (1, 1, 0))]
+#[case::dialing(&[], &[2], (0, 0, 1))]
+#[case::protected_dialing(&[], &[2, 9], (0, 0, 1))]
+#[case::dialing_a_connected_peer(&[(1, false)], &[1, 2], (1, 0, 1))]
+fn test_unprotected_counts(
+    #[case] connected: &[(u8, bool)],
+    #[case] dials: &[u8],
+    #[case] counts: (usize, usize, usize),
+) {
+    // Peer 9 is the protected one.
+    let ids: Vec<_> = (0..10).map(|_| PeerId::random()).collect();
+    let connections: HashMap<_, _> = connected
+        .iter()
+        .map(|&(index, dialed)| {
+            let peer =
+                PeerConnections { first_established: Instant::now(), dialed, open: HashMap::new() };
+            (ids[usize::from(index)], peer)
+        })
+        .collect();
+    let dials = dials.iter().map(|&index| &ids[usize::from(index)]);
+
+    let actual = unprotected_counts(&connections, dials, |peer_id| *peer_id == ids[9]);
+
+    assert_eq!(actual, counts);
 }
