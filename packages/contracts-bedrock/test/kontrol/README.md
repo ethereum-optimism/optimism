@@ -169,9 +169,8 @@ We commit the `DeploymentSummaryFaultProofs.sol` and `DeploymentSummaryFaultProo
 
 ### Kontrol Proof Execution in CircleCI
 
-The `kontrol-tests` job runs proofs on our CircleCI runners after merges to `develop`.
+The `kontrol-tests` job runs proofs on our CircleCI runners in the `develop` merge queue, and a failure blocks the merge.
 It builds Go FFI, regenerates the deployment summary, and runs the configured proofs using the pinned Kontrol Docker image.
-Failures notify evm-security-oncall on `develop`.
 
 To run the same sequence locally from `packages/contracts-bedrock`:
 

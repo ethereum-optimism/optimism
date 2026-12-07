@@ -33,7 +33,6 @@ func runDepositInBatchTest(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 
 	// Build L2 block 1 with one user tx.
 	env.Alice.L2.ActResetTxOpts(t)
-	env.Alice.L2.ActSetTxToAddr(&env.Dp.Addresses.Bob)
 	env.Alice.L2.ActMakeTx(t)
 	env.Sequencer.ActL2StartBlock(t)
 	env.Engine.ActL2IncludeTx(env.Alice.Address())(t)
@@ -105,7 +104,7 @@ func runDepositInBatchTest(gt *testing.T, testCfg *helpers.TestCfg[bool]) {
 }
 
 func TestDepositInBatch(gt *testing.T) {
-	forks := helpers.NewForkMatrix(helpers.Granite, helpers.Holocene, helpers.Isthmus, helpers.LatestFork)
+	forks := append(helpers.NewForkMatrix(helpers.Granite, helpers.Holocene, helpers.Isthmus), helpers.LatestTwoForks...)
 	matrix := helpers.NewMatrix[bool]()
 	matrix.AddDefaultTestCasesWithName("BareDeposit", bareDeposit, forks, runDepositInBatchTest)
 	matrix.AddDefaultTestCasesWithName("TaggedDeposit", !bareDeposit, forks, runDepositInBatchTest)

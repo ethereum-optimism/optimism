@@ -49,7 +49,9 @@ ENV RUSTUP_HOME=/root/.rustup
 COPY mise.toml /app/mise.toml
 COPY rust/rust-toolchain.toml /app/rust/rust-toolchain.toml
 WORKDIR /app
-RUN mise trust && mise install rust go just jq
+# mise does not retry its GitHub release downloads, so loop (~2 min budget). Each attempt wipes the
+# failed tool's install and download dirs, and versions are pinned, so a retry cannot change the prestate.
+RUN mise trust && n=0 && until mise install rust go just jq; do n=$((n+1)); [ "$n" -ge 5 ] && exit 1; echo "mise install retry $n/5 in 30s" >&2; sleep 30; done
 
 # Rustup's cargo/rustc proxies go ahead of mise shims on PATH. Any
 # cargo call then resolves to the rustup proxy directly and respects

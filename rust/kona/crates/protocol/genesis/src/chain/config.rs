@@ -137,12 +137,6 @@ impl ChainConfig {
     }
 
     /// Loads the rollup config for the OP-Stack chain given the chain config and address list.
-    #[deprecated(since = "0.2.1", note = "please use `as_rollup_config` instead")]
-    pub fn load_op_stack_rollup_config(&self) -> RollupConfig {
-        self.as_rollup_config()
-    }
-
-    /// Loads the rollup config for the OP-Stack chain given the chain config and address list.
     pub fn as_rollup_config(&self) -> RollupConfig {
         RollupConfig {
             genesis: self.genesis,

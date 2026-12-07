@@ -355,9 +355,8 @@ impl NodeCommand {
         let derivation_delegate_url = self.derivation_delegate_args.l2_follow_source;
         if safe_db.is_some() && derivation_delegate_url.is_some() {
             bail!(
-                "--safedb.path cannot be combined with derivation delegation: a delegated node \
-                 derives nothing itself, so the record would never be written and would be \
-                 served stale"
+                "--safedb.path cannot be combined with --l2-follow-source: a Light CL derives \
+                 nothing itself, so the record would never be written and would be served stale"
             );
         }
 
@@ -466,8 +465,16 @@ impl NodeCommand {
         }
     }
 
-    /// Get the L2 rollup config, either from a file or the superchain registry.
+    /// Get the L2 rollup config, either from a file or the superchain registry, with the fork
+    /// override flags applied. Fails if the resulting forks are out of order, as op-node does.
     pub fn get_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
+        let cfg = args.apply_overrides(self.load_l2_config(args)?);
+        cfg.check_fork_order().context("Invalid hardfork schedule")?;
+        Ok(cfg)
+    }
+
+    /// Loads the L2 rollup config, either from a file or the superchain registry.
+    fn load_l2_config(&self, args: &GlobalArgs) -> Result<RollupConfig> {
         match &self.l2_config_file {
             Some(path) => {
                 debug!("Loading l2 config from file: {:?}", path);

@@ -56,13 +56,18 @@ type DeployOPChainInput struct {
 	StartingAnchorRoot      Proposal
 	// CannonAbsolutePrestate configures the CANNON_KONA guardian fallback.
 	// PERMISSIONED_CANNON mirrors the selected prestate. The super types (SUPER_CANNON_KONA,
-	// SUPER_PERMISSIONED) leave it zero.
+	// SUPER_PERMISSIONED, ZK_DISPUTE_GAME) leave it zero.
 	CannonAbsolutePrestate       common.Hash
 	DisputeMaxGameDepth          *big.Int
 	DisputeSplitDepth            *big.Int
 	DisputeClockExtension        uint64
 	DisputeMaxClockDuration      uint64
 	AllowCustomDisputeParameters bool
+	// The Zk fields configure ZK_DISPUTE_GAME and are read only when it is the dispute game
+	// type. ZkChallengerBond must not be nil.
+	ZkMaxChallengeDuration uint64
+	ZkMaxProveDuration     uint64
+	ZkChallengerBond       *big.Int
 
 	OperatorFeeScalar   uint32
 	OperatorFeeConstant uint64

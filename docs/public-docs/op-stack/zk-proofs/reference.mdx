@@ -70,12 +70,12 @@ Each chain sets these when it registers the game through `OPContractsManager`:
 | --- | --- | --- |
 | `absolutePrestate` | Game configuration | The `super-aggregation` program's verification key. Must be non-zero. |
 | `verifier` | Game configuration | The `IZKVerifier` contract. `OPContractsManager` sets it to its `SP1PlonkAdapter`. |
-| `maxChallengeDuration` | Game configuration | Seconds a new game can be challenged. Must be non-zero and at most `type(uint32).max`. |
-| `maxProveDuration` | Game configuration | Seconds a challenged game has to be proven. Must be non-zero and at most `type(uint32).max`. |
+| `maxChallengeDuration` | Game configuration | Seconds a new game can be challenged. Must be non-zero and at most `type(uint32).max`. The standard value is 345,600 seconds (4 days). |
+| `maxProveDuration` | Game configuration | Seconds a challenged game has to be proven. Must be non-zero and at most `type(uint32).max`. The standard value is 259,200 seconds (3 days). |
 | `challengerBond` | Game configuration | Wei required to challenge. Must be non-zero. |
 | init bond | `DisputeGameFactory.initBonds(10)` | Wei required to create a game. Must be non-zero. |
 
-{/* TODO: add the standard values for maxChallengeDuration, maxProveDuration, challengerBond, and the init bond once they are set for the release. */}
+{/* TODO: add the standard values for challengerBond and the init bond once they are set for the release. */}
 
 The game also uses the chain's shared dispute delays: the `OptimismPortal` proof maturity delay, the `AnchorStateRegistry` finality delay, and the `DelayedWETH` withdrawal delay. See the [standard values for these delays](/op-stack/fault-proofs/reference#timing-and-finality).
 

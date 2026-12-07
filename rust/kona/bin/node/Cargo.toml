@@ -23,7 +23,6 @@ kona-safedb = { workspace = true, features = ["rocksdb"] }
 kona-peers.workspace = true
 kona-genesis.workspace = true
 kona-interop = { workspace = true, features = ["serde"] }
-kona-protocol.workspace = true
 
 kona-cli = { workspace = true, features = ["secrets"] }
 kona-gossip.workspace = true
@@ -38,7 +37,6 @@ kona-providers-local = { workspace = true, features = ["metrics"] }
 
 # alloy
 alloy-chains.workspace = true
-alloy-genesis.workspace = true
 alloy-signer.workspace = true
 alloy-provider.workspace = true
 alloy-primitives.workspace = true
@@ -51,19 +49,15 @@ op-alloy-network.workspace = true
 
 # general
 url.workspace = true
-dirs.workspace = true
 strum.workspace = true
 discv5.workspace = true
 enr.workspace = true
 libp2p.workspace = true
-derive_more.workspace = true
 anyhow.workspace = true
 metrics.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-tokio-stream.workspace = true
-tokio-util.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 clap = { workspace = true, features = ["derive", "env"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }

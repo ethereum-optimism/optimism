@@ -193,7 +193,7 @@ contract OPContractsManagerV2_TestInit is CommonTest {
                 sysCfg: cts_.systemConfig,
                 cannonPrestate: cannonPrestate.raw(),
                 cannonKonaPrestate: cannonKonaPrestate.raw(),
-                zkPrestate: bytes32(0),
+                zkPrestate: _deployZKPrestate(_deployConfig),
                 l2ChainID: _deployConfig.l2ChainId,
                 proposer: deployProposer
             }),
@@ -202,6 +202,21 @@ contract OPContractsManagerV2_TestInit is CommonTest {
         );
 
         return cts_;
+    }
+
+    /// @notice Returns the absolute prestate of the enabled ZK_DISPUTE_GAME config, or zero when
+    ///         the deploy config enables none.
+    function _deployZKPrestate(IOPContractsManagerV2.FullConfig memory _deployConfig) internal pure returns (bytes32) {
+        for (uint256 i = 0; i < _deployConfig.disputeGameConfigs.length; i++) {
+            IOPContractsManagerUtils.DisputeGameConfig memory gameConfig = _deployConfig.disputeGameConfigs[i];
+            if (gameConfig.enabled && gameConfig.gameType.raw() == GameTypes.ZK_DISPUTE_GAME.raw()) {
+                return
+                    abi.decode(gameConfig.gameArgs, (IOPContractsManagerUtils.ZKDisputeGameConfig))
+                        .absolutePrestate
+                        .raw();
+            }
+        }
+        return bytes32(0);
     }
 
     /// @notice Executes a V2 deploy and checks the results.
@@ -1129,7 +1144,7 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         v2UpgradeInput.disputeGameConfigs[5].gameArgs = abi.encode(
             IOPContractsManagerUtils.ZKDisputeGameConfig({
                 absolutePrestate: Claim.wrap(bytes32(keccak256("zk prestate"))),
-                maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                maxChallengeDuration: Duration.wrap(uint64(4 days)),
                 maxProveDuration: Duration.wrap(uint64(3 days)),
                 challengerBond: 1 ether
             })
@@ -1154,7 +1169,7 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         v2UpgradeInput.disputeGameConfigs[5].gameArgs = abi.encode(
             IOPContractsManagerUtils.ZKDisputeGameConfig({
                 absolutePrestate: Claim.wrap(bytes32(keccak256("zk prestate"))),
-                maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                maxChallengeDuration: Duration.wrap(uint64(4 days)),
                 maxProveDuration: Duration.wrap(uint64(3 days)),
                 challengerBond: 1 ether
             })
@@ -1263,7 +1278,9 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
     function test_upgrade_enableZKGameMaxDurations_succeeds() public {
         _setZKUpgradeConfig(type(uint32).max, type(uint32).max, 1);
 
-        runCurrentUpgradeV2(chainPAO);
+        // The standard validator reports both durations because they differ from the standard
+        // values, which the OPCM does not enforce.
+        runCurrentUpgradeV2(chainPAO, bytes(""), "ZKDG-90,ZKDG-100");
 
         LibGameArgs.ZKGameArgs memory args =
             LibGameArgs.decodeZK(disputeGameFactory.gameArgs(GameTypes.ZK_DISPUTE_GAME));
@@ -1280,7 +1297,7 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         v2UpgradeInput.disputeGameConfigs[5].gameArgs = abi.encode(
             IOPContractsManagerUtils.ZKDisputeGameConfig({
                 absolutePrestate: Claim.wrap(bytes32(keccak256("zk prestate v1"))),
-                maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                maxChallengeDuration: Duration.wrap(uint64(4 days)),
                 maxProveDuration: Duration.wrap(uint64(3 days)),
                 challengerBond: 1 ether
             })
@@ -1295,7 +1312,7 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         v2UpgradeInput.disputeGameConfigs[5].gameArgs = abi.encode(
             IOPContractsManagerUtils.ZKDisputeGameConfig({
                 absolutePrestate: Claim.wrap(bytes32(keccak256("zk prestate v2"))),
-                maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                maxChallengeDuration: Duration.wrap(uint64(4 days)),
                 maxProveDuration: Duration.wrap(uint64(3 days)),
                 challengerBond: 1 ether
             })
@@ -1315,7 +1332,7 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         v2UpgradeInput.disputeGameConfigs[5].gameArgs = abi.encode(
             IOPContractsManagerUtils.ZKDisputeGameConfig({
                 absolutePrestate: Claim.wrap(bytes32(keccak256("zk prestate"))),
-                maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                maxChallengeDuration: Duration.wrap(uint64(4 days)),
                 maxProveDuration: Duration.wrap(uint64(3 days)),
                 challengerBond: 1 ether
             })
@@ -2568,10 +2585,92 @@ contract OPContractsManagerV2_Deploy_Test is OPContractsManagerV2_TestInit {
         );
     }
 
-    /// @notice Tests that enabling the ZK game during initial deployment reverts.
-    function test_deploy_enableZKGame_reverts() public {
+    /// @notice Makes ZK_DISPUTE_GAME the respected initial game of the deploy config, beside the
+    ///         SUPER_PERMISSIONED fallback the default config enables in super-root mode.
+    function _setZKDeployConfig(IOPContractsManagerUtils.ZKDisputeGameConfig memory _zkConfig) internal {
+        deployConfig.startingRespectedGameType = GameTypes.ZK_DISPUTE_GAME;
         deployConfig.disputeGameConfigs[5].enabled = true;
-        deployConfig.disputeGameConfigs[5].initBond = 1 ether;
+        deployConfig.disputeGameConfigs[5].initBond = DEFAULT_DISPUTE_GAME_INIT_BOND;
+        deployConfig.disputeGameConfigs[5].gameArgs = abi.encode(_zkConfig);
+    }
+
+    /// @notice A ZK config with the standard durations, which the standard validator requires.
+    function _standardZKDeployConfig() internal pure returns (IOPContractsManagerUtils.ZKDisputeGameConfig memory) {
+        return IOPContractsManagerUtils.ZKDisputeGameConfig({
+            absolutePrestate: Claim.wrap(keccak256("zk prestate")),
+            maxChallengeDuration: Duration.wrap(uint64(4 days)),
+            maxProveDuration: Duration.wrap(uint64(3 days)),
+            challengerBond: 1 ether
+        });
+    }
+
+    /// @notice Tests that ZK_DISPUTE_GAME can be the respected game of an initial deployment and
+    ///         that the result passes standard validation.
+    function test_deploy_enableZKGame_succeeds() public {
+        skipIfDevFeatureDisabled(DevFeatures.SUPER_ROOT_GAMES_MIGRATION);
+
+        IOPContractsManagerUtils.ZKDisputeGameConfig memory zkConfig = _standardZKDeployConfig();
+        _setZKDeployConfig(zkConfig);
+
+        IOPContractsManagerV2.ChainContracts memory cts = runDeployV2(deployConfig);
+
+        assertEq(
+            address(cts.disputeGameFactory.gameImpls(GameTypes.ZK_DISPUTE_GAME)),
+            opcmV2.implementations().zkDisputeGameImpl,
+            "ZK impl mismatch"
+        );
+        assertEq(
+            cts.disputeGameFactory.initBonds(GameTypes.ZK_DISPUTE_GAME),
+            DEFAULT_DISPUTE_GAME_INIT_BOND,
+            "ZK init bond mismatch"
+        );
+        assertEq(
+            cts.anchorStateRegistry.respectedGameType().raw(),
+            GameTypes.ZK_DISPUTE_GAME.raw(),
+            "respected game type mismatch"
+        );
+
+        LibGameArgs.ZKGameArgs memory args =
+            LibGameArgs.decodeZK(cts.disputeGameFactory.gameArgs(GameTypes.ZK_DISPUTE_GAME));
+        assertEq(args.absolutePrestate, zkConfig.absolutePrestate.raw(), "ZK absolute prestate mismatch");
+        assertEq(args.maxChallengeDuration, zkConfig.maxChallengeDuration.raw(), "ZK challenge duration mismatch");
+        assertEq(args.maxProveDuration, zkConfig.maxProveDuration.raw(), "ZK prove duration mismatch");
+        assertEq(args.challengerBond, zkConfig.challengerBond, "ZK challenger bond mismatch");
+        assertEq(args.anchorStateRegistry, address(cts.anchorStateRegistry), "ZK anchor state registry mismatch");
+        assertEq(args.weth, address(cts.delayedWETH), "ZK DelayedWETH mismatch");
+    }
+
+    /// @notice Tests that an initial deployment rejects a ZK config that makes the game unplayable.
+    function test_deploy_zkGameInvalidConfig_reverts() public {
+        skipIfDevFeatureDisabled(DevFeatures.SUPER_ROOT_GAMES_MIGRATION);
+
+        IOPContractsManagerUtils.ZKDisputeGameConfig[] memory invalid =
+            new IOPContractsManagerUtils.ZKDisputeGameConfig[](4);
+        for (uint256 i = 0; i < invalid.length; i++) {
+            invalid[i] = _standardZKDeployConfig();
+        }
+        invalid[0].absolutePrestate = Claim.wrap(bytes32(0));
+        invalid[1].maxChallengeDuration = Duration.wrap(0);
+        invalid[2].maxProveDuration = Duration.wrap(0);
+        invalid[3].challengerBond = 0;
+
+        for (uint256 i = 0; i < invalid.length; i++) {
+            _setZKDeployConfig(invalid[i]);
+            // nosemgrep: sol-style-use-abi-encodecall
+            runDeployV2(
+                deployConfig,
+                abi.encodeWithSelector(IOPContractsManagerV2.OPContractsManagerV2_InvalidGameConfigs.selector)
+            );
+        }
+    }
+
+    /// @notice Tests that an initial ZK deployment rejects the permissioned placeholder anchor root.
+    function test_deploy_zkGamePlaceholderStartingAnchorRoot_reverts() public {
+        skipIfDevFeatureDisabled(DevFeatures.SUPER_ROOT_GAMES_MIGRATION);
+
+        _setZKDeployConfig(_standardZKDeployConfig());
+        deployConfig.startingAnchorRoot =
+            Proposal({ root: Hash.wrap(Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT), l2SequenceNumber: 0 });
 
         // nosemgrep: sol-style-use-abi-encodecall
         runDeployV2(

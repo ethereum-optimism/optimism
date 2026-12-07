@@ -2,7 +2,7 @@
 
 [profile.default]
 # No test retries by default: a flaky test should fail loudly and get fixed, not
-# be retried away. The sole exception is the eth69 teardown-SIGSEGV override at the
+# be retried away. The sole exception is the eth71 teardown-SIGSEGV override at the
 # bottom of this file (#20973) — a narrowly-scoped stopgap for a crash that happens
 # *after* the test has already passed.
 # Flag tests slower than 30s and terminate any that hang past ~2 minutes.
@@ -10,19 +10,9 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 # Emit a JUnit report so CircleCI `store_test_results` can surface individual test
 # outcomes (written to `target/nextest/default/junit.xml`). The cargo-test job also
-# greps it for a `<flakyFailure>` to detect the eth69 retry below and alert Slack.
+# greps it for a `<flakyFailure>` to detect the eth71 retry below and alert Slack.
 [profile.default.junit]
 path = "junit.xml"
-
-# op-reth's EVM/state-conformance suites are legitimately slow; give them more
-# headroom before the slow-timeout terminates them.
-[[profile.default.overrides]]
-filter = "test(general_state_tests)"
-slow-timeout = { period = "1m", terminate-after = 10 }
-
-[[profile.default.overrides]]
-filter = "test(eest_fixtures)"
-slow-timeout = { period = "2m", terminate-after = 10 }
 
 # The kona-sp1 calibration tests execute full blocks in the SP1 executor; each runs alone to bound
 # the job's memory.
@@ -36,7 +26,7 @@ threads-required = "num-test-threads"
 filter = "binary(e2e_testsuite)"
 slow-timeout = { period = "2m", terminate-after = 3 }
 
-# `p2p_version::peers_negotiate_eth_69` intermittently dies with SIGSEGV *after* its body
+# `p2p_version::peers_negotiate_eth_71` intermittently dies with SIGSEGV *after* its body
 # has passed — the assertions succeed and nextest prints `test result: ok`, then the binary
 # segfaults during teardown, failing the run purely on the signal exit and ejecting unrelated
 # PRs from the merge queue. Retrying is sound *because* the crash is teardown-only: nextest
@@ -51,7 +41,7 @@ slow-timeout = { period = "2m", terminate-after = 3 }
 # `test(=exact)`, not `binary_id(...)`: nextest validates override filters against the whole
 # workspace binary namespace, so a future crate/binary rename would hard-error every run in
 # `rust/`; the exact-match predicate degrades to a no-op instead. The `=` is load-bearing —
-# bare `test(...)` is a substring match, so a sibling like `peers_negotiate_eth_69_disconnect`
+# bare `test(...)` is a substring match, so a sibling like `peers_negotiate_eth_71_disconnect`
 # would silently inherit the retry.
 [[profile.default.overrides]]
 filter = 'test(=p2p_version::peers_negotiate_eth_71)'

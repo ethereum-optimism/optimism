@@ -354,12 +354,16 @@ func TestValidateContinuationGameTypes(t *testing.T) {
 		chain(opcm.GameTypeSuperPermissioned),
 		chain(opcm.GameTypeSuperCannonKona),
 	}, true, opcmAddr))
+	require.NoError(t, validateContinuationGameTypes([]continuationChain{
+		chain(opcm.GameTypeSuperPermissioned),
+		chain(opcm.GameTypeZKDisputeGame),
+	}, true, opcmAddr))
 
 	// The mix check runs first, so it wins over the per-chain family check.
 	require.ErrorContains(t, validateContinuationGameTypes([]continuationChain{
 		chain(opcm.GameTypeCannonKona),
 		chain(opcm.GameTypeSuperCannonKona),
-	}, true, opcmAddr), "cannot mix CANNON_KONA and SUPER_CANNON_KONA")
+	}, true, opcmAddr), "only one permissionless initial game type")
 
 	// A frozen selector the pinned OPCM cannot deploy fails before the fork simulation.
 	err := validateContinuationGameTypes([]continuationChain{
@@ -490,7 +494,7 @@ func TestStandardValidatorInput(t *testing.T) {
 	require.Equal(t, contracts.SystemConfigProxy, input.SystemConfig)
 	require.Equal(t, selected, input.CannonKonaPrestate)
 	require.Equal(t, fallback, input.CannonPrestate)
-	// deploy() never registers ZK_DISPUTE_GAME, so continue verification expects no ZK prestate.
+	// A Kona deployment registers no ZK_DISPUTE_GAME.
 	require.Zero(t, input.ZKPrestate)
 	require.Equal(t, dci.OpChainProxyAdminOwner, input.L1PAOMultisig)
 	require.Equal(t, dci.Challenger, input.Challenger)
@@ -501,6 +505,12 @@ func TestStandardValidatorInput(t *testing.T) {
 	dci.DisputeGameType = uint32(opcm.GameTypeSuperCannonKona)
 	input = standardValidatorInput(dci, contracts)
 	require.True(t, input.UseDevFeaturesInput)
+
+	dci.DisputeGameType = uint32(opcm.GameTypeZKDisputeGame)
+	input = standardValidatorInput(dci, contracts)
+	require.True(t, input.UseDevFeaturesInput)
+	require.Equal(t, selected, input.ZKPrestate)
+	require.Zero(t, input.CannonKonaPrestate)
 
 	dci.BridgeHook = common.Address{0x05}
 	input = standardValidatorInput(dci, contracts)

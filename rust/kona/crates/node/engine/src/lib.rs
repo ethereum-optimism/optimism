@@ -31,7 +31,6 @@
 //! - **Versions** - Engine API version selection via [`EngineForkchoiceVersion`],
 //!   [`EngineNewPayloadVersion`], [`EngineGetPayloadVersion`]
 //! - **Attributes** - Payload attribute validation via [`AttributesMatch`]
-//! - **Kinds** - Engine client type identification via [`EngineKind`]
 //! - **Metrics** - Optional Prometheus metrics collection via [`Metrics`]
 
 #[macro_use]
@@ -42,8 +41,8 @@ pub use task_queue::{
     BuildTask, BuildTaskError, CanonicalizeTask, CanonicalizeTaskError, ConsolidateInput,
     ConsolidateTask, ConsolidateTaskError, Engine, EngineBuildError, EngineResetError, EngineTask,
     EngineTaskError, EngineTaskErrorSeverity, EngineTaskErrors, ExecutableEngineTask,
-    FinalizeBlockId, FinalizeTask, FinalizeTaskError, InsertTask, InsertTaskError, SealTask,
-    SealTaskError, SynchronizeTaskError,
+    FinalizeBlockId, FinalizeTask, FinalizeTaskError, InconsistentSafeHeadsError, InsertTask,
+    InsertTaskError, SealTask, SealTaskError, SourceSafeHeads, SynchronizeTaskError,
 };
 
 mod attributes;
@@ -66,9 +65,6 @@ pub use versions::{EngineForkchoiceVersion, EngineGetPayloadVersion, EngineNewPa
 
 mod state;
 pub use state::{EngineState, EngineSyncState, EngineSyncStateUpdate, FinalityViolation};
-
-mod kinds;
-pub use kinds::EngineKind;
 
 mod metrics;
 pub use metrics::Metrics;

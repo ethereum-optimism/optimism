@@ -41,28 +41,55 @@ echo "Creating worktree in: ${WORKTREE_DIR}"
 git -C "${REPO_ROOT}" worktree add "${WORKTREE_DIR}" HEAD --detach
 cd "${WORKTREE_DIR}"
 
-function build_prestates() {
+# Attempts per tag; old tags download their pinned tools again on every build.
+BUILD_ATTEMPTS="${BUILD_ATTEMPTS:-3}"
+
+# Checks out $1 and builds its prestates, logging to $2. Each step returns
+# explicitly because errexit does not apply when called from a condition.
+function build_prestate_artifacts() {
   local version=$1
   local log_file=$2
-  local short_version="${version#*/v}"
-  echo "Building version: ${version} Logs: ${log_file}"
 
-  git checkout --force "${version}" > "${log_file}" 2>&1
+  git checkout --force "${version}" > "${log_file}" 2>&1 || return 1
 
   if [ -f mise.toml ]; then
     echo "Install dependencies with mise" >> "${log_file}"
     # Install only the host-side tools needed to build prestates and extract hashes.
-    mise trust
-    mise install -v -y go just jq >> "${log_file}" 2>&1
+    mise trust || return 1
+    mise install -v -y go just jq >> "${log_file}" 2>&1 || return 1
   fi
 
-  rm -rf "${BIN_DIR}"
-  rm -rf rust/kona/prestate-artifacts-*
+  rm -rf "${BIN_DIR}" || return 1
+  rm -rf rust/kona/prestate-artifacts-* || return 1
   if [ -f justfile ] && just --show reproducible-prestate &> /dev/null; then
-    just reproducible-prestate >> "${log_file}" 2>&1
+    just reproducible-prestate >> "${log_file}" 2>&1 || return 1
   else
-    make reproducible-prestate >> "${log_file}" 2>&1
+    make reproducible-prestate >> "${log_file}" 2>&1 || return 1
   fi
+}
+
+function build_prestates() {
+  local version=$1
+  local log_file=$2
+  local short_version="${version#*/v}"
+  local attempt
+
+  # Only the build is retried, so a transient download failure is absorbed but
+  # a build that succeeds with a different hash still fails verification.
+  for ((attempt = 1; ; attempt++)); do
+    echo "Building version: ${version} (attempt ${attempt}/${BUILD_ATTEMPTS}) Logs: ${log_file}"
+    if build_prestate_artifacts "${version}" "${log_file}"; then
+      break
+    fi
+    echo "Build of ${version} failed (attempt ${attempt}/${BUILD_ATTEMPTS}); last 50 log lines:" >&2
+    tail -n 50 "${log_file}" >&2 || true
+    if ((attempt >= BUILD_ATTEMPTS)); then
+      echo "Giving up on ${version} after ${attempt} attempts" >&2
+      return 1
+    fi
+    echo "Retrying ${version} in $((attempt * 30))s" >&2
+    sleep $((attempt * 30))
+  done
 
   if [[ "${version}" =~ ^kona-client/v ]]; then
     if [ -f "rust/kona/prestate-artifacts-cannon/prestate-proof.json" ]; then

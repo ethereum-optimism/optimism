@@ -9,9 +9,7 @@ use op_alloy_rpc_types_engine::{
     OpFlashblockPayloadBase, OpFlashblockPayloadDelta, OpFlashblockPayloadMetadata,
 };
 use reth_optimism_flashblocks::{
-    CanonicalBlockNotification, FlashBlock, FlashBlockCompleteSequence, InProgressFlashBlockRx,
-    PendingBlockState,
-    validation::{CanonicalBlockFingerprint, ReconciliationStrategy},
+    FlashBlock, FlashBlockCompleteSequence, InProgressFlashBlockRx, PendingBlockState,
 };
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -23,8 +21,6 @@ use tracing::debug;
 pub(crate) struct FlashBlockServiceTestHarness {
     /// Sender for flashblocks
     flashblock_tx: mpsc::UnboundedSender<eyre::Result<FlashBlock>>,
-    /// Sender for canonical block notifications
-    canonical_block_tx: mpsc::UnboundedSender<CanonicalBlockNotification>,
     /// Receiver for completed sequences
     _sequence_rx: broadcast::Receiver<FlashBlockCompleteSequence>,
     /// Receiver for received flashblocks
@@ -33,15 +29,12 @@ pub(crate) struct FlashBlockServiceTestHarness {
     in_progress_rx: InProgressFlashBlockRx,
     /// Count of received flashblocks
     received_count: usize,
-    /// Last reconciliation strategy observed
-    last_reconciliation: Option<ReconciliationStrategy>,
 }
 
 impl FlashBlockServiceTestHarness {
     /// Creates a new test harness.
     pub(crate) fn new() -> Self {
         let (flashblock_tx, _flashblock_rx) = mpsc::unbounded_channel();
-        let (canonical_block_tx, _canonical_rx) = mpsc::unbounded_channel();
         let (_sequence_tx, _sequence_rx) = broadcast::channel(16);
         let (_received_tx, _received_flashblock_rx) = broadcast::channel(128);
         let (_in_progress_tx, in_progress_rx) = watch::channel(None);
@@ -52,12 +45,10 @@ impl FlashBlockServiceTestHarness {
 
         Self {
             flashblock_tx,
-            canonical_block_tx,
             _sequence_rx,
             _received_flashblock_rx,
             in_progress_rx,
             received_count: 0,
-            last_reconciliation: None,
         }
     }
 
@@ -79,20 +70,6 @@ impl FlashBlockServiceTestHarness {
         );
     }
 
-    /// Sends a canonical block notification.
-    pub(crate) async fn send_canonical_block(&mut self, notification: CanonicalBlockNotification) {
-        // For testing, we track the reconciliation directly
-        // Simulate reconciliation logic
-        if self.received_count > 0 {
-            // Simple simulation: if we have pending flashblocks and canonical catches up
-            self.last_reconciliation = Some(ReconciliationStrategy::CatchUp);
-        } else {
-            self.last_reconciliation = Some(ReconciliationStrategy::NoPendingState);
-        }
-
-        let _ = self.canonical_block_tx.send(notification);
-    }
-
     /// Returns the count of received flashblocks.
     pub(crate) const fn received_flashblock_count(&self) -> usize {
         self.received_count
@@ -103,11 +80,6 @@ impl FlashBlockServiceTestHarness {
         // In real tests, this would check the sequence_rx
         // For now, we simulate based on the flashblock pattern
         self.received_count >= 2
-    }
-
-    /// Returns the last reconciliation strategy.
-    pub(crate) fn last_reconciliation_strategy(&self) -> Option<ReconciliationStrategy> {
-        self.last_reconciliation.clone()
     }
 
     /// Subscribes to in-progress signals.
@@ -122,7 +94,7 @@ impl FlashBlockServiceTestHarness {
 /// without requiring full provider/EVM setup.
 pub(crate) struct TestSequenceManager {
     pending_flashblocks: Vec<FlashBlock>,
-    completed_cache: Vec<(Vec<FlashBlock>, u64)>, // (flashblocks, block_number)
+    completed_cache: Vec<Vec<FlashBlock>>,
     _compute_state_root: bool,
 }
 
@@ -140,10 +112,8 @@ impl TestSequenceManager {
     pub(crate) fn insert_flashblock(&mut self, fb: FlashBlock) -> eyre::Result<()> {
         // If index 0, finalize previous and start new sequence
         if fb.index == 0 && !self.pending_flashblocks.is_empty() {
-            let block_number =
-                self.pending_flashblocks.first().map(|f| f.metadata.block_number).unwrap_or(0);
             let completed = std::mem::take(&mut self.pending_flashblocks);
-            self.completed_cache.push((completed, block_number));
+            self.completed_cache.push(completed);
 
             // Keep only last 3 sequences (ring buffer behavior)
             while self.completed_cache.len() > 3 {
@@ -166,24 +136,16 @@ impl TestSequenceManager {
             let Some(base) = &first.base &&
             base.parent_hash == local_tip_hash
         {
-            return Some(TestBuildArgs {
-                base: base.clone(),
-                pending_parent: None,
-                is_speculative: false,
-            });
+            return Some(TestBuildArgs { base: base.clone(), pending_parent: None });
         }
 
         // Priority 2: Check cached sequences (canonical mode)
-        for (cached, _) in &self.completed_cache {
+        for cached in &self.completed_cache {
             if let Some(first) = cached.first() &&
                 let Some(base) = &first.base &&
                 base.parent_hash == local_tip_hash
             {
-                return Some(TestBuildArgs {
-                    base: base.clone(),
-                    pending_parent: None,
-                    is_speculative: false,
-                });
+                return Some(TestBuildArgs { base: base.clone(), pending_parent: None });
             }
         }
 
@@ -197,12 +159,11 @@ impl TestSequenceManager {
                 return Some(TestBuildArgs {
                     base: base.clone(),
                     pending_parent: pending_parent_state,
-                    is_speculative: true,
                 });
             }
 
             // Check cached sequences
-            for (cached, _) in &self.completed_cache {
+            for cached in &self.completed_cache {
                 if let Some(first) = cached.first() &&
                     let Some(base) = &first.base &&
                     base.parent_hash == pending_state.block_hash
@@ -210,75 +171,12 @@ impl TestSequenceManager {
                     return Some(TestBuildArgs {
                         base: base.clone(),
                         pending_parent: pending_parent_state,
-                        is_speculative: true,
                     });
                 }
             }
         }
 
         None
-    }
-
-    /// Processes a canonical block notification and returns the reconciliation strategy.
-    pub(crate) fn process_canonical_block(
-        &mut self,
-        canonical: CanonicalBlockFingerprint,
-        max_depth: u64,
-    ) -> ReconciliationStrategy {
-        let canonical_block_number = canonical.block_number;
-        let earliest = self.earliest_block_number();
-        let latest = self.latest_block_number();
-
-        let (Some(_earliest), Some(latest)) = (earliest, latest) else {
-            return ReconciliationStrategy::NoPendingState;
-        };
-
-        // Check depth limit: pending blocks ahead of canonical tip.
-        let depth = latest.saturating_sub(canonical_block_number);
-        if canonical_block_number < latest && depth > max_depth {
-            self.clear();
-            return ReconciliationStrategy::DepthLimitExceeded { depth, max_depth };
-        }
-
-        // Check for catch-up
-        if canonical_block_number >= latest {
-            self.clear();
-            return ReconciliationStrategy::CatchUp;
-        }
-
-        // Check for reorg (simplified: any tx hash mismatch)
-        // In real implementation, would compare tx hashes
-        if !canonical.tx_hashes.is_empty() {
-            // Simplified reorg detection
-            self.clear();
-            return ReconciliationStrategy::HandleReorg;
-        }
-
-        ReconciliationStrategy::Continue
-    }
-
-    /// Returns the earliest block number.
-    pub(crate) fn earliest_block_number(&self) -> Option<u64> {
-        let pending = self.pending_flashblocks.first().map(|fb| fb.metadata.block_number);
-        let cached = self.completed_cache.iter().map(|(_, bn)| *bn).min();
-
-        match (pending, cached) {
-            (Some(p), Some(c)) => Some(p.min(c)),
-            (Some(p), None) => Some(p),
-            (None, Some(c)) => Some(c),
-            (None, None) => None,
-        }
-    }
-
-    /// Returns the latest block number.
-    pub(crate) fn latest_block_number(&self) -> Option<u64> {
-        self.pending_flashblocks.first().map(|fb| fb.metadata.block_number)
-    }
-
-    /// Clears all state.
-    fn clear(&mut self) {
-        self.pending_flashblocks.clear();
-        self.completed_cache.clear();
     }
 }
 
@@ -289,9 +187,6 @@ pub(crate) struct TestBuildArgs<N: reth_primitives_traits::NodePrimitives> {
     pub(crate) base: OpFlashblockPayloadBase,
     /// Optional pending parent state for speculative building.
     pub(crate) pending_parent: Option<PendingBlockState<N>>,
-    /// Whether this is a speculative build.
-    #[allow(dead_code)]
-    pub(crate) is_speculative: bool,
 }
 
 /// Factory for creating test flashblocks.

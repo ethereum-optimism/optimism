@@ -96,6 +96,15 @@ mod tests {
         }
     }
 
+    /// kona-node refuses a rollup config whose forks are out of order, so every bundled config
+    /// must pass the check.
+    #[test]
+    fn every_rollup_config_schedules_its_forks_in_order() {
+        for (chain_id, config) in ROLLUP_CONFIGS.iter() {
+            assert_eq!(config.check_fork_order(), Ok(()), "chain {chain_id}");
+        }
+    }
+
     #[test]
     fn test_hardcoded_rollup_configs() {
         let test_cases =

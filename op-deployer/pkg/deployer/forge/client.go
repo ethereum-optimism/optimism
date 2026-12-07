@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -29,10 +28,7 @@ import (
 // shorten it.
 var waitDelay = 30 * time.Second
 
-var (
-	versionRegexp = regexp.MustCompile(`(?i)forge version: (.*)\ncommit sha: ([a-f0-9]+)\n`)
-	sigilRegexp   = regexp.MustCompile(`(?i)== Return ==\n0: bytes 0x([a-f0-9]*)\n`)
-)
+var versionRegexp = regexp.MustCompile(`(?i)forge version: (.*)\ncommit sha: ([a-f0-9]+)\n`)
 
 type VersionInfo struct {
 	Semver string
@@ -131,55 +127,41 @@ var ArtifactsReadPermission = FsPermission{Access: "read", Path: "./forge-artifa
 const compileCacheFile = "cache/solidity-files-cache.json"
 
 var (
-	// ErrCompiled is returned by RunScript when forge starts to compile the project.
-	ErrCompiled = errors.New("forge compiled the project")
-	// ErrScriptReverted is returned by RunScript when the script itself reverts. Any other failure,
-	// such as an RPC error or a failed cheatcode, may pass when the script runs again.
-	ErrScriptReverted = errors.New("forge script reverted")
+	// ErrCompiled is returned by RunScript when the compile cache is stale, so that forge would
+	// compile the project.
+	ErrCompiled = errors.New("forge would compile the project")
+	// ErrRPC is returned by RunScript when a request of forge to the RPC fails, also one of a
+	// cheatcode. The run may pass when the script runs again; any other failure, such as a revert of
+	// the script, fails the same way.
+	ErrRPC = errors.New("forge RPC request failed")
 )
 
-// scriptFailed precedes the reason that forge gives for a failed script.
-const scriptFailed = "Error: script failed: "
-
-// scriptReverted reports whether forge's stderr shows that the script itself reverted. forge also
-// reports a failed cheatcode as a failed script, with the reason "vm.<cheatcode>: ...", for example
-// when the RPC refuses the cheatcode's request or answers it with an HTTP error. That is not a revert.
-func scriptReverted(stderr string) bool {
-	for _, line := range strings.Split(stderr, "\n") {
-		if _, reason, ok := strings.Cut(line, scriptFailed); ok {
-			return !strings.HasPrefix(reason, "vm.")
-		}
-	}
-	return false
-}
-
-// RunScript runs a prebuilt script without a compile. It returns forge's output and the transactions
-// that the script would send, which forge records in the run's private dry-run file; a --broadcast
-// run sends them itself and returns none. Not --offline:
-// offline, forge requires the solc versions of the cache installed even when it compiles nothing.
-// Each run gets its own copy of the compile cache and its own broadcast directory, so concurrent
-// runs write no shared file.
-func (c *Client) RunScript(ctx context.Context, script string, sig string, args []byte, opts ...string) (string, []Transaction, error) {
+// RunScript runs a prebuilt script without a compile and returns its result, with the transactions
+// that the script would send; a --broadcast run sends them itself and returns none. It writes the
+// script's console logs to Stdout when forge exits, and for a --broadcast run what forge reports
+// about the transactions that it sent.
+//
+// Not --offline: offline, forge requires the solc versions of the cache installed even when it
+// compiles nothing. Each run gets its own copy of the compile cache and its own broadcast
+// directory, so concurrent runs write no shared file.
+func (c *Client) RunScript(ctx context.Context, script string, sig string, args []byte, opts ...string) (ScriptRun, error) {
 	scratch, err := os.MkdirTemp("", "op-deployer-forge-")
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to create forge scratch directory: %w", err)
+		return ScriptRun{}, fmt.Errorf("failed to create forge scratch directory: %w", err)
 	}
 	defer os.RemoveAll(scratch)
 	cacheDir := filepath.Join(scratch, "cache")
 	if err := copyCompileCache(filepath.Join(c.Wd, compileCacheFile), cacheDir); err != nil {
-		return "", nil, err
+		return ScriptRun{}, err
 	}
 
 	root, err := filepath.Abs(c.Wd)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to resolve the forge project: %w", err)
+		return ScriptRun{}, fmt.Errorf("failed to resolve the forge project: %w", err)
 	}
 	configPath, built, err := c.sandboxConfig(root, scratch)
 	if err != nil {
-		return "", nil, err
-	}
-	if built != "" {
-		built = " (it matches " + built + ")"
+		return ScriptRun{}, err
 	}
 
 	// forge runs in the scratch directory, so it does not load a .env file of the project. A target
@@ -191,8 +173,9 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 		}
 	}
 
-	buf := new(bytes.Buffer)
-	cliOpts := []string{"script", "--root", root, "--config-path", configPath, "--cache-path", cacheDir}
+	// --trace-depth 0: the result holds the traces of the run, which --json cannot leave out. At full
+	// depth they are megabytes for a script that sets much code, such as the L2 genesis.
+	cliOpts := []string{"script", "--json", "--trace-depth", "0", "--no-compile", "--root", root, "--cache-path", cacheDir}
 	cliOpts = append(cliOpts, opts...)
 	// Only the unlocked sends to an L1 fork broadcast with forge. --slow: forge otherwise waits
 	// forever on a receipt when the node drops one of several transactions sent at once. The node's
@@ -206,71 +189,59 @@ func (c *Client) RunScript(ctx context.Context, script string, sig string, args 
 	cliOpts = append(cliOpts, "--sig", sig, script, "0x"+hex.EncodeToString(args))
 	release, err := runSlots.acquire(ctx)
 	if err != nil {
-		return "", nil, err
+		return ScriptRun{}, err
 	}
 	defer release()
-	run := c.WithEnv("FOUNDRY_BROADCAST="+filepath.Join(scratch, "broadcast"), "FOUNDRY_PROFILE=default")
-	// forge compiles before it runs the script, so a stop at the compile precedes any broadcast.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher := &compileWatcher{cancel: cancel}
-	compileErr := fmt.Errorf("%w in %s, so its compile cache is not up to date%s: build it with `just build-no-tests` in packages/contracts-bedrock, or use the embedded artifacts", ErrCompiled, c.Wd, built)
-	// forge prints the revert reason of a failed script to stderr.
-	errBuf := new(bytes.Buffer)
-	peak, err := run.execWithEnv(ctx, scratch, inheritedEnv(), io.MultiWriter(buf, watcher), errBuf, cliOpts...)
+	run := c.WithEnv("FOUNDRY_CONFIG="+configPath, "FOUNDRY_BROADCAST="+filepath.Join(scratch, "broadcast"), "FOUNDRY_PROFILE=default")
+	// forge's stdout is JSON for RunScript, not output for the user.
+	run.Stdout = io.Discard
+	outBuf, errBuf := new(bytes.Buffer), new(bytes.Buffer)
+	peak, err := run.execWithEnv(ctx, scratch, inheritedEnv(), outBuf, errBuf, cliOpts...)
 	recordRunMemory(peak)
 	var peakMiB any = "unknown"
 	if peak != 0 {
 		peakMiB = peak >> 20
 	}
 	log.Debug("Ran forge script", "script", filepath.Base(script), "peak_memory_mib", peakMiB, "slot_memory_mib", RunMemory>>20)
-	if watcher.compiled.Load() {
-		return "", nil, compileErr
-	}
-	if err != nil {
-		stderr := strings.TrimSpace(errBuf.String())
-		if scriptReverted(stderr) {
-			err = fmt.Errorf("%w: %w", ErrScriptReverted, err)
-		}
-		return "", nil, fmt.Errorf("failed to execute forge script: %w\n%s", err, stderr)
-	}
-	if strings.Contains(buf.String(), "Compiler run successful") {
-		return "", nil, compileErr
+	line, sendReport, _ := bytes.Cut(outBuf.Bytes(), []byte("\n"))
+	// Parsed before the exit status is checked: a script that reverted has logs too.
+	result, resultErr := parseResultLine(line)
+	for _, message := range result.Logs {
+		fmt.Fprintln(c.stdout(), message)
 	}
 	if broadcast {
-		return buf.String(), nil, nil
+		_, _ = c.stdout().Write(sendReport)
 	}
-	transactions, err := readTransactions(filepath.Join(scratch, "broadcast"), buf.String())
 	if err != nil {
-		return "", nil, err
+		return ScriptRun{}, c.scriptError(err, outBuf.Bytes(), errBuf.String(), built)
 	}
-	return buf.String(), transactions, nil
+	if resultErr != nil {
+		return ScriptRun{}, resultErr
+	}
+	return result.scriptRun(broadcast)
 }
 
-// compileStart is what forge prints when it starts to compile.
-var compileStart = []byte("Compiling ")
-
-// compileWatcher calls cancel when forge starts to compile.
-type compileWatcher struct {
-	cancel   context.CancelFunc
-	compiled atomic.Bool
-	// tail lets a match span two writes.
-	tail []byte
-}
-
-func (w *compileWatcher) Write(p []byte) (int, error) {
-	if w.compiled.Load() {
-		return len(p), nil
+// scriptError returns the error of a failed run: ErrCompiled or ErrRPC when forge reports that
+// failure. built is the profile that the compile cache matches, if known.
+func (c *Client) scriptError(runErr error, stdout []byte, stderr string, built string) error {
+	failure, ok := parseScriptFailure(stdout)
+	if !ok {
+		return fmt.Errorf("failed to execute forge script: %w\n%s", runErr, strings.TrimSpace(stderr))
 	}
-	data := append(w.tail, p...)
-	if bytes.Contains(data, compileStart) {
-		w.compiled.Store(true)
-		w.cancel()
-		return len(p), nil
+	switch {
+	case failure.Code == codeCompilerStale:
+		needs := failure.Message
+		if len(failure.StaleFiles) > 0 {
+			needs = failure.StaleFiles[0] + " needs compiling"
+		}
+		if built != "" {
+			built = " (it matches " + built + ")"
+		}
+		return fmt.Errorf("%w in %s, so its compile cache is not up to date%s (%s): build it with `just build-no-tests` in packages/contracts-bedrock, or use the embedded artifacts", ErrCompiled, c.Wd, built, needs)
+	case strings.HasPrefix(failure.Code, codeRPCPrefix):
+		runErr = fmt.Errorf("%w: %w", ErrRPC, runErr)
 	}
-	keep := min(len(data), len(compileStart)-1)
-	w.tail = append(w.tail[:0], data[len(data)-keep:]...)
-	return len(p), nil
+	return fmt.Errorf("failed to execute forge script: %w: %s (%s)", runErr, failure.Message, failure.Code)
 }
 
 // sandboxKeys are the keys of the project's default profile that its sandbox config keeps: the
@@ -297,9 +268,9 @@ var solcVersionRegexp = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // project, so its config is not trusted. It keeps only the sandboxKeys and a pinned compiler version
 // of the project's default profile, with AnyCacheProfile the compile settings of the profile that
 // the compile cache was built with, so no extends, RPC URL or sender, and it turns ffi off, grants
-// only FsPermissions, denies nothing and makes libs absolute. It sets root, because forge otherwise
-// takes the root from the config's directory and recompiles; forge warns that root is unknown, but
-// uses it. It also returns which profile the compile cache matches, if it can tell.
+// only FsPermissions and denies nothing. forge reads it through FOUNDRY_CONFIG: unlike with
+// --config-path, the project stays the root, and forge does not apply the config to the libraries'
+// own configs. It also returns which profile the compile cache matches, if it can tell.
 func (c *Client) sandboxConfig(root string, dir string) (string, string, error) {
 	if err := c.checkFsPermissions(root); err != nil {
 		return "", "", err
@@ -314,11 +285,15 @@ func (c *Client) sandboxConfig(root string, dir string) (string, string, error) 
 	cache, _ := os.ReadFile(filepath.Join(dir, compileCacheFile))
 	settings, built := compileProfile(project.Profile, cache, c.AnyCacheProfile)
 	profile := map[string]any{
-		"root":           root,
 		"ffi":            false,
 		"fs_permissions": append([]FsPermission{}, c.FsPermissions...),
-		// forge ignores its compile cache when it denies warnings, so it would compile the project.
-		"deny": "never",
+		// --no-compile refuses to run without the compile cache, which denying warnings, a disabled
+		// cache or force turns off, or when storage decoding may compile. The global forge config
+		// may set them.
+		"deny":                    "never",
+		"cache":                   true,
+		"force":                   false,
+		"decode_external_storage": false,
 	}
 	for key, value := range settings {
 		if slices.Contains(solcVersionKeys, key) {
@@ -330,37 +305,6 @@ func (c *Client) sandboxConfig(root string, dir string) (string, string, error) 
 		}
 		profile[key] = value
 	}
-	// forge detects the remappings of relative libs from the config's directory, not the root; without
-	// them it finds the compile cache stale and compiles.
-	libs := []any{"lib"} // forge's default when the project has a lib directory
-	if value, set := profile["libs"]; set {
-		var ok bool
-		if libs, ok = value.([]any); !ok {
-			return "", "", fmt.Errorf("the forge config of the project sets libs to %v; only a list of paths is allowed", value)
-		}
-	}
-	// forge resolves links in the root, so the libs must too.
-	libRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to resolve the forge project: %w", err)
-	}
-	// forge splits a remapping at its first '=', so the absolute libs would garble the remappings it
-	// detects in a library's context, find the compile cache stale and compile.
-	if strings.Contains(libRoot, "=") {
-		return "", "", fmt.Errorf("the path of the forge project %s holds a '=', which forge cannot run scripts in; move the project, or use a cache directory without one", libRoot)
-	}
-	absLibs := make([]string, 0, len(libs))
-	for _, lib := range libs {
-		lib, ok := lib.(string)
-		if !ok {
-			return "", "", fmt.Errorf("the forge config of the project sets libs to %v; only a list of paths is allowed", profile["libs"])
-		}
-		if !filepath.IsAbs(lib) {
-			lib = filepath.Join(libRoot, lib)
-		}
-		absLibs = append(absLibs, lib)
-	}
-	profile["libs"] = absLibs
 
 	path := filepath.Join(dir, "foundry.toml")
 	f, err := os.Create(path)
@@ -447,16 +391,12 @@ func (c *Client) execWithEnv(ctx context.Context, dir string, env []string, stdo
 
 	cmd := exec.CommandContext(ctx, c.Binary.Path(), args...)
 	cmd.WaitDelay = waitDelay
-	cStdout := c.Stdout
-	if cStdout == nil {
-		cStdout = os.Stdout
-	}
 	cStderr := c.Stderr
 	if cStderr == nil {
 		cStderr = os.Stderr
 	}
 
-	mwStdout := io.MultiWriter(cStdout, stdout)
+	mwStdout := io.MultiWriter(c.stdout(), stdout)
 	mwStderr := io.MultiWriter(cStderr, stderr)
 	cmd.Stdout = mwStdout
 	cmd.Stderr = mwStderr
@@ -472,6 +412,13 @@ func (c *Client) execWithEnv(ctx context.Context, dir string, env []string, stdo
 		return peak, fmt.Errorf("failed to run forge command: %w", err)
 	}
 	return peak, nil
+}
+
+func (c *Client) stdout() io.Writer {
+	if c.Stdout == nil {
+		return os.Stdout
+	}
+	return c.Stdout
 }
 
 // inheritedEnvNames are the variables that forge inherits, except for verify-contract: what it needs
@@ -535,22 +482,19 @@ func NewScriptCaller[I any, O any](client *Client, script string, sig string, en
 		if err != nil {
 			return out, nil, fmt.Errorf("failed to encode forge args: %w", err)
 		}
-		rawOut, transactions, err := client.RunScript(ctx, script, sig, encArgs, opts...)
+		run, err := client.RunScript(ctx, script, sig, encArgs, opts...)
 		if err != nil {
 			return out, nil, fmt.Errorf("failed to run forge script: %w", err)
 		}
-		sigilMatches := sigilRegexp.FindAllStringSubmatch(rawOut, -1)
-		if len(sigilMatches) != 1 || len(sigilMatches[0]) != 2 {
-			return out, nil, fmt.Errorf("failed to find forge return value in output:\n%s", rawOut)
-		}
-		decoded, err := hex.DecodeString(sigilMatches[0][1])
+		// The script returns its encoded output as bytes.
+		encOut, err := unpackBytes(run.Returned)
 		if err != nil {
-			return out, nil, fmt.Errorf("failed to decode forge return value %s: %w", sigilMatches[0][1], err)
+			return out, nil, fmt.Errorf("failed to decode forge return value %x: %w", run.Returned, err)
 		}
-		out, err = decoder.Decode(decoded)
+		out, err = decoder.Decode(encOut)
 		if err != nil {
 			return out, nil, fmt.Errorf("failed to decode forge output: %w", err)
 		}
-		return out, transactions, nil
+		return out, run.Transactions, nil
 	}
 }

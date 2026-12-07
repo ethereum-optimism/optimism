@@ -25,7 +25,7 @@ For more details on each flag, see the inline help (`kona-node node --help`) or 
 | `--l1-eth-rpc <URL>` | `KONA_NODE_L1_ETH_RPC` | URL of the L1 execution client RPC API | Yes | - |
 | `--l1-trust-rpc=<true/false>` | `KONA_NODE_L1_TRUST_RPC` | Whether to trust the L1 RPC without verification | No | `false` |
 | `--l1-beacon <URL>` | `KONA_NODE_L1_BEACON` | URL of the L1 beacon API | Yes | - |
-| `--l1-epoch-poll-interval <SECONDS>` | `KONA_NODE_L1_EPOCH_POLL_INTERVAL` | Interval in seconds between polls of the L1 finalized block. The L2 finalized head can trail L1 finality by up to this interval. Alias: `--l1.epoch-poll-interval` | No | `384` |
+| `--l1-epoch-poll-interval <SECONDS>` | `KONA_NODE_L1_EPOCH_POLL_INTERVAL` | Interval in seconds between polls of the L1 safe and finalized blocks. It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be, and the L2 finalized head can trail L1 finality by up to this interval. Alias: `--l1.epoch-poll-interval` | No | `384` |
 | `--l2-engine-rpc <URL>` | `KONA_NODE_L2_ENGINE_RPC` | URL of the engine API endpoint of an L2 execution client | Yes | - |
 | `--l2-engine-jwt-secret <PATH>` | `KONA_NODE_L2_ENGINE_AUTH` | Path to file containing the hex-encoded JWT secret for the execution client | No | - |
 | `--l2-engine-timeout <MILLISECONDS>` | `KONA_NODE_L2_ENGINE_TIMEOUT` | Deadline in milliseconds for each request to the L2 execution client: Engine API calls and the node's L2 reads. Alias: `--l2.timeout` | No | `10000` |
@@ -93,8 +93,9 @@ Supported chain names include all those recognized by `alloy_chains` (e.g., `opt
 | `--p2p.no-bootstore` | `KONA_NODE_P2P_NO_BOOTSTORE` | Disable the bootstore: the node neither saves peers' records nor reads saved ones | `false` |
 | `--p2p.redial <N>` | `KONA_NODE_P2P_REDIAL` | Peer redialing threshold | `500` |
 | `--p2p.redial.period <MINUTES>` | `KONA_NODE_P2P_REDIAL_PERIOD` | Peer dial period | `60` |
-| `--p2p.bootnodes <ENR,...>` | `KONA_NODE_P2P_BOOTNODES` | List of bootnode ENRs or enode URLs. A bootnode at a non-public address needs `--p2p.discovery.private`, see [discovered addresses](#discovered-addresses) | - |
+| `--p2p.bootnodes <ENR,...>` | `KONA_NODE_P2P_BOOTNODES` | List of bootnode ENRs or enode URLs, in place of the chain's built-in bootnodes. A bootnode at a non-public address needs `--p2p.discovery.private`, see [discovered addresses](#discovered-addresses) | - |
 | `--p2p.static-peers <MULTIADDR,...>` | `KONA_NODE_P2P_STATIC_PEERS` | Peers to dial at startup and keep connected, see [static peers](#static-peers). Alias: `--p2p.static` | - |
+| `--p2p.netrestrict <CIDR,...>` | `KONA_NODE_P2P_NETRESTRICT` | Subnets the node connects with, in either direction, and finds peers in, see [allowed subnets](#allowed-subnets) | - |
 | `--p2p.topic-scoring` | `KONA_NODE_P2P_TOPIC_SCORING` | Enable topic scoring | `false` |
 | `--p2p.discovery.randomize <SECONDS>` | `KONA_NODE_P2P_DISCOVERY_RANDOMIZE` | Remove random peers from discovery | - |
 | `--p2p.sequencer.key <HEX>` | `KONA_NODE_P2P_SEQUENCER_KEY` | Hex-encoded private key that signs gossiped blocks. A sequencer needs this, `--p2p.sequencer.key.path`, or a remote signer | - |
@@ -137,7 +138,7 @@ op-node never advertises its listen IP: without `--p2p.advertise.ip`, it learns 
 
 Other nodes hand the node records that can name an address it can't reach, such as another host's `127.0.0.1`, or a host that isn't a node at all. So the node follows two rules:
 
-- **Apart from its bootnodes, which it dials once at startup, it dials only nodes discovery has had a session with, and only if the TCP address in their record has the IP the session came from.** It saves such records and the bootnodes of its chain in its bootstore, apart from private ones, see below. The saved records seed discovery: 30 at random at startup, the peers it dialed in the last week first, and 30 others every minute while discovery has fewer than 30 peers. A peer it dialed since startup and lost is dialed again every minute for a day. A bootnode that runs gossip without discovery is better listed in `--p2p.static-peers`. A record that names another host is dropped. Static peers and [`opp2p_connectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_connectpeer) are dialed as given.
+- **Apart from its bootnodes, which it dials once at startup, it dials only nodes discovery has had a session with, and only if the TCP address in their record has the IP the session came from.** It saves such records and the bootnodes of its chain in its bootstore, apart from private ones, see below. The saved records seed discovery: 30 at random at startup, the peers it dialed in the last week first, and 30 others every minute while discovery has fewer than 30 peers. A peer it dialed since startup and lost is dialed again every minute for a day. A bootnode that runs gossip without discovery is better listed in `--p2p.static-peers`. A record that names another host is dropped. Static peers and [`opp2p_connectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_connectpeer) are dialed as given, if they're in the [allowed subnets](#allowed-subnets).
 - **Discovery uses only public addresses, unless `--p2p.discovery.private` is set.** A record with a "this network" (`0.0.0.0/8`), loopback, private, link-local, shared (`100.64.0.0/10`), IETF protocol assignment (`192.0.0.0/24`), benchmarking (`198.18.0.0/15`), reserved (`240.0.0.0/4`), multicast, broadcast or documentation address isn't contacted, kept in the discovery table, or saved, unless it starts a session with the node, see below, and the bootstore drops it at startup. Some clouds and labs use the benchmarking and reserved ranges for internal addresses. This applies to bootnodes, given as ENRs or enode URLs, so a devnet that uses loopback or LAN bootnodes needs the flag. The other special-purpose ranges, such as anycast and NAT64 addresses, count as public.
 
 Behind a Kubernetes Service with `externalTrafficPolicy: Cluster`, the default, packets from other nodes reach the node from a cluster node's IP rather than their own. A node that starts a session with it then doesn't match its record, so it isn't dialed, and the node finds fewer peers than op-node does. Sessions the node starts itself are unaffected. Set `externalTrafficPolicy: Local` to keep the senders' IPs.
@@ -154,13 +155,38 @@ A node that ran discovery against its sentry instead would leak, and wouldn't st
 
 Like Lighthouse, kona-node uses a fixed rule. op-node instead checks each record against the node that returned it, so it accepts a LAN record from a LAN neighbour without a flag.
 
+### Allowed subnets
+
+<Unreleased component="kona-node" />
+
+`--p2p.netrestrict` restricts the node to a list of subnets, such as those of a private network:
+
+```bash
+kona-node node --p2p.netrestrict 10.0.0.0/8,192.168.0.0/16 --p2p.discovery.private
+```
+
+- Gossip connects only with addresses in the subnets, whether the node dials or is dialed. That covers static peers, peers added with [`opp2p_connectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_connectpeer), and the peers discovery finds. `opp2p_connectPeer` fails at once for an address outside them, and `kona_node_gossip_inbound_connections_refused` counts the connections refused with the reason `outside_allowed_subnets`.
+- Discovery skips the bootnodes outside the subnets, the chain's built-in ones too, and doesn't contact those given as enode URLs. It logs a warning for each bootnode it skips, and another if that leaves it no node to start from. Bootnodes given with `--p2p.bootnodes` replace the built-in ones, so give ones inside the subnets. It neither dials nor saves the nodes outside them that it has a session with, and the bootstore drops the saved records outside them at startup. For a record with both an IPv4 and an IPv6 address, the one discovery uses counts: the IPv4 one, unless discovery listens on IPv6.
+- Discovery still uses only public addresses without `--p2p.discovery.private`, so private subnets need that flag too, as in the example. The node logs a warning at startup when the flag isn't set.
+- The node logs a warning at startup if a static peer given by IP is outside the subnets. One given by DNS name is checked when it's dialed.
+
+Each entry is a subnet in CIDR notation, IPv4 or IPv6, such as `10.0.0.0/8` or `fd00::/8`. An IPv4-mapped IPv6 subnet, such as `::ffff:10.0.0.0/104`, means the IPv4 subnet in it. Repeat the flag, or give it a comma-separated list, as the environment variable needs. Spaces around entries are ignored, and an unset flag or empty environment variable means no restriction. The node doesn't start if an entry is empty or not a subnet.
+
+Discovery can't apply the subnets itself. A lookup still contacts a record outside them that another node returns, and a node outside them that starts a session with this node stays in its discovery table, which passes its record on to nodes that look it up. Gossip refuses such nodes either way. To keep nodes outside the subnets from reaching discovery at all, filter its UDP port with a firewall.
+
+<Info>
+
+op-node applies `--p2p.netrestrict` only to discovery: it accepts gossip connections from any address, and dials its static peers and the peers added with `opp2p_connectPeer` wherever they are. kona-node refuses them, as geth and reth do with `--netrestrict`. An empty value differs too: op-node then allows no address, while kona-node doesn't start, and treats an empty environment variable as no restriction.
+
+</Info>
+
 ### Static peers
 
 `--p2p.static-peers` lists peers that the node connects to directly and keeps connected, whatever discovery finds. Use it to make sure that a node, such as a sequencer, stays connected to the nodes it trusts.
 
 <Warning>
 
-Static peers don't turn discovery off. On a chain in the superchain registry, discovery starts from the chain's built-in bootnodes, even with no `--p2p.bootnodes`, and from the peers saved in its bootstore. So the node still finds other nodes and connects to them, and they can find it. To connect only to static peers, also set `--p2p.no-discovery`, see [running without discovery](#running-without-discovery).
+Static peers don't turn discovery off. On a chain in the superchain registry, discovery starts from the chain's built-in bootnodes when no `--p2p.bootnodes` are given, and from the peers saved in its bootstore. So the node still finds other nodes and connects to them, and they can find it. To connect only to static peers, also set `--p2p.no-discovery`, see [running without discovery](#running-without-discovery).
 
 </Warning>
 
@@ -183,6 +209,7 @@ The node treats its static peers as follows:
 - It dials them at startup, and once a minute dials those that aren't connected. A static peer that disconnects is dialed again about a second later.
 - Static peers are exempt from the redial limit (`--p2p.redial`), are never banned for a low score, and stay protected after `opp2p_unprotectPeer`.
 - A static peer blocked with `opp2p_blockPeer`, or at a blocked address or subnet, is disconnected and isn't dialed again until it's unblocked. Once unblocked, it's dialed at the next check, within a minute. To connect it at once, call [`opp2p_connectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_connectpeer). The node logs a warning when a block covers a static peer: by its peer ID, by an IP address it's configured with, or by the address of its open connection. It can't tell for a static peer given by DNS name that isn't connected.
+- A static peer outside the [allowed subnets](#allowed-subnets) is never connected.
 - The node never passes its static peers on through discovery, so other nodes can't find a static peer through it. A static peer can still be found if it runs discovery itself.
 
 <Info>
@@ -213,7 +240,7 @@ The node finds its peers as follows:
 |-----------|-----------|--------------|----------|
 | On | None, chain in the registry | Any | Connects to the peers it finds from the chain's built-in bootnodes, to the peers it finds from its bootstore, and to its static peers. |
 | On | None, chain not in the registry | Any | Connects to the peers it finds from its bootstore, if any, and to its static peers. Otherwise it finds nobody until other nodes bootstrap from it, as the first bootnode of a new network does. |
-| On | Set | Any | Connects to the peers it finds from the bootnodes given and the built-in ones, to the peers it finds from its bootstore, and to its static peers. |
+| On | Set | Any | Connects to the peers it finds from the bootnodes given, to the peers it finds from its bootstore, and to its static peers. |
 | Off | Ignored | Set | Connects only to its static peers and the peers that dial it. A static peer that's down is dialed again once a minute, so a node can start before its peers. |
 | Off | Ignored | None | Connects only to peers that dial it, or that are added with `opp2p_connectPeer`, as the hub of a group does. |
 
@@ -253,6 +280,43 @@ Unless `--sequencer.start` is set, the sequencer boots stopped, after every rest
 `kona-node` does not run a supervisor RPC server, so there is no `--supervisor.*`
 flag group. `--interop.dependency-set` is the node's only interop flag.
 
+## Light CL Arguments
+
+With `--l2-follow-source`, `kona-node` runs as a
+[Light CL](/node-operators/guides/configuration/supernode#pair-op-supernode-with-a-light-cl-fleet).
+
+| Flag | Env | Description | Default |
+|------|-----|-------------|---------|
+| `--l2-follow-source <URL>` (alias `--l2.follow.source`) | `KONA_NODE_L2_FOLLOW_SOURCE` | RPC URL of an OP Stack consensus client exposing `optimism_syncStatus` and `optimism_outputAtBlock`. When set, `kona-node` derives nothing itself and follows that client's safe and finalized heads instead. Cannot be combined with `--safedb.path`. | - |
+
+Like op-node's follow-source mode, `kona-node` imports the source's local-safe and cross-safe
+heads separately. The local-safe head is the block the execution client must have, or sync to,
+and becomes the local-safe label; the cross-safe head becomes the safe label that forkchoice
+updates carry, and finalization never goes above it. The safe label moves forward when the
+source's cross-safe head is higher. It moves back to a lower cross-safe head only when the source's
+chain has diverged from the node's, or when the safe label would otherwise sit above the new
+local-safe label. A sync status with a head below the finalized head, or one that conflicts with
+it, is skipped. While the execution client has not applied kona-node's last forkchoice update, for
+example while it is still syncing, a block of its that differs from the source's does not count as
+divergence. If the safe label sent is not on the execution client's chain, the execution client
+refuses the update, and `kona-node` resets its engine onto the execution client's chain.
+Before interop both heads are the same block.
+Under interop, `kona-node` verifies no cross-chain dependencies itself, so its safe label is only
+as safe as the source's cross-safe head: the source must verify them.
+
+When the source's finalized block is above the node's, `kona-node` asks the source for its block
+at the node's finalized height with `optimism_outputAtBlock`. If that block is not the node's
+finalized block, the source's chain does not descend from it, and `kona-node` ignores the source's
+heads until it does. The source's own status in that answer, from the same node at the same time,
+is the one followed. If the source cannot serve that block, its heads are sent to the execution
+client unchecked, and `kona_node_follow_source_finality_lookup_failures_total` counts each such
+lookup. That happens behind a proxy that does not allow the method, and on chains before Isthmus,
+or with op-node's `--fetch-withdrawal-root-from-state`, where `optimism_outputAtBlock` needs a state
+proof at the node's finalized block: op-reth serves none by default, and a non-archive op-geth keeps
+about 128 recent states, which the finalized block usually trails. A reset that finds the
+execution client on a chain without its finalized block first restores a forkchoice on that
+block's chain.
+
 ## RPC Trust Flag
 
 <Unreleased component="kona-node" />
@@ -279,12 +343,27 @@ If a file path to a rollup config is _not_ specified via the
 via the [superchain registry][scr].
 
 A custom rollup config can either be specified through the
-`--l2-config-file` flag, or specific values may be overridden
+`--l2-config-file` flag, or its hardfork schedule may be overridden
 using a set of override flags provided by the `kona-node`.
 
-Override flags (for example `--canyon-override`) can be viewed
-in the help menu by running `kona-node node --help`. The only
-overrides currently supported are hardfork timestamps in seconds.
+Each fork override sets one fork's activation timestamp, in seconds,
+on top of the loaded rollup config: for example `--karst-override`,
+or the `KONA_NODE_OVERRIDE_KARST` environment variable. op-node's
+names are accepted as aliases, for example `--override.karst`, and
+the flags may be given before or after the `node` subcommand. Run
+`kona-node node --help` to list them. The Pectra blob schedule's
+environment variable is `KONA_NODE_OVERRIDE_PECTRA_BLOB_SCHEDULE`,
+not op-node's `PECTRABLOBSCHEDULE` spelling.
+
+`--keep-karst-upgrade-gas-override` (alias
+`--override.keep-karst-upgrade-gas`) overrides the rollup config's
+`keep_karst_upgrade_gas`. As with op-node, a value must be joined
+with `=`, and the flag alone means `true`.
+
+Once the overrides are applied, `kona-node` checks the hardfork
+schedule as op-node does, and refuses to start if a fork is scheduled
+without its predecessor or before it, or, from Jovian on, at the same
+time as its predecessor after genesis.
 
 [scr]: https://github.com/ethereum-optimism/superchain-registry/tree/main
 

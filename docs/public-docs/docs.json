@@ -7,6 +7,15 @@
     "light": "#FF0420",
     "dark": "#FF0420"
   },
+  "icons": {
+    "library": "lucide"
+  },
+  "background": {
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#111111"
+    }
+  },
   "thumbnails": {
     "preset": "classic",
     "appearance": "dark",
@@ -65,7 +74,7 @@
   },
   "footer": {
     "socials": {
-      "twitter": "https://twitter.com/optimism",
+      "x": "https://x.com/optimism",
       "github": "https://github.com/ethereum-optimism"
     }
   },
@@ -3399,6 +3408,7 @@
                       "app-developers/reference/actions/integrating-wallets",
                       "app-developers/reference/actions/wallet-definitions",
                       "app-developers/reference/actions/lend-documentation",
+                      "app-developers/reference/actions/borrow-documentation",
                       "app-developers/reference/actions/swap-documentation"
                     ]
                   },
@@ -4397,6 +4407,7 @@
                       "ko/app-developers/reference/actions/integrating-wallets",
                       "ko/app-developers/reference/actions/wallet-definitions",
                       "ko/app-developers/reference/actions/lend-documentation",
+                      "ko/app-developers/reference/actions/borrow-documentation",
                       "ko/app-developers/reference/actions/swap-documentation"
                     ]
                   },
@@ -4515,6 +4526,7 @@
                       "ko/op-stack/zk-proofs/zk-dispute-game",
                       "ko/op-stack/zk-proofs/proof-system",
                       "ko/op-stack/zk-proofs/components",
+                      "ko/op-stack/zk-proofs/interop-sets",
                       "ko/op-stack/zk-proofs/security",
                       "ko/op-stack/zk-proofs/reference"
                     ]
@@ -4679,15 +4691,13 @@
                   {
                     "group": "네트워크 업그레이드",
                     "pages": [
-                      "ko/notices/upgrade-21",
+                      "ko/notices/upgrade-22",
                       "ko/notices/interop-prep"
                     ]
                   },
                   {
                     "group": "운영",
                     "pages": [
-                      "ko/notices/preconfirmation-architecture-transition",
-                      "ko/notices/subblocks",
                       "ko/notices/specialized-node-topology",
                       "ko/notices/op-reth-storage-v1-deprecation"
                     ]
@@ -4739,17 +4749,17 @@
         {
           "anchor": "Status",
           "href": "https://status.optimism.io",
-          "icon": "signal-bars"
+          "icon": "signal"
         },
         {
           "anchor": "Faucet",
           "href": "https://console.optimism.io/faucet",
-          "icon": "gas-pump"
+          "icon": "fuel"
         },
         {
           "anchor": "Bridge",
           "href": "https://app.optimism.io/bridge/deposit",
-          "icon": "bridge-water"
+          "icon": "arrow-left-right"
         }
       ]
     }

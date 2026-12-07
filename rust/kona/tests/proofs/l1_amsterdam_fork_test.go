@@ -60,6 +60,6 @@ func TestL1AmsterdamForkAfterGenesis(gt *testing.T) {
 	}
 
 	matrix := helpers.NewMatrix[any]()
-	matrix.AddDefaultTestCases(nil, helpers.NewForkMatrix(helpers.LatestFork), runL1AmsterdamTest)
+	matrix.AddDefaultTestCases(nil, helpers.LatestTwoForks, runL1AmsterdamTest)
 	matrix.Run(gt)
 }

@@ -19,9 +19,6 @@ pub enum BehaviourError {
     /// Subscription failed.
     #[error("subscription failed")]
     SubscriptionFailed,
-    /// Failed to set the peer score on the gossipsub.
-    #[error("{0}")]
-    PeerScoreFailed(String),
 }
 
 /// The gossipsub behaviour, restricted to the topics the handlers serve.
@@ -47,11 +44,12 @@ pub struct Behaviour {
 
 impl Behaviour {
     /// Configures the swarm behaviors, subscribes to the gossip topics, and returns a new
-    /// [`Behaviour`].
+    /// [`Behaviour`] that refuses the connections `gate` refuses.
     pub fn new(
         public_key: libp2p::identity::PublicKey,
         cfg: Config,
         handlers: &[Box<dyn Handler>],
+        gate: gate::Behaviour,
     ) -> Result<Self, BehaviourError> {
         let ping = libp2p::ping::Behaviour::default();
 
@@ -78,7 +76,7 @@ impl Behaviour {
             tracing::info!(target: "gossip", "-> {}", topic);
         }
 
-        Ok(Self { gate: gate::Behaviour::default(), identify, ping, gossipsub })
+        Ok(Self { gate, identify, ping, gossipsub })
     }
 }
 
@@ -105,7 +103,7 @@ mod tests {
         let key = libp2p::identity::Keypair::generate_secp256k1();
         let cfg = config::default_config();
         let handlers = vec![];
-        let _ = Behaviour::new(key.public(), cfg, &handlers).unwrap();
+        let _ = Behaviour::new(key.public(), cfg, &handlers, gate::Behaviour::default()).unwrap();
     }
 
     #[test]
@@ -118,7 +116,8 @@ mod tests {
             recv,
         );
         let handlers: Vec<Box<dyn Handler>> = vec![Box::new(block_handler)];
-        let mut behaviour = Behaviour::new(key.public(), cfg, &handlers).unwrap();
+        let mut behaviour =
+            Behaviour::new(key.public(), cfg, &handlers, gate::Behaviour::default()).unwrap();
 
         // The filter gates our own subscriptions and the ones peers announce.
         let result = behaviour.gossipsub.subscribe(&IdentTopic::new("/optimism/10/9/blocks"));
@@ -141,7 +140,8 @@ mod tests {
             recv,
         );
         let handlers: Vec<Box<dyn Handler>> = vec![Box::new(block_handler)];
-        let behaviour = Behaviour::new(key.public(), cfg, &handlers).unwrap();
+        let behaviour =
+            Behaviour::new(key.public(), cfg, &handlers, gate::Behaviour::default()).unwrap();
         let mut topics = behaviour.gossipsub.topics().cloned().collect::<Vec<TopicHash>>();
         topics.sort();
         assert_eq!(topics, op_mainnet_topics());

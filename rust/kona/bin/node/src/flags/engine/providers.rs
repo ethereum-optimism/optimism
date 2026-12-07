@@ -42,11 +42,11 @@ pub struct L1ClientArgs {
         env = "KONA_NODE_L1_SLOT_DURATION_OVERRIDE"
     )]
     pub l1_slot_duration_override: Option<u64>,
-    /// Interval in seconds between polls of the L1 finalized block.
+    /// Interval in seconds between polls of the L1 safe and finalized blocks.
     ///
-    /// A new finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can trail
-    /// L1 finality by up to this interval. op-node's flag of the same name has the same default
-    /// and also polls the L1 safe block.
+    /// It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be. A new
+    /// finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can also trail L1
+    /// finality by up to this interval. op-node's flag of the same name has the same default.
     #[arg(
         long,
         visible_alias = "l1.epoch-poll-interval",
@@ -109,7 +109,11 @@ impl Default for L2ClientArgs {
 /// L2 derivation delegate connection arguments.
 #[derive(Clone, Debug, Default, clap::Args)]
 pub struct DerivationDelegateArgs {
-    /// The source must be an OP Stack L2 CL RPC exposing `optimism_syncStatus`.
+    /// The source must be an OP Stack L2 CL RPC exposing `optimism_syncStatus` and
+    /// `optimism_outputAtBlock`.
+    ///
+    /// Its local-safe and cross-safe heads become this node's local-safe and safe labels. Under
+    /// interop this node verifies no cross-chain dependencies itself, so the source must.
     #[arg(long, visible_alias = "l2.follow.source", env = "KONA_NODE_L2_FOLLOW_SOURCE")]
     pub l2_follow_source: Option<Url>,
 }

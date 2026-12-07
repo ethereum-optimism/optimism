@@ -414,6 +414,7 @@ func startConductorNode(
 		Paused:                  paused,
 		HealthCheck:             healthCheck,
 		RPCEnableProxy:          true,
+		HTTPBodyLimitMB:         5,
 		LogConfig: logcli.CLIConfig{
 			Level:  log.LevelInfo,
 			Format: log.FormatText,
@@ -578,16 +579,6 @@ func startConductorCluster(
 			return conductor.service.Resume(ctx)
 		})
 		require.NoErrorf(err, "failed to resume conductor %s", conductor.ServerID())
-	}
-
-	for _, conductor := range cluster {
-		err := retry.Do0(ctx, 90, retry.Fixed(500*time.Millisecond), func() error {
-			if !conductor.service.SequencerHealthy(ctx) {
-				return fmt.Errorf("conductor %s sequencer is not healthy yet", conductor.ServerID())
-			}
-			return nil
-		})
-		require.NoErrorf(err, "conductor %s never became healthy", conductor.ServerID())
 	}
 
 	clusterNodes := append([]L2CLNode{bootstrapNode}, memberNodes...)

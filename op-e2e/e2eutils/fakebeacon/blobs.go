@@ -79,11 +79,18 @@ func (f *FakeBeacon) Start(addr string) error {
 			return
 		}
 
-		query := r.URL.Query()
-		versionedHashesFromQueryHex := query["versioned_hashes"]
-		versionedHashesFromQuery := make([]common.Hash, 0, len(versionedHashesFromQueryHex))
-		for _, h := range versionedHashesFromQueryHex {
-			versionedHashesFromQuery = append(versionedHashesFromQuery, common.HexToHash(h))
+		// Clients send the hashes either as repeated params (op-node) or comma-joined in one (kona-node).
+		var versionedHashesFromQuery []common.Hash
+		for _, param := range r.URL.Query()["versioned_hashes"] {
+			for _, h := range strings.Split(param, ",") {
+				var hash common.Hash
+				if err := hash.UnmarshalText([]byte(h)); err != nil {
+					f.log.Error("invalid versioned hash in request", "url", r.URL, "err", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				versionedHashesFromQuery = append(versionedHashesFromQuery, hash)
+			}
 		}
 
 		blobs, err := f.LoadBlobsByHash(slot, versionedHashesFromQuery)
