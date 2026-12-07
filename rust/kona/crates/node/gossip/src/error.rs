@@ -155,6 +155,12 @@ pub enum DialError {
         /// The IP address that is in none of the allowed subnets
         ip: CanonicalIp,
     },
+    /// As many inbound handshakes as the gate allows at once are already running.
+    #[error("{limit} inbound handshakes are already running")]
+    PendingInboundLimit {
+        /// The most inbound handshakes the gate allows at once.
+        limit: usize,
+    },
     /// No address is left to dial, though the gate refused none: none is for the peer, or a DNS
     /// name didn't resolve.
     #[error("No address to dial peer: {peer_id}")]
@@ -186,6 +192,7 @@ impl DialError {
             Self::AddressBlocked { .. } => "blocked_address",
             Self::SubnetBlocked { .. } => "blocked_subnet",
             Self::OutsideAllowedSubnets { .. } => "outside_allowed_subnets",
+            Self::PendingInboundLimit { .. } => "pending_inbound",
             Self::NoAddresses { .. } => "no_addresses",
             Self::SwarmRefused { .. } => "swarm_refused",
         }

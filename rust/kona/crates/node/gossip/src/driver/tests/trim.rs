@@ -69,8 +69,10 @@ async fn test_trim_leaves_protected_peers_alone(#[case] unprotected: usize, #[ca
         let peer_id = *drivers[index].local_peer_id();
         drivers[0].protect_peer(peer_id);
     }
-    let all: Vec<_> = (1..drivers.len()).collect();
-    dial_hub(&mut drivers, &all).await;
+    // In turn: the hub runs at most `hi` inbound handshakes at once, protected peers' too.
+    for index in 1..drivers.len() {
+        dial_hub(&mut drivers, &[index]).await;
+    }
 
     poll_all_for(&mut drivers, TRIM_INTERVAL + Duration::from_secs(1)).await;
 

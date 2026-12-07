@@ -111,6 +111,16 @@ impl PeerLimits {
         self.lo.div_ceil(2)
     }
 
+    /// Returns the most inbound handshakes the node runs at once: `hi`.
+    ///
+    /// The trim keeps the node between `lo` and `hi` unprotected peers, so it has no use for more
+    /// handshakes at once than `hi`, and a cap bounds what a flood of connections costs before
+    /// any peer is known. It mustn't be below `lo`: every connection one node dials is another's
+    /// inbound one, so if nodes let in fewer than they dial for, they couldn't all reach `lo`.
+    pub(crate) const fn max_inbound(&self) -> usize {
+        self.hi
+    }
+
     /// Returns how many more unprotected peers the node dials from those discovery hands over,
     /// see the [module docs](self): enough to reach `lo` of them, and [`Self::min_dialed`] that
     /// it dialed. Its dials in flight count toward both, and each new dial does too, so the

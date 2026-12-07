@@ -3,13 +3,13 @@
 //! Two parts decide which connections the swarm makes and keeps:
 //!
 //! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked, the
-//!   subnets it allows, and the protected peers. It is a [`NetworkBehaviour`], a field of the
-//!   gossip [`crate::Behaviour`], and its docs say why.
+//!   subnets it allows, the protected peers, and the inbound handshakes running. It is a
+//!   [`NetworkBehaviour`], a field of the gossip [`crate::Behaviour`], and its docs say why.
 //! - A [`ConnectionGate`] keeps the driver's dial bookkeeping: which peers are being dialed, and
 //!   how often each address was dialed. Before each dial, it checks the peer, and then each of its
 //!   addresses, against the gate [`Behaviour`].
 
-use crate::DialError;
+use crate::{DialError, PeerLimits};
 use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet};
 use libp2p::{
     Multiaddr, PeerId,
@@ -62,7 +62,7 @@ pub trait ConnectionGate {
 }
 
 /// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, the
-/// subnets the operator allows, and the protected peers.
+/// subnets the operator allows, the protected peers, and the inbound handshakes running.
 ///
 /// # Why it is a behaviour
 ///
@@ -81,7 +81,7 @@ pub trait ConnectionGate {
 ///
 /// So the gate is a field of the gossip [`crate::Behaviour`], owned by the swarm, and the driver
 /// reaches it through the swarm.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Behaviour {
     /// The blocked peers.
     blocked_peers: HashSet<PeerId>,
@@ -99,12 +99,37 @@ pub struct Behaviour {
     /// Protection keeps a peer out of the peer limits, so it isn't counted or trimmed, and
     /// exempts it from the redial limit.
     protected_peers: HashSet<PeerId>,
+    /// The most inbound handshakes running at once: [`PeerLimits::max_inbound`].
+    max_inbound: usize,
+    /// The inbound connections let in before their handshake, until it completes or fails.
+    pending_inbound: HashSet<ConnectionId>,
+}
+
+impl Default for Behaviour {
+    fn default() -> Self {
+        Self {
+            blocked_peers: HashSet::new(),
+            blocked_addrs: HashSet::new(),
+            blocked_subnets: HashSet::new(),
+            banned_peers: HashMap::new(),
+            allowed_subnets: AllowedSubnets::default(),
+            protected_peers: HashSet::new(),
+            max_inbound: PeerLimits::DEFAULT.max_inbound(),
+            pending_inbound: HashSet::new(),
+        }
+    }
 }
 
 impl Behaviour {
     /// Returns a gate that refuses every IP address that `allowed_subnets` doesn't allow.
     pub fn restricted_to(allowed_subnets: AllowedSubnets) -> Self {
         Self { allowed_subnets, ..Self::default() }
+    }
+
+    /// Sets the most inbound handshakes running at once, `hi` by default, see
+    /// [`PeerLimits`].
+    pub fn with_max_inbound(self, max_inbound: usize) -> Self {
+        Self { max_inbound, ..self }
     }
 
     /// Blocks a peer.
@@ -246,8 +271,8 @@ impl Behaviour {
 }
 
 /// Refuses inbound connections from blocked or banned peers, from blocked IP addresses and subnets,
-/// and from outside the allowed subnets, and our own connections to addresses blocked while we
-/// dialed them. Has no protocol or events of its own.
+/// from outside the allowed subnets, and beyond the inbound handshakes it allows at once, and our
+/// own connections to addresses blocked while we dialed them. Has no protocol or events of its own.
 ///
 /// A refusal is a [`DialError`], as a dial the gate refuses gets, in the
 /// [`ListenError::Denied`](libp2p::swarm::ListenError::Denied) the swarm reports.
@@ -258,21 +283,32 @@ impl NetworkBehaviour for Behaviour {
     /// Refuses a connection from a blocked IP address or subnet before the handshake, from the
     /// remote address alone, as op-node's `InterceptAccept` does, and one from outside the allowed
     /// networks, as geth's `checkInboundConn` does: op-node applies `--p2p.netrestrict` only to
-    /// discovery. An address without an IP, such as a `/memory` one, is allowed, as in go-libp2p's
-    /// basic gater.
+    /// discovery. An address without an IP, such as a `/memory` one, passes these, as in
+    /// go-libp2p's basic gater.
+    ///
+    /// Then refuses it if the most inbound handshakes the gate allows are running already, `hi`,
+    /// see [`PeerLimits`]. The peer
+    /// isn't known yet, so every handshake counts, a protected peer's too. libp2p's connection
+    /// timeout, 10 s for the transports the builder makes, ends a handshake that stalls.
     fn handle_pending_inbound_connection(
         &mut self,
-        _connection_id: ConnectionId,
+        connection_id: ConnectionId,
         _local_addr: &Multiaddr,
         remote_addr: &Multiaddr,
     ) -> Result<(), ConnectionDenied> {
-        let Some(ip) = crate::ConnectionGater::ip_from_addr(remote_addr) else {
-            return Ok(());
-        };
-        self.check_ip(ip).map_err(|refusal| {
+        if let Some(ip) = crate::ConnectionGater::ip_from_addr(remote_addr) &&
+            let Err(refusal) = self.check_ip(ip)
+        {
             debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection by its address");
-            Self::refuse_inbound(refusal)
-        })
+            return Err(Self::refuse_inbound(refusal));
+        }
+        if self.pending_inbound.len() >= self.max_inbound {
+            let refusal = DialError::PendingInboundLimit { limit: self.max_inbound };
+            debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection while the inbound handshakes are full");
+            return Err(Self::refuse_inbound(refusal));
+        }
+        self.pending_inbound.insert(connection_id);
+        Ok(())
     }
 
     /// Refuses a connection from a blocked or banned peer, the first point where its peer ID is
@@ -280,13 +316,16 @@ impl NetworkBehaviour for Behaviour {
     ///
     /// Also checks the remote IP address again: the pending check ran before the handshake, and
     /// the address or its subnet may have been blocked while the handshake ran.
+    ///
+    /// Either way, its handshake no longer counts.
     fn handle_established_inbound_connection(
         &mut self,
-        _connection_id: ConnectionId,
+        connection_id: ConnectionId,
         peer: PeerId,
         _local_addr: &Multiaddr,
         remote_addr: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
+        self.pending_inbound.remove(&connection_id);
         if let Err(refusal) = self.check_peer(&peer) {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection from a blocked or banned peer");
             return Err(Self::refuse_inbound(refusal));
@@ -324,7 +363,14 @@ impl NetworkBehaviour for Behaviour {
         Ok(dummy::ConnectionHandler)
     }
 
-    fn on_swarm_event(&mut self, _event: FromSwarm<'_>) {}
+    /// Stops counting the handshake of an inbound connection that failed: the swarm reports one
+    /// that fails or times out, and one another behaviour refuses, whose handshake the gate may
+    /// have let in.
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
+        if let FromSwarm::ListenFailure(failure) = event {
+            self.pending_inbound.remove(&failure.connection_id);
+        }
+    }
 
     fn on_connection_handler_event(
         &mut self,
@@ -346,7 +392,10 @@ impl NetworkBehaviour for Behaviour {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libp2p::multiaddr::Protocol;
+    use libp2p::{
+        multiaddr::Protocol,
+        swarm::{ListenError, behaviour::ListenFailure},
+    };
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
     use std::{net::IpAddr, time::Duration};
@@ -491,6 +540,10 @@ mod tests {
     #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
     })]
+    #[case::pending_inbound("pending_inbound", |gate: &mut Behaviour, _: PeerId| {
+        *gate = Behaviour::default().with_max_inbound(1);
+        pending(gate, 1).expect("the first handshake is let in");
+    })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
         #[case] block: fn(&mut Behaviour, PeerId),
@@ -520,6 +573,74 @@ mod tests {
         metrics::with_local_recorder(&recorder, crate::Metrics::zero);
         let zeroed = (Some(reason.to_owned()), DebugValue::Counter(0));
         assert!(refusals(&snapshotter).contains(&zeroed), "{reason} isn't counted from zero");
+    }
+
+    /// The gate lets in as many inbound handshakes at once as its maximum, and refuses the next.
+    /// Connections without an IP address count too.
+    #[test]
+    fn test_inbound_handshakes_are_capped() {
+        let mut gate = Behaviour::default().with_max_inbound(2);
+        assert!(pending(&mut gate, 0).is_ok());
+        assert!(pending(&mut gate, 1).is_ok());
+
+        assert!(matches!(pending(&mut gate, 2), Err(DialError::PendingInboundLimit { limit: 2 })));
+    }
+
+    /// A handshake that completes, whether the gate then lets the connection in or not, or that
+    /// fails, frees its slot.
+    #[rstest]
+    #[case::established(false, false)]
+    #[case::established_and_refused(true, false)]
+    #[case::failed(false, true)]
+    fn test_a_finished_handshake_frees_its_slot(#[case] blocked: bool, #[case] failed: bool) {
+        let mut gate = Behaviour::default().with_max_inbound(1);
+        pending(&mut gate, 0).expect("the first handshake is let in");
+        let peer = PeerId::random();
+        if blocked {
+            gate.block_peer(peer);
+        }
+
+        let (local, remote) = memory_addrs();
+        let id = ConnectionId::new_unchecked(0);
+        if failed {
+            gate.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
+                local_addr: &local,
+                send_back_addr: &remote,
+                error: &ListenError::Aborted,
+                connection_id: id,
+                peer_id: None,
+            }));
+        } else {
+            let established = gate.handle_established_inbound_connection(id, peer, &local, &remote);
+            assert_eq!(established.is_err(), blocked);
+        }
+
+        assert!(pending(&mut gate, 1).is_ok());
+    }
+
+    /// A connection refused before its handshake, here for its address, takes no slot.
+    #[test]
+    fn test_a_refused_connection_takes_no_slot() {
+        let mut gate = Behaviour::default().with_max_inbound(1);
+        gate.block_addr("10.0.0.1".parse().unwrap());
+        let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
+        let blocked: Multiaddr = "/ip4/10.0.0.1/tcp/40000".parse().unwrap();
+        let id = ConnectionId::new_unchecked(0);
+        assert!(gate.handle_pending_inbound_connection(id, &local, &blocked).is_err());
+
+        assert!(pending(&mut gate, 1).is_ok());
+    }
+
+    /// The local and remote addresses of an inbound memory connection.
+    fn memory_addrs() -> (Multiaddr, Multiaddr) {
+        (Multiaddr::empty().with(Protocol::Memory(1)), Multiaddr::empty().with(Protocol::Memory(2)))
+    }
+
+    /// Asks `gate` to let in the inbound memory connection `id` before its handshake.
+    fn pending(gate: &mut Behaviour, id: usize) -> Result<(), DialError> {
+        let (local, remote) = memory_addrs();
+        gate.handle_pending_inbound_connection(ConnectionId::new_unchecked(id), &local, &remote)
+            .map_err(|denied| denied.downcast::<DialError>().expect("a DialError"))
     }
 
     /// The refused inbound connections counted in `snapshotter`, by their reason label.
