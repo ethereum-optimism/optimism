@@ -25,7 +25,7 @@ use tokio::{sync::oneshot, time::Instant};
 
 use crate::{
     Behaviour, BlockHandler, ConnectPeerError, ConnectionGate, ConnectionGater, DialError, Event,
-    GossipDriverBuilder, Handler, PeerAddr, PublishError,
+    GossipDriverBuilder, Handler, PeerAddr, PeerLimits, PublishError,
 };
 
 mod starter;
@@ -107,9 +107,11 @@ pub struct GossipDriverConfig {
     /// libp2p-gossipsub). Closing a connection while it still carries them loses them, and the
     /// peers then never mesh. Waiting gives them time to arrive.
     pub duplicate_connection_grace: Duration,
+    /// How many unprotected peers the driver keeps connected.
+    pub peer_limits: PeerLimits,
 }
 
-/// No peer monitoring, and the default intervals and grace period.
+/// No peer monitoring, and the default intervals, grace period and peer limits.
 impl Default for GossipDriverConfig {
     fn default() -> Self {
         Self {
@@ -117,6 +119,7 @@ impl Default for GossipDriverConfig {
             static_peer_redial_interval: STATIC_PEER_REDIAL_INTERVAL,
             static_peer_reconnect_delay: STATIC_PEER_RECONNECT_DELAY,
             duplicate_connection_grace: DUPLICATE_CONNECTION_GRACE,
+            peer_limits: PeerLimits::DEFAULT,
         }
     }
 }

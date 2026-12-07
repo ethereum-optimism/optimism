@@ -4,7 +4,7 @@ use alloy_primitives::Address;
 use discv5::Config as Discv5Config;
 use kona_disc::{Discv5Builder, LocalNode};
 use kona_genesis::RollupConfig;
-use kona_gossip::{GaterConfig, GossipDriverBuilder, GossipTransport, PeerAddr};
+use kona_gossip::{GaterConfig, GossipDriverBuilder, GossipTransport, PeerAddr, PeerLimits};
 use kona_peers::{AllowedSubnets, BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
 use libp2p::{Multiaddr, identity::Keypair};
 use std::time::Duration;
@@ -48,6 +48,7 @@ impl From<NetworkConfig> for NetworkBuilder {
         .with_peer_monitoring(config.monitor_peers)
         .with_topic_scoring(config.topic_scoring)
         .with_gater_config(config.gater_config)
+        .with_peer_limits(config.peer_limits)
     }
 }
 
@@ -91,6 +92,11 @@ impl NetworkBuilder {
     /// Sets the configuration for the connection gater.
     pub fn with_gater_config(self, config: GaterConfig) -> Self {
         Self { gossip: self.gossip.with_gater_config(config), ..self }
+    }
+
+    /// Sets how many unprotected peers gossip keeps connected.
+    pub fn with_peer_limits(self, peer_limits: PeerLimits) -> Self {
+        Self { gossip: self.gossip.with_peer_limits(peer_limits), ..self }
     }
 
     /// Sets the receiver of the unsafe block signer [`Address`] that gossiped blocks must be signed

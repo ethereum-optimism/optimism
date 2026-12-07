@@ -63,8 +63,8 @@ pub use builder::{GossipDriverBuilder, GossipTransport, TransportBuilder};
 
 mod error;
 pub use error::{
-    ConnectPeerError, DialError, GossipDriverBuilderError, HandlerEncodeError, PeerAddrError,
-    PublishError, StartError,
+    ConnectPeerError, DialError, GossipDriverBuilderError, HandlerEncodeError, InvalidPeerLimits,
+    PeerAddrError, PublishError, StartError,
 };
 
 mod event;
@@ -72,6 +72,9 @@ pub use event::Event;
 
 mod peer_addr;
 pub use peer_addr::PeerAddr;
+
+mod peer_limits;
+pub use peer_limits::PeerLimits;
 
 mod payload;
 

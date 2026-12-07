@@ -13,7 +13,7 @@ use clap::Parser;
 use enr::k256;
 use kona_disc::LocalNode;
 use kona_genesis::RollupConfig;
-use kona_gossip::{ConnectionGater, GaterConfig, PeerAddr};
+use kona_gossip::{ConnectionGater, GaterConfig, PeerAddr, PeerLimits};
 use kona_node_service::{IpVotes, NetworkConfig};
 use kona_peers::{
     AllowedSubnets, BootNode, BootNodes, BootStoreFile, CanonicalNet, PeerMonitoring,
@@ -157,15 +157,20 @@ pub struct P2PArgs {
     /// combined with `p2p.advertise.udp`.
     #[arg(long = "p2p.listen.udp", default_value = "9223", env = "KONA_NODE_P2P_LISTEN_UDP_PORT")]
     pub listen_udp_port: u16,
-    /// Low-tide peer count. The node actively searches for new peer connections if below this
-    /// amount.
+    /// Low-tide peer count. The node dials the peers discovery finds while it has fewer connected
+    /// peers than this, and also while fewer than half of this are peers it dialed. Static and
+    /// protected peers come on top: unlike in op-node, they don't count toward this or
+    /// `p2p.peers.hi`, so lower both if you relied on static peers to fill them.
     #[arg(long = "p2p.peers.lo", default_value = "20", env = "KONA_NODE_P2P_PEERS_LO")]
-    pub peers_lo: u32,
-    /// High-tide peer count. The node starts pruning peer connections slowly after reaching this
-    /// number.
+    pub peers_lo: usize,
+    /// High-tide peer count. Once a minute, if this many peers have been connected for longer
+    /// than `p2p.peers.grace`, the node closes the lowest-ranked of them until `p2p.peers.lo`
+    /// remain. Static and protected peers aren't counted and are never closed. At least
+    /// `p2p.peers.lo`.
     #[arg(long = "p2p.peers.hi", default_value = "30", env = "KONA_NODE_P2P_PEERS_HI")]
-    pub peers_hi: u32,
-    /// Grace period to keep a newly connected peer around, if it is not misbehaving.
+    pub peers_hi: usize,
+    /// Grace period in seconds: how long a newly connected peer is neither closed for being
+    /// above `p2p.peers.hi` nor counted toward it.
     #[arg(
         long = "p2p.peers.grace",
         default_value = "30",
@@ -591,6 +596,9 @@ impl P2PArgs {
             tracing::warn!(target: "p2p::flags", "{warning}");
         }
 
+        // Before anything that could take long, such as fetching the unsafe block signer.
+        let peer_limits = PeerLimits::new(self.peers_lo, self.peers_hi, self.peers_grace)?;
+
         // Note: the advertised address is contained in the ENR for external peers from the
         // discovery layer to use.
 
@@ -678,6 +686,7 @@ impl P2PArgs {
                 peer_redialing: self.peer_redial,
                 dial_period: Duration::from_secs(60 * self.redial_period),
             },
+            peer_limits,
             bootnodes,
             static_peers: self.static_peers,
             allowed_subnets: self.allowed_subnets.into(),
@@ -1064,6 +1073,11 @@ mod tests {
     /// Returns the network config for these P2P flags, for a node that listens on `127.0.0.1` on
     /// free ports, without bootnodes or a bootstore.
     async fn network_config(flags: &[&str]) -> NetworkConfig {
+        try_network_config(flags).await.unwrap()
+    }
+
+    /// As [`network_config`], but returns the error for flags that don't make a config.
+    async fn try_network_config(flags: &[&str]) -> anyhow::Result<NetworkConfig> {
         let args = MockCommand::parse_from(
             [
                 "test",
@@ -1083,7 +1097,33 @@ mod tests {
         // Chain ID 0 is in no registry, so discovery has no bootnodes. Peer scoring needs a block
         // time.
         let rollup_config = RollupConfig { block_time: 2, ..Default::default() };
-        args.p2p.config(&rollup_config, &GlobalArgs::default(), None).await.unwrap()
+        args.p2p.config(&rollup_config, &GlobalArgs::default(), None).await
+    }
+
+    /// The peer limits reach the network config, with op-node's defaults when not given.
+    #[rstest]
+    #[case::defaults(&[], PeerLimits::DEFAULT)]
+    #[case::given(
+        &["--p2p.peers.lo", "5", "--p2p.peers.hi", "7", "--p2p.peers.grace", "11"],
+        PeerLimits::new(5, 7, Duration::from_secs(11)).unwrap()
+    )]
+    #[tokio::test]
+    async fn test_peer_limits_reach_the_network_config(
+        #[case] flags: &[&str],
+        #[case] expected: PeerLimits,
+    ) {
+        assert_eq!(network_config(flags).await.peer_limits, expected);
+    }
+
+    /// Peer limits that op-node refuses fail the config, so the node doesn't start.
+    #[rstest]
+    #[case::lo_zero(&["--p2p.peers.lo", "0"])]
+    #[case::hi_zero(&["--p2p.peers.hi", "0"])]
+    #[case::lo_above_hi(&["--p2p.peers.lo", "31"])]
+    #[tokio::test]
+    async fn test_invalid_peer_limits_fail_the_config(#[case] flags: &[&str]) {
+        let err = try_network_config(flags).await.unwrap_err();
+        assert!(err.downcast_ref::<kona_gossip::InvalidPeerLimits>().is_some(), "{err:?}");
     }
 
     /// A started node advertises `--p2p.advertise.tcp` if set, and otherwise the TCP port gossip

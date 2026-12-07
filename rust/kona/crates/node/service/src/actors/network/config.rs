@@ -3,7 +3,7 @@
 use alloy_primitives::Address;
 use kona_disc::LocalNode;
 use kona_genesis::RollupConfig;
-use kona_gossip::{GaterConfig, PeerAddr};
+use kona_gossip::{GaterConfig, PeerAddr, PeerLimits};
 use kona_peers::{AllowedSubnets, BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
 use kona_sources::BlockSigner;
 use libp2p::identity::Keypair;
@@ -43,6 +43,8 @@ pub struct NetworkConfig {
     pub bootstore: Option<BootStoreFile>,
     /// The configuration for the connection gater.
     pub gater_config: GaterConfig,
+    /// How many unprotected peers gossip keeps connected.
+    pub peer_limits: PeerLimits,
     /// An optional list of bootnode ENRs to start the node with.
     pub bootnodes: BootNodes,
     /// The peers to dial at startup and keep connected.

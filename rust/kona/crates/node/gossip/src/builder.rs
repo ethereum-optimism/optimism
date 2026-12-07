@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::{
     Behaviour, BlockHandler, GaterConfig, GossipDriverBuilderError, GossipDriverConfig,
-    GossipDriverStarter, PeerAddr, gate,
+    GossipDriverStarter, PeerAddr, PeerLimits, gate,
 };
 
 /// How long a connection with no open streams stays open, unless set with
@@ -162,6 +162,12 @@ impl GossipDriverBuilder {
     /// Sets the [`PeerScoreLevel`] for the [`Behaviour`].
     pub const fn with_peer_scoring(mut self, level: PeerScoreLevel) -> Self {
         self.scoring = Some(level);
+        self
+    }
+
+    /// Sets how many unprotected peers the driver keeps connected.
+    pub const fn with_peer_limits(mut self, peer_limits: PeerLimits) -> Self {
+        self.driver_config.peer_limits = peer_limits;
         self
     }
 

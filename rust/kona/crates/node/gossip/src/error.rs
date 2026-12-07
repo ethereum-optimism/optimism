@@ -192,6 +192,16 @@ impl DialError {
     }
 }
 
+/// Peer limits that op-node refuses too, see [`PeerLimits::new`](crate::PeerLimits::new).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("invalid peer limits: lo ({lo}) and hi ({hi}) must be above 0, and lo at most hi")]
+pub struct InvalidPeerLimits {
+    /// The low tide given.
+    pub lo: usize,
+    /// The high tide given.
+    pub hi: usize,
+}
+
 /// Error parsing a [`PeerAddr`](crate::PeerAddr) address.
 #[derive(Debug, Error)]
 pub enum PeerAddrError {

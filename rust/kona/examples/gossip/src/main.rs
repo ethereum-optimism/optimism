@@ -134,6 +134,7 @@ impl GossipCommand {
             monitor_peers: Default::default(),
             bootstore: None,
             gater_config: Default::default(),
+            peer_limits: Default::default(),
             bootnodes: Default::default(),
             static_peers: Default::default(),
             allowed_subnets: Default::default(),
