@@ -119,6 +119,10 @@ func (cr *ChannelInReader) NextBatch(ctx context.Context) (Batch, error) {
 				return nil, err
 			}
 			cr.log.Warn("dropping malformed span batch", "err", err)
+			if cr.cfg.IsHolocene(cr.Origin().Time) {
+				// Holocene Fast Channel Invalidation: an invalid batch also invalidates the rest of its channel.
+				cr.NextChannel()
+			}
 			return nil, NotEnoughData
 		}
 		batch.LogContext(cr.log).Info("decoded span batch from channel", "stage_origin", cr.Origin())
