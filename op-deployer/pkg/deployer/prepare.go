@@ -605,6 +605,10 @@ func makePredictionInput(intent *state.Intent, st *state.State, chain *state.Cha
 	if err != nil {
 		return opcm.DeployOPChainInput{}, err
 	}
+	zkChallengerBond, err := pipeline.ResolveZKChallengerBond(intent, chain, proofParams.DisputeGameType)
+	if err != nil {
+		return opcm.DeployOPChainInput{}, err
+	}
 
 	// Prediction runs against an already existing OPCM
 	placeholderRoles := state.ChainRoles{
@@ -635,5 +639,6 @@ func makePredictionInput(intent *state.Intent, st *state.State, chain *state.Cha
 		chain.GasLimit,
 		startingAnchorRoot,
 		chain,
+		zkChallengerBond,
 	), nil
 }

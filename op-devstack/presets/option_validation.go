@@ -37,6 +37,7 @@ const (
 	optionKindSupernodeVNSequencerForBootstrap
 	optionKindZKDisputeGame
 	optionKindZKProposer
+	optionKindZKInitialGame
 	optionKindConductorFastHealthChecks
 	optionKindL2ToL2MessageExpiryPeriod
 	optionKindAltDA
@@ -69,6 +70,7 @@ const allOptionKinds = optionKindDeployer |
 	optionKindSupernodeVNSequencerForBootstrap |
 	optionKindZKDisputeGame |
 	optionKindZKProposer |
+	optionKindZKInitialGame |
 	optionKindConductorFastHealthChecks |
 	optionKindL2ToL2MessageExpiryPeriod |
 	optionKindAltDA |
@@ -104,6 +106,7 @@ var optionKindLabels = []struct {
 	{kind: optionKindSupernodeVNSequencerForBootstrap, label: "supernode VN sequencer for bootstrap"},
 	{kind: optionKindZKDisputeGame, label: "ZK dispute game"},
 	{kind: optionKindZKProposer, label: "ZK proposer options"},
+	{kind: optionKindZKInitialGame, label: "ZK initial game"},
 	{kind: optionKindConductorFastHealthChecks, label: "conductor fast health checks"},
 	{kind: optionKindL2ToL2MessageExpiryPeriod, label: "L2ToL2 message expiry period"},
 	{kind: optionKindAltDA, label: "alt-DA"},
@@ -151,6 +154,9 @@ func validatePresetConfig(cfg sysgo.PresetConfig) error {
 	if len(cfg.ZKProposerOptions) > 0 && cfg.ZKDisputeGame == nil {
 		return fmt.Errorf("ZK proposer options require WithZK")
 	}
+	if cfg.ZKInitialGame && (len(cfg.AddedGameTypes) > 0 || len(cfg.RespectedGameTypes) > 0) {
+		return fmt.Errorf("WithZKInitialGame cannot be combined with WithGameTypeAdded or WithRespectedGameTypeOverride")
+	}
 	return nil
 }
 
@@ -162,6 +168,7 @@ const minimalPresetSupportedOptionKinds = optionKindDeployer |
 	optionKindL1EL |
 	optionKindAddedGameType |
 	optionKindRespectedGameType |
+	optionKindZKInitialGame |
 	optionKindTimeTravel |
 	optionKindAfterBuild |
 	optionKindProofValidation |

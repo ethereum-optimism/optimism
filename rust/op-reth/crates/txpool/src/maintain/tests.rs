@@ -331,3 +331,73 @@ async fn commit_sweeps_conditional_tx(
 
     assert_eq!(pool.get(&hash).is_some(), survives, "is the tx still pooled after the sweep");
 }
+
+/// Answers valid for every tx and records the inclusion timestamp it was asked about. Clones share
+/// the record.
+#[derive(Clone, Default)]
+struct ValidFilter {
+    queried_at: Arc<std::sync::Mutex<Option<u64>>>,
+}
+
+#[async_trait]
+impl InteropFilter for ValidFilter {
+    fn is_failsafe_enabled_cached(&self) -> bool {
+        false
+    }
+
+    async fn is_failsafe_enabled(&self) -> Result<bool, InteropTxValidatorError> {
+        Ok(false)
+    }
+
+    async fn revalidate_interop_txs<Tx>(
+        &self,
+        txs_to_revalidate: Vec<Tx>,
+        current_timestamp: u64,
+        _revalidation_window: u64,
+    ) -> Vec<InteropValidationResult<Tx>>
+    where
+        Tx: PoolTransaction + Send,
+    {
+        *self.queried_at.lock().unwrap() = Some(current_timestamp);
+        txs_to_revalidate.into_iter().map(InteropValidationResult::Valid).collect()
+    }
+}
+
+/// A commit of a block at `tip` revalidates a stale tx for the next block, at `tip + 1`, and
+/// refreshes its deadline from that same timestamp.
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_revalidates_for_next_block() {
+    let tip = 1_000;
+    let pool = build_pool();
+    let tx = interop_pooled_tx();
+    let hash = *tx.hash();
+    tx.set_interop_deadline(tip + 30);
+    pool.add_transaction(TransactionOrigin::External, tx).await.unwrap();
+    let filter = ValidFilter::default();
+
+    let events = futures_util::stream::iter(vec![commit_at(5, tip)]);
+    maintain_transaction_pool_interop(pool.clone(), events, filter.clone()).await;
+
+    assert_eq!(*filter.queried_at.lock().unwrap(), Some(tip + 1));
+    let deadline = pool.get(&hash).expect("valid tx stays pooled").transaction.interop_deadline();
+    assert_eq!(deadline, Some(tip + 1 + CHECK_ACCESS_LIST_TIMEOUT_SECS));
+}
+
+/// A tx whose deadline is `tip + 1` cannot be included in any block after `tip`, so the commit of
+/// `tip` evicts it rather than revalidating it.
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_evicts_tx_no_later_block_can_include() {
+    let tip = 1_000;
+    let pool = build_pool();
+    let tx = interop_pooled_tx();
+    let hash = *tx.hash();
+    tx.set_interop_deadline(tip + 1);
+    pool.add_transaction(TransactionOrigin::External, tx).await.unwrap();
+    let filter = ValidFilter::default();
+
+    let events = futures_util::stream::iter(vec![commit_at(5, tip)]);
+    maintain_transaction_pool_interop(pool.clone(), events, filter.clone()).await;
+
+    assert!(pool.get(&hash).is_none(), "a tx no later block can include must be evicted");
+    assert_eq!(*filter.queried_at.lock().unwrap(), None, "an evicted tx is not revalidated");
+}

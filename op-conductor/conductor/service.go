@@ -96,7 +96,7 @@ func NewOpConductor(
 		oc.transferStrategy = RoundRobinTransferStrategy{}
 	}
 
-	// explicitly set all atomic.Bool values
+	// Initialize the control loop state.
 	oc.leader.Store(false)         // upon start, it should not be the leader unless specified otherwise by raft bootstrap, in that case, it'll receive a leadership update from consensus.
 	oc.leaderOverride.Store(false) // default to no override.
 	oc.healthy.Store(true)         // default to healthy unless reported otherwise by health monitor.
@@ -426,6 +426,8 @@ type OpConductor struct {
 	hcerr          error // error from health check
 	prevState      *state
 
+	healthCheckObserved atomic.Bool
+
 	healthUpdateCh <-chan error
 	leaderUpdateCh <-chan bool
 	loopActionFn   func() // loopActionFn defines the logic to be executed inside control loop.
@@ -697,9 +699,9 @@ func (oc *OpConductor) CommitUnsafePayload(_ context.Context, payload *eth.Execu
 	return oc.cons.CommitUnsafePayload(payload)
 }
 
-// SequencerHealthy returns true if sequencer is healthy.
+// SequencerHealthy reports whether a health check has confirmed the sequencer is healthy.
 func (oc *OpConductor) SequencerHealthy(_ context.Context) bool {
-	return oc.healthy.Load()
+	return oc.healthCheckObserved.Load() && oc.healthy.Load()
 }
 
 // ClusterMembership returns current cluster's membership information.
@@ -818,6 +820,7 @@ func (oc *OpConductor) handleHealthUpdate(hcerr error) {
 	}
 
 	oc.hcerr = hcerr
+	oc.healthCheckObserved.Store(true)
 }
 
 // action tries to bring the sequencer to the desired state, a retry will be queued if any action failed.

@@ -177,7 +177,7 @@ func Prestate(ctx context.Context, cfg PrestateConfig) error {
 	}
 	for _, assignment := range assignments {
 		switch assignment.GameType {
-		case opcm.GameTypeCannonKona, opcm.GameTypeSuperCannonKona:
+		case opcm.GameTypeCannonKona, opcm.GameTypeSuperCannonKona, opcm.GameTypeZKDisputeGame:
 			cfg.Logger.Info("committed deployment prestate", "chainID", assignment.ChainID.Hex(), "selected", assignment.Selected.Hex())
 		}
 	}
@@ -202,6 +202,8 @@ func gameTypeName(gameType opcm.GameType) string {
 		return "CANNON_KONA"
 	case opcm.GameTypeSuperCannonKona:
 		return "SUPER_CANNON_KONA"
+	case opcm.GameTypeZKDisputeGame:
+		return "ZK_DISPUTE_GAME"
 	default:
 		return fmt.Sprintf("%d", gameType)
 	}
