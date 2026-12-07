@@ -825,14 +825,14 @@ where
 
                 // If the peer is connected to gossip, record the connection duration.
                 if let Some(connections) = self.connections.get(&peer) {
-                    let _ping_duration = connections.first_established.elapsed();
+                    let ping_duration = connections.first_established.elapsed();
                     metrics::histogram!(crate::Metrics::GOSSIP_PEER_CONNECTION_DURATION_SECONDS)
-                        .record(_ping_duration.as_secs_f64());
+                        .record(ping_duration.as_secs_f64());
                 }
 
                 // Record the peer score in the metrics if available.
-                if let Some(_peer_score) = self.swarm.behaviour().gossipsub.peer_score(&peer) {
-                    metrics::histogram!(crate::Metrics::PEER_SCORES).record(_peer_score);
+                if let Some(peer_score) = self.swarm.behaviour().gossipsub.peer_score(&peer) {
+                    metrics::histogram!(crate::Metrics::PEER_SCORES).record(peer_score);
                 }
 
                 if let Ok(time) = result {
@@ -1005,14 +1005,14 @@ where
 
                 // Record the total connection duration.
                 if let Some(connections) = self.connections.remove(&peer_id) {
-                    let _peer_duration = connections.first_established.elapsed();
+                    let peer_duration = connections.first_established.elapsed();
                     metrics::histogram!(crate::Metrics::GOSSIP_PEER_CONNECTION_DURATION_SECONDS)
-                        .record(_peer_duration.as_secs_f64());
+                        .record(peer_duration.as_secs_f64());
                 }
 
                 // Record the peer score in the metrics if available.
-                if let Some(_peer_score) = self.swarm.behaviour().gossipsub.peer_score(&peer_id) {
-                    metrics::histogram!(crate::Metrics::PEER_SCORES).record(_peer_score);
+                if let Some(peer_score) = self.swarm.behaviour().gossipsub.peer_score(&peer_id) {
+                    metrics::histogram!(crate::Metrics::PEER_SCORES).record(peer_score);
                 }
 
                 self.ping.remove(&peer_id);
