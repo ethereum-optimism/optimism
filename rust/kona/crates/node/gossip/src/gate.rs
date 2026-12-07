@@ -83,7 +83,7 @@ pub trait ConnectionGate {
 ///
 /// So the gate is a field of the gossip [`crate::Behaviour`], owned by the swarm, and the driver
 /// reaches it through the swarm.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct Behaviour {
     /// The blocked peers.
     blocked_peers: HashSet<PeerId>,
@@ -101,30 +101,8 @@ pub struct Behaviour {
     /// Protection keeps a peer out of the peer limits, so it isn't counted or trimmed, and
     /// exempts it from the redial limit.
     protected_peers: HashSet<PeerId>,
-    /// The most inbound handshakes running at once, and the most unprotected peers with an
-    /// inbound connection: [`PeerLimits::max_inbound`].
-    max_inbound: usize,
-    /// The inbound connections let in before their handshake, until it completes or fails.
-    pending_inbound: HashSet<ConnectionId>,
-    /// The connected peers, and how many inbound connections each has open, kept from the
-    /// swarm's connection events.
-    connected_peers: HashMap<PeerId, usize>,
-}
-
-impl Default for Behaviour {
-    fn default() -> Self {
-        Self {
-            blocked_peers: HashSet::new(),
-            blocked_addrs: HashSet::new(),
-            blocked_subnets: HashSet::new(),
-            banned_peers: HashMap::new(),
-            allowed_subnets: AllowedSubnets::default(),
-            protected_peers: HashSet::new(),
-            max_inbound: PeerLimits::DEFAULT.max_inbound(),
-            pending_inbound: HashSet::new(),
-            connected_peers: HashMap::new(),
-        }
-    }
+    /// The inbound handshakes running, and the connected peers.
+    inbound: Inbound,
 }
 
 impl Behaviour {
@@ -135,8 +113,9 @@ impl Behaviour {
 
     /// Sets the most inbound handshakes running at once, and the most unprotected peers with an
     /// inbound connection, `hi` by default, see [`PeerLimits`].
-    pub fn with_max_inbound(self, max_inbound: usize) -> Self {
-        Self { max_inbound, ..self }
+    pub const fn with_max_inbound(mut self, max_inbound: usize) -> Self {
+        self.inbound.max = max_inbound;
+        self
     }
 
     /// Blocks a peer.
@@ -268,14 +247,6 @@ impl Behaviour {
         self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
     }
 
-    /// Returns how many unprotected peers have an inbound connection open.
-    fn unprotected_inbound_peers(&self) -> usize {
-        self.connected_peers
-            .iter()
-            .filter(|(peer_id, inbound)| **inbound > 0 && !self.is_protected_peer(peer_id))
-            .count()
-    }
-
     /// Counts an inbound connection the gate refuses, by its reason, and wraps the refusal for
     /// the swarm.
     fn refuse_inbound(refusal: DialError) -> ConnectionDenied {
@@ -318,13 +289,10 @@ impl NetworkBehaviour for Behaviour {
             debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection by its address");
             return Err(Self::refuse_inbound(refusal));
         }
-        if self.pending_inbound.len() >= self.max_inbound {
-            let refusal = DialError::InboundHandshakeLimit { limit: self.max_inbound };
+        self.inbound.start_handshake(connection_id).map_err(|refusal| {
             debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection while the inbound handshakes are full");
-            return Err(Self::refuse_inbound(refusal));
-        }
-        self.pending_inbound.insert(connection_id);
-        Ok(())
+            Self::refuse_inbound(refusal)
+        })
     }
 
     /// Refuses a connection from a blocked or banned peer, the first point where its peer ID is
@@ -346,7 +314,7 @@ impl NetworkBehaviour for Behaviour {
         _local_addr: &Multiaddr,
         remote_addr: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        self.pending_inbound.remove(&connection_id);
+        self.inbound.end_handshake(&connection_id);
         if let Err(refusal) = self.check_peer(&peer) {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection from a blocked or banned peer");
             return Err(Self::refuse_inbound(refusal));
@@ -357,11 +325,7 @@ impl NetworkBehaviour for Behaviour {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection from an address blocked during its handshake");
             return Err(Self::refuse_inbound(refusal));
         }
-        if !self.is_protected_peer(&peer) &&
-            !self.connected_peers.contains_key(&peer) &&
-            self.unprotected_inbound_peers() >= self.max_inbound
-        {
-            let refusal = DialError::InboundPeerLimit { limit: self.max_inbound };
+        if let Err(refusal) = self.inbound.check_peer(&peer, &self.protected_peers) {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection while the inbound peers are full");
             return Err(Self::refuse_inbound(refusal));
         }
@@ -400,25 +364,7 @@ impl NetworkBehaviour for Behaviour {
     /// one that fails or times out, and one another behaviour refuses, whose handshake the gate may
     /// have let in.
     fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
-        match event {
-            FromSwarm::ConnectionEstablished(established) => {
-                let inbound = self.connected_peers.entry(established.peer_id).or_default();
-                *inbound += usize::from(established.endpoint.is_listener());
-            }
-            FromSwarm::ConnectionClosed(closed) => {
-                if closed.remaining_established == 0 {
-                    self.connected_peers.remove(&closed.peer_id);
-                } else if closed.endpoint.is_listener() &&
-                    let Some(inbound) = self.connected_peers.get_mut(&closed.peer_id)
-                {
-                    *inbound = inbound.saturating_sub(1);
-                }
-            }
-            FromSwarm::ListenFailure(failure) => {
-                self.pending_inbound.remove(&failure.connection_id);
-            }
-            _ => {}
-        }
+        self.inbound.on_swarm_event(&event);
     }
 
     fn on_connection_handler_event(
@@ -435,6 +381,85 @@ impl NetworkBehaviour for Behaviour {
         _cx: &mut Context<'_>,
     ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
         Poll::Pending
+    }
+}
+
+/// The inbound connections the gate counts toward [`PeerLimits::max_inbound`]: the handshakes
+/// running, and the connected peers with how many inbound connections each has open.
+#[derive(Debug, Clone)]
+struct Inbound {
+    /// The most inbound handshakes running at once, and the most unprotected peers with an
+    /// inbound connection.
+    max: usize,
+    /// The inbound connections let in before their handshake, until it completes or fails.
+    pending: HashSet<ConnectionId>,
+    /// The connected peers, and how many inbound connections each has open, kept from the
+    /// swarm's connection events.
+    connected_peers: HashMap<PeerId, usize>,
+}
+
+impl Default for Inbound {
+    fn default() -> Self {
+        Self {
+            max: PeerLimits::DEFAULT.max_inbound(),
+            pending: HashSet::new(),
+            connected_peers: HashMap::new(),
+        }
+    }
+}
+
+impl Inbound {
+    /// Counts the handshake of `connection_id`, unless `max` handshakes are running already.
+    fn start_handshake(&mut self, connection_id: ConnectionId) -> Result<(), DialError> {
+        if self.pending.len() >= self.max {
+            return Err(DialError::InboundHandshakeLimit { limit: self.max });
+        }
+        self.pending.insert(connection_id);
+        Ok(())
+    }
+
+    /// Stops counting the handshake of `connection_id`.
+    fn end_handshake(&mut self, connection_id: &ConnectionId) {
+        self.pending.remove(connection_id);
+    }
+
+    /// Returns why a new inbound connection from `peer` is refused: it is unprotected, isn't
+    /// connected yet, and `max` unprotected peers have an inbound connection open already.
+    fn check_peer(&self, peer: &PeerId, protected: &HashSet<PeerId>) -> Result<(), DialError> {
+        if protected.contains(peer) || self.connected_peers.contains_key(peer) {
+            return Ok(());
+        }
+        let inbound_peers = self
+            .connected_peers
+            .iter()
+            .filter(|(peer_id, inbound)| **inbound > 0 && !protected.contains(peer_id))
+            .count();
+        if inbound_peers >= self.max {
+            return Err(DialError::InboundPeerLimit { limit: self.max });
+        }
+        Ok(())
+    }
+
+    /// Keeps the connected peers from the swarm's connection events, and stops counting the
+    /// handshake of an inbound connection that failed.
+    fn on_swarm_event(&mut self, event: &FromSwarm<'_>) {
+        match event {
+            FromSwarm::ConnectionEstablished(established) => {
+                let inbound = self.connected_peers.entry(established.peer_id).or_default();
+                *inbound += usize::from(established.endpoint.is_listener());
+            }
+            FromSwarm::ConnectionClosed(closed) => {
+                if closed.remaining_established == 0 {
+                    self.connected_peers.remove(&closed.peer_id);
+                } else if closed.endpoint.is_listener() &&
+                    let Some(inbound) = self.connected_peers.get_mut(&closed.peer_id)
+                {
+                    *inbound = inbound.saturating_sub(1);
+                }
+            }
+            FromSwarm::ListenFailure(failure) => self.end_handshake(&failure.connection_id),
+            _ => {}
+        }
     }
 }
 
