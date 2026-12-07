@@ -33,42 +33,6 @@ async fn dial_hub(drivers: &mut [GossipDriver<ConnectionGater>], peers: &[usize]
     poll_all_until(drivers, |drivers| ids.iter().all(|id| drivers[0].is_connected(id))).await;
 }
 
-/// Polls all drivers until `done` holds for them, for at most 10 seconds.
-async fn poll_all_until(
-    drivers: &mut [GossipDriver<ConnectionGater>],
-    done: impl Fn(&[GossipDriver<ConnectionGater>]) -> bool,
-) {
-    let poll = async {
-        while !done(drivers) {
-            poll_any(drivers).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), poll).await.expect("condition reached");
-}
-
-/// Polls all drivers for `duration`.
-async fn poll_all_for(drivers: &mut [GossipDriver<ConnectionGater>], duration: Duration) {
-    let poll = async {
-        loop {
-            poll_any(drivers).await;
-        }
-    };
-    // Polling only ends when the time is up.
-    let _ = tokio::time::timeout(duration, poll).await;
-}
-
-/// Waits for the next event of any driver, and has that driver handle it.
-async fn poll_any(drivers: &mut [GossipDriver<ConnectionGater>]) {
-    let (event, index) = {
-        let nexts = drivers.iter_mut().map(|driver| Box::pin(driver.next()));
-        let (event, index, _) = futures::future::select_all(nexts).await;
-        (event, index)
-    };
-    if let Some(event) = event {
-        drivers[index].handle_event(event);
-    }
-}
-
 /// The peers the hub at index 0 is connected to, by their index in `drivers`.
 fn hub_peers(drivers: &[GossipDriver<ConnectionGater>]) -> Vec<usize> {
     (1..drivers.len())

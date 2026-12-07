@@ -8,6 +8,7 @@ mod bans;
 mod blocking;
 mod commands;
 mod dial;
+mod discovered;
 mod duplicates;
 mod reached;
 mod signer;
@@ -64,6 +65,42 @@ async fn poll_one_until(
         }
     };
     tokio::time::timeout(Duration::from_secs(10), poll).await.expect("condition reached");
+}
+
+/// Polls all drivers until `done` holds for them, for at most 10 seconds.
+async fn poll_all_until(
+    drivers: &mut [GossipDriver<ConnectionGater>],
+    done: impl Fn(&[GossipDriver<ConnectionGater>]) -> bool,
+) {
+    let poll = async {
+        while !done(drivers) {
+            poll_any(drivers).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), poll).await.expect("condition reached");
+}
+
+/// Polls all drivers for `duration`.
+async fn poll_all_for(drivers: &mut [GossipDriver<ConnectionGater>], duration: Duration) {
+    let poll = async {
+        loop {
+            poll_any(drivers).await;
+        }
+    };
+    // Polling only ends when the time is up.
+    let _ = tokio::time::timeout(duration, poll).await;
+}
+
+/// Waits for the next event of any driver, and has that driver handle it.
+async fn poll_any(drivers: &mut [GossipDriver<ConnectionGater>]) {
+    let (event, index) = {
+        let nexts = drivers.iter_mut().map(|driver| Box::pin(driver.next()));
+        let (event, index, _) = futures::future::select_all(nexts).await;
+        (event, index)
+    };
+    if let Some(event) = event {
+        drivers[index].handle_event(event);
+    }
 }
 
 /// Returns the number of connections the driver has open.

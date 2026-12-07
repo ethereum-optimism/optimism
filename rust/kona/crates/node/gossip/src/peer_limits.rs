@@ -4,6 +4,19 @@
 //! Only unprotected peers count: static peers and those protected through `opp2p_protectPeer`
 //! are never counted and never closed. A peer is settled once it has been connected for `grace`.
 //!
+//! # Dialing
+//!
+//! The driver dials a peer discovery hands over while either holds:
+//!
+//! - it has fewer than `lo` peers, counting the dials in flight, so a burst of records just below
+//!   `lo` doesn't start a dial for each;
+//! - fewer than `lo / 2` of them are peers it dialed, counting the dials in flight, so that peers
+//!   dialing in can't fill `lo` and leave the node without peers of its own choosing.
+//!
+//! Static peers and `opp2p_connectPeer` dial whatever the count. A dial in flight ends within
+//! libp2p's connection timeout, 10 s for the transports the builder makes, so a dial that hangs
+//! doesn't hold a slot for long.
+//!
 //! # Trimming
 //!
 //! Once a minute, the driver trims:
@@ -24,6 +37,8 @@
 //!
 //! - op-node counts protected peers toward `lo` and `hi`. With them outside, any number of
 //!   protected peers leaves the band between `lo` and `hi` as it is.
+//! - op-node dials while it has fewer than `lo` peers, without a share of peers it dialed: peers
+//!   dialing in can fill `lo`, and with fewer than `hi` of them no trim makes room.
 //! - op-node counts connections, not peers. Duplicates are closed within seconds anyway, and a peer
 //!   with two connections shouldn't take two slots.
 //! - op-node ranks by connection manager tags, which only mark peers discovery has seen, then by
@@ -82,6 +97,35 @@ impl PeerLimits {
 }
 
 impl PeerLimits {
+    /// Returns the fewest unprotected peers the node keeps among those it dialed: half of `lo`.
+    ///
+    /// Peers that dial in count toward `lo` too, so without this, `lo` of them would stop every
+    /// dial, and with fewer than `hi` no trim would make room: the node would only have peers that
+    /// chose it, which is how an eclipse attack starts. With it, at least half of `lo` are peers
+    /// the node chose, which the trim also ranks above peers that dialed in.
+    pub(crate) const fn min_dialed(&self) -> usize {
+        self.lo / 2
+    }
+
+    /// Returns how many more unprotected peers the node dials from those discovery hands over,
+    /// see the [module docs](self): enough to reach `lo` of them, and [`Self::min_dialed`] that
+    /// it dialed. Its dials in flight count toward both, and each new dial does too, so the
+    /// larger shortfall closes both. 0 when the node has enough peers.
+    ///
+    /// Protected peers don't count, so all three counts leave them out: the unprotected peers
+    /// that are `connected`, how many of those it `dialed`, and how many unprotected peers that
+    /// aren't connected it is `dialing`.
+    pub(crate) const fn dials_wanted(
+        &self,
+        connected: usize,
+        dialed: usize,
+        dialing: usize,
+    ) -> usize {
+        let below_lo = self.lo.saturating_sub(connected + dialing);
+        let below_min_dialed = self.min_dialed().saturating_sub(dialed + dialing);
+        if below_lo > below_min_dialed { below_lo } else { below_min_dialed }
+    }
+
     /// Returns the peers to close at a trim at `now`, lowest-ranked first, see the [module
     /// docs](self).
     pub(crate) fn peers_to_trim(
@@ -164,6 +208,29 @@ mod tests {
     #[test]
     fn test_defaults_are_valid() {
         assert_eq!(PeerLimits::new(20, 30, GRACE), Ok(PeerLimits::default()));
+    }
+
+    /// At `lo` 20, the node dials up to `lo` peers, and up to 10 that it dialed, counting dials in
+    /// flight toward both: the larger shortfall.
+    #[rstest]
+    #[case::none(0, 0, 0, 20)]
+    #[case::below_lo(19, 19, 0, 1)]
+    #[case::at_lo(20, 20, 0, 0)]
+    #[case::at_lo_with_dials(15, 15, 5, 0)]
+    #[case::above_lo(25, 25, 0, 0)]
+    #[case::at_lo_all_inbound(20, 0, 0, 10)]
+    #[case::at_lo_below_half_dialed(20, 9, 0, 1)]
+    #[case::at_lo_half_dialed(20, 10, 0, 0)]
+    #[case::at_lo_half_with_dials(20, 7, 3, 0)]
+    #[case::below_lo_all_inbound(15, 0, 0, 10)]
+    #[case::below_both(15, 2, 3, 5)]
+    fn test_dials_wanted(
+        #[case] connected: usize,
+        #[case] dialed: usize,
+        #[case] dialing: usize,
+        #[case] wanted: usize,
+    ) {
+        assert_eq!(PeerLimits::default().dials_wanted(connected, dialed, dialing), wanted);
     }
 
     /// Kinds of connected peers, all inbound with a score of 0.

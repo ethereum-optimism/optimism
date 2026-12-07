@@ -282,6 +282,10 @@ impl ConnectionGate for ConnectionGater {
     fn remove_dial(&mut self, peer_id: &PeerId) {
         self.current_dials.remove(peer_id);
     }
+
+    fn current_dials(&self) -> impl Iterator<Item = &PeerId> {
+        self.current_dials.iter()
+    }
 }
 
 #[test]

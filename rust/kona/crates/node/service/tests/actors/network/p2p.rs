@@ -38,8 +38,8 @@ async fn test_p2p_network_conn() -> anyhow::Result<()> {
 ///
 /// A node dials its bootnodes directly, so only the connections to the first node come from
 /// bootstrapping. The others need each node to discover the rest through the first node's
-/// discovery table. That gives a full mesh because a node dials every peer discovery finds, with
-/// no lower or upper limit on its connections.
+/// discovery table. That gives a full mesh because each node has fewer peers than the default
+/// `--p2p.peers.lo`, so it dials every peer discovery finds.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_large_network_conn() -> anyhow::Result<()> {
     const NODES: usize = 10;

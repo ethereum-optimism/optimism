@@ -639,6 +639,46 @@ where
         PeerAddr::try_from(addr).ok()
     }
 
+    /// Returns how many more peers the node dials from those discovery hands over: enough to
+    /// have [`PeerLimits::lo`] unprotected peers, and half of that among unprotected peers it
+    /// dialed, counting its dials in flight to unprotected peers toward both. Protected peers
+    /// don't count. 0 when the node has enough peers. See [`PeerLimits`].
+    pub fn discovered_dials_wanted(&self) -> usize {
+        let gate = &self.swarm.behaviour().gate;
+        let unprotected = |peer_id: &PeerId| !gate.is_protected_peer(peer_id);
+        let connected = self.connections.iter().filter(|(peer_id, _)| unprotected(peer_id));
+        let (connected, dialed) = connected.fold((0, 0), |(connected, dialed), (_, peer)| {
+            (connected + 1, dialed + usize::from(peer.dialed))
+        });
+        // A dial to a peer that dialed us meanwhile is counted as connected.
+        let dialing = self
+            .connection_gate
+            .current_dials()
+            .filter(|peer_id| unprotected(peer_id) && !self.connections.contains_key(peer_id))
+            .count();
+        self.config.peer_limits.dials_wanted(connected, dialed, dialing)
+    }
+
+    /// Dials a peer discovery handed over, unless it is connected or the driver has enough peers,
+    /// see [`PeerLimits`].
+    ///
+    /// Static peers and `opp2p_connectPeer` dial with [`Self::dial_peer`] instead, whatever the
+    /// count.
+    pub fn dial_discovered(&mut self, peer: PeerAddr) {
+        let peer_id = peer.peer_id();
+        // Discovery hands over the records of connected peers again and again.
+        if self.is_connected(&peer_id) {
+            return;
+        }
+        if self.discovered_dials_wanted() == 0 {
+            trace!(target: "gossip", %peer_id, "Enough peers, not dialing discovered peer");
+            metrics::counter!(crate::Metrics::DISCOVERED_PEERS_NOT_DIALED).increment(1);
+            return;
+        }
+        // A refusal is logged in `dial_peer`, and discovery hands the record over again.
+        let _ = self.dial_peer(peer_id, [peer.into()]);
+    }
+
     /// Dials the given [`Multiaddr`], which must end in the peer's `/p2p/<peer id>`. See
     /// [`Self::dial_peer`] for the result.
     pub fn dial_multiaddr(&mut self, addr: impl Into<Multiaddr>) -> Result<(), DialError> {

@@ -56,6 +56,9 @@ pub trait ConnectionGate {
 
     /// Removes a peer id from the current dials set.
     fn remove_dial(&mut self, peer: &PeerId);
+
+    /// Returns the peers being dialed, from [`Self::dialing`] until [`Self::remove_dial`].
+    fn current_dials(&self) -> impl Iterator<Item = &PeerId>;
 }
 
 /// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, the
