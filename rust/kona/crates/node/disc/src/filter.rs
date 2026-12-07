@@ -67,10 +67,15 @@ impl RecordFilter {
         Ok(())
     }
 
-    /// Returns whether the allowed subnets allow the address discovery would contact `enr` at.
-    /// That is the one geth checks too: a dual-stack record whose other address is outside them
-    /// is still accepted. A record discovery can't contact is accepted only if no subnets are
-    /// listed.
+    /// Returns whether the allowed subnets contain the address discovery would contact `enr` at.
+    /// discv5's IP mode picks that address: IPv4 in `Ip4` mode, IPv6 in `Ip6` mode, and IPv6
+    /// before IPv4 in `DualStack` mode.
+    ///
+    /// Only that address counts, so a dual-stack record whose other address is outside the
+    /// subnets still passes. geth also checks one address only, but picks the most global one,
+    /// preferring IPv4, so the two can pick differently.
+    ///
+    /// A record without such an address passes only if no subnets are listed.
     fn is_in_allowed_subnets(&self, enr: &Enr) -> bool {
         self.ip_mode.get_contactable_addr(enr).map_or_else(
             || self.allowed_subnets.is_unrestricted(),
