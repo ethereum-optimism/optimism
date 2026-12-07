@@ -334,9 +334,9 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     error OptimismPortal_InvalidProofMaturityDelay();
 
     /// @notice Semantic version.
-    /// @custom:semver 7.9.1
+    /// @custom:semver 7.10.0
     function version() public pure virtual returns (string memory) {
-        return "7.9.1";
+        return "7.10.0";
     }
 
     /// @param _minProofMaturityDelaySeconds The lowest proof maturity delay a chain may use.
@@ -893,7 +893,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     ///         using the CrossDomainMessenger contracts for a simpler developer experience.
     ///         If a bridge hook is set, the hook can hold the deposit, unless the sender is the
     ///         ProxyAdmin owner. A held deposit does not emit TransactionDeposited until the hook
-    ///         completes it.
+    ///         completes it. It is charged before it is held, so the gas the hold spends,
+    ///         including in the token's code, is paid on **top of the charge**.
     /// @dev    The `msg.value` is locked on the ETHLockbox and minted as ETH when the deposit
     ///         arrives on L2, while `_value` specifies how much ETH to send to the target.
     /// @param _to         Target address on L2.
@@ -910,8 +911,11 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     )
         public
         payable
-        metered(_gasLimit)
     {
+        // Record the initial gas so the charge can credit the gas spent before it. Each path
+        // charges once.
+        uint256 initialGas = gasleft();
+
         if (_isUsingCustomGasToken()) {
             if (msg.value > 0) revert OptimismPortal_NotAllowedOnCGTMode();
         }
@@ -960,6 +964,7 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
             // Sets the item's asset to ERC20 if the item is a token transfer.
             bytes memory message = _recognize(item);
             if (!bridgeHook.screenDeposit(item)) {
+                _metered(_gasLimit, initialGas);
                 bytes32 id = _commitHold(item, message, heldDeposits);
                 emit DepositHeld(id);
                 bridgeHook.holdDeposit{ value: msg.value }(item);
@@ -968,6 +973,7 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
         }
 
         _lockEthAndEmitDeposit(from, _to, _value, _gasLimit, _isCreation, _data);
+        _metered(_gasLimit, initialGas);
     }
 
     /// @notice External getter for the number of proof submitters for a withdrawal hash.
