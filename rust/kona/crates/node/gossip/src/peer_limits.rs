@@ -99,9 +99,7 @@ impl PeerLimits {
     pub const fn grace(&self) -> Duration {
         self.grace
     }
-}
 
-impl PeerLimits {
     /// Returns the fewest unprotected peers the node keeps among those it dialed: half of `lo`,
     /// rounded up, so at least one.
     ///
@@ -157,6 +155,12 @@ impl PeerLimits {
     }
 }
 
+impl Default for PeerLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A connected peer, as a trim sees it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TrimCandidate {
@@ -176,12 +180,6 @@ impl TrimCandidate {
     /// Orders peers by rank, lowest first.
     fn rank(&self, other: &Self) -> Ordering {
         self.dialed.cmp(&other.dialed).then(self.score.total_cmp(&other.score))
-    }
-}
-
-impl Default for PeerLimits {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
