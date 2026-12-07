@@ -27,6 +27,12 @@ use std::{
 };
 use tokio::time::Instant;
 
+/// The most inbound connections one peer may have open, protected or not. Two, so that a peer that
+/// restarts can dial again while its old connection lingers until it is noticed dead; a connection
+/// we dialed doesn't count. Duplicate closing leaves the connections one peer dialed open, so
+/// without a limit a connected peer could open them without end. go-libp2p allows 8 by default.
+const MAX_INBOUND_CONNECTIONS_PER_PEER: usize = 2;
+
 /// Connection Gate
 ///
 /// The connection gate is used to isolate and abstract the
@@ -258,8 +264,9 @@ impl Behaviour {
 
 /// Refuses inbound connections from blocked or banned peers, from blocked IP addresses and subnets,
 /// from outside the allowed subnets, beyond the inbound handshakes it allows at once, and from new
-/// unprotected peers beyond the inbound peers it allows, and our own connections to addresses
-/// blocked while we dialed them. Has no protocol or events of its own.
+/// unprotected peers beyond the inbound peers it allows, and from any peer beyond the inbound
+/// connections it allows one peer, and our own connections to addresses blocked while we dialed
+/// them. Has no protocol or events of its own.
 ///
 /// A refusal is a [`DialError`], as a dial the gate refuses gets, in the
 /// [`ListenError::Denied`](libp2p::swarm::ListenError::Denied) the swarm reports.
@@ -305,7 +312,8 @@ impl NetworkBehaviour for Behaviour {
     /// unprotected peers with one the gate allows have one already, `hi`, see [`PeerLimits`]. A
     /// peer counts once, however many inbound connections it has, so its next one is let in. A
     /// peer connected only through our dial counts as new: at the limit its connection is
-    /// refused, and ours, which a duplicate would have competed with, stays open.
+    /// refused, and ours, which a duplicate would have competed with, stays open. Any peer,
+    /// protected or not, is refused an inbound connection beyond its second.
     ///
     /// Either way, its handshake no longer counts.
     fn handle_established_inbound_connection(
@@ -424,10 +432,18 @@ impl Inbound {
         self.pending.remove(connection_id);
     }
 
-    /// Returns why a new inbound connection from `peer` is refused: it is unprotected, has no
-    /// inbound connection open yet, and `max` unprotected peers have one already.
+    /// Returns why a new inbound connection from `peer` is refused: it has
+    /// [`MAX_INBOUND_CONNECTIONS_PER_PEER`] open already, or it is unprotected, has no inbound
+    /// connection open yet, and `max` unprotected peers have one already.
     fn check_peer(&self, peer: &PeerId, protected: &HashSet<PeerId>) -> Result<(), DialError> {
-        if protected.contains(peer) || self.connected_peers.get(peer).is_some_and(|n| *n > 0) {
+        let open = self.connected_peers.get(peer).copied().unwrap_or_default();
+        if open >= MAX_INBOUND_CONNECTIONS_PER_PEER {
+            return Err(DialError::InboundConnectionsPerPeerLimit {
+                peer_id: *peer,
+                limit: MAX_INBOUND_CONNECTIONS_PER_PEER,
+            });
+        }
+        if protected.contains(peer) || open > 0 {
             return Ok(());
         }
         let inbound_peers = self
@@ -627,6 +643,10 @@ mod tests {
         *gate = Behaviour::default().with_max_inbound(1);
         establish(gate, PeerId::random(), 1, true);
     })]
+    #[case::inbound_connections_per_peer("inbound_connections_per_peer", |gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, true);
+        establish(gate, peer, 2, true);
+    })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
         #[case] block: fn(&mut Behaviour, PeerId),
@@ -789,6 +809,30 @@ mod tests {
         close(&mut gate, peer, 0, true, usize::from(other.is_some()));
 
         assert_eq!(established_inbound(&mut gate, PeerId::random(), 2).is_ok(), freed);
+    }
+
+    /// A peer with two inbound connections open is refused a third, protected or not. A
+    /// connection we dialed doesn't count.
+    #[rstest]
+    #[case::two_inbound(true, false, Err("inbound_connections_per_peer"))]
+    #[case::two_inbound_protected(true, true, Err("inbound_connections_per_peer"))]
+    #[case::one_inbound_and_ours(false, false, Ok(()))]
+    fn test_inbound_connections_per_peer_are_capped(
+        #[case] second_inbound: bool,
+        #[case] protected: bool,
+        #[case] expected: Result<(), &str>,
+    ) {
+        let mut gate = Behaviour::default();
+        let peer = PeerId::random();
+        if protected {
+            gate.protect_peer(peer);
+        }
+        establish(&mut gate, peer, 0, true);
+        establish(&mut gate, peer, 1, second_inbound);
+
+        let result = established_inbound(&mut gate, peer, 2);
+
+        assert_eq!(result.map_err(|refusal| refusal.reason()), expected);
     }
 
     /// The endpoint of a memory connection, inbound or one we dialed.

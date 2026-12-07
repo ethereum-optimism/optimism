@@ -118,6 +118,33 @@ async fn test_a_peer_we_dialed_counts_as_new_when_it_dials_in() {
     assert!(hub.is_connected(other.local_peer_id()));
 }
 
+/// A peer that dialed in may dial again, but not a third time while both connections are open.
+#[tokio::test]
+async fn test_a_peer_may_dial_in_twice() {
+    let (mut hub, mut peer) = hub_with_one_inbound_peer().await;
+    let hub_id = *hub.local_peer_id();
+    let dial_again = |peer: &mut GossipDriver<ConnectionGater>,
+                      hub: &GossipDriver<ConnectionGater>| {
+        let opts = DialOpts::peer_id(hub_id)
+            .addresses(vec![hub.peer_addr().into()])
+            .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+            .allocate_new_port()
+            .build();
+        peer.swarm.dial(opts).expect("dial");
+    };
+
+    dial_again(&mut peer, &hub);
+    let peer_id = *peer.local_peer_id();
+    poll_until(&mut hub, &mut peer, |hub, _| hub.connections[&peer_id].open.len() == 2).await;
+    dial_again(&mut peer, &hub);
+    let refusal = incoming_refusal(&mut hub, &mut peer).await;
+
+    assert!(
+        matches!(refusal, DialError::InboundConnectionsPerPeerLimit { limit: 2, .. }),
+        "{refusal:?}"
+    );
+}
+
 /// Polls both drivers until `listener` refuses an inbound connection, and returns the refusal.
 async fn incoming_refusal(
     listener: &mut GossipDriver<ConnectionGater>,
