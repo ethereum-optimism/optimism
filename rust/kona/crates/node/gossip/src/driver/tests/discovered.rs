@@ -47,8 +47,8 @@ async fn test_a_burst_of_discovered_peers_is_dialed_up_to_lo() {
 
 /// How many of a burst of 3 discovered peers are dialed at `lo` 4, given the peers the node
 /// dialed, the unprotected peers that dialed in, and the protected peers that dialed in. Below
-/// `lo`, up to `lo`; at `lo`, only while fewer than `lo / 2` are peers it dialed. Protected
-/// peers don't count.
+/// `lo`, up to `lo`; at `lo`, only while fewer than half of `lo`, rounded up, are peers it
+/// dialed. Protected peers don't count.
 #[rstest]
 #[case::none(0, 0, 0, 3)]
 #[case::below_lo(2, 0, 0, 2)]

@@ -640,9 +640,9 @@ where
     }
 
     /// Returns how many more peers the node dials from those discovery hands over: enough to
-    /// have [`PeerLimits::lo`] unprotected peers, and half of that among unprotected peers it
-    /// dialed, counting its dials in flight to unprotected peers toward both. Protected peers
-    /// don't count. 0 when the node has enough peers. See [`PeerLimits`].
+    /// have [`PeerLimits::lo`] unprotected peers, and half of that, rounded up, among unprotected
+    /// peers it dialed, counting its dials in flight to unprotected peers toward both. Protected
+    /// peers don't count. 0 when the node has enough peers. See [`PeerLimits`].
     pub fn discovered_dials_wanted(&self) -> usize {
         let gate = &self.swarm.behaviour().gate;
         let unprotected = |peer_id: &PeerId| !gate.is_protected_peer(peer_id);

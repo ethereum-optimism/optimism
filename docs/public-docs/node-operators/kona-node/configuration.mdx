@@ -74,7 +74,7 @@ Supported chain names include all those recognized by `alloy_chains` (e.g., `opt
 | `--p2p.listen.ip <IP>` | `KONA_NODE_P2P_LISTEN_IP` | IP to bind LibP2P/Discv5 to | `0.0.0.0` |
 | `--p2p.listen.tcp <PORT>` | `KONA_NODE_P2P_LISTEN_TCP_PORT` | TCP port to bind LibP2P to | `9222` |
 | `--p2p.listen.udp <PORT>` | `KONA_NODE_P2P_LISTEN_UDP_PORT` | UDP port to bind Discv5 to | `9223` |
-| `--p2p.peers.lo <N>` | `KONA_NODE_P2P_PEERS_LO` | Low-tide peer count: the node dials discovered peers while it has fewer connected peers than this, and while fewer than half of this are peers it dialed. Unlike op-node, static and protected peers don't count toward this or `--p2p.peers.hi` | `20` |
+| `--p2p.peers.lo <N>` | `KONA_NODE_P2P_PEERS_LO` | Low-tide peer count: the node dials discovered peers while it has fewer connected peers than this, and while fewer than half of this, rounded up, are peers it dialed. Unlike op-node, static and protected peers don't count toward this or `--p2p.peers.hi` | `20` |
 | `--p2p.peers.hi <N>` | `KONA_NODE_P2P_PEERS_HI` | High-tide peer count: once a minute, if this many peers have been connected for longer than the grace period, the node closes the lowest-ranked of them until `--p2p.peers.lo` remain. Static and protected peers are never closed | `30` |
 | `--p2p.peers.grace <SECONDS>` | `KONA_NODE_P2P_PEERS_GRACE` | How long a new peer is neither closed for being above `--p2p.peers.hi` nor counted toward it | `30` |
 | `--p2p.gossip.mesh.d <N>` | `KONA_NODE_P2P_GOSSIP_MESH_D` | GossipSub mesh target count | `8` |

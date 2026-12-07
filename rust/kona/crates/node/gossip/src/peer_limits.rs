@@ -10,8 +10,8 @@
 //!
 //! - it has fewer than `lo` peers, counting the dials in flight, so a burst of records just below
 //!   `lo` doesn't start a dial for each;
-//! - fewer than `lo / 2` of them are peers it dialed, counting the dials in flight, so that peers
-//!   dialing in can't fill `lo` and leave the node without peers of its own choosing.
+//! - fewer than half of `lo`, rounded up, are peers it dialed, counting the dials in flight, so
+//!   that peers dialing in can't fill `lo` and leave the node without peers of its own choosing.
 //!
 //! Static peers and `opp2p_connectPeer` dial whatever the count. A dial in flight ends within
 //! libp2p's connection timeout, 10 s for the transports the builder makes, so a dial that hangs
@@ -97,14 +97,15 @@ impl PeerLimits {
 }
 
 impl PeerLimits {
-    /// Returns the fewest unprotected peers the node keeps among those it dialed: half of `lo`.
+    /// Returns the fewest unprotected peers the node keeps among those it dialed: half of `lo`,
+    /// rounded up, so at least one.
     ///
     /// Peers that dial in count toward `lo` too, so without this, `lo` of them would stop every
     /// dial, and with fewer than `hi` no trim would make room: the node would only have peers that
     /// chose it, which is how an eclipse attack starts. With it, at least half of `lo` are peers
     /// the node chose, which the trim also ranks above peers that dialed in.
     pub(crate) const fn min_dialed(&self) -> usize {
-        self.lo / 2
+        self.lo.div_ceil(2)
     }
 
     /// Returns how many more unprotected peers the node dials from those discovery hands over,
@@ -208,6 +209,25 @@ mod tests {
     #[test]
     fn test_defaults_are_valid() {
         assert_eq!(PeerLimits::new(20, 30, GRACE), Ok(PeerLimits::default()));
+    }
+
+    /// Half of `lo`, rounded up, so even at `lo` 1 the node keeps a peer it dialed.
+    #[rstest]
+    #[case::one(1, 1)]
+    #[case::two(2, 1)]
+    #[case::three(3, 2)]
+    #[case::default(20, 10)]
+    fn test_min_dialed_is_half_of_lo_rounded_up(#[case] lo: usize, #[case] min_dialed: usize) {
+        let limits = PeerLimits::new(lo, 30, GRACE).expect("valid");
+        assert_eq!(limits.min_dialed(), min_dialed);
+    }
+
+    /// At `lo` 1, the peer that dialed in fills `lo`, but the node still dials one of its own.
+    #[test]
+    fn test_dials_wanted_at_lo_one_keeps_a_dialed_peer() {
+        let limits = PeerLimits::new(1, 30, GRACE).expect("valid");
+        assert_eq!(limits.dials_wanted(1, 0, 0), 1);
+        assert_eq!(limits.dials_wanted(2, 1, 0), 0);
     }
 
     /// At `lo` 20, the node dials up to `lo` peers, and up to 10 that it dialed, counting dials in

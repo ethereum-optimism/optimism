@@ -158,8 +158,8 @@ pub struct P2PArgs {
     #[arg(long = "p2p.listen.udp", default_value = "9223", env = "KONA_NODE_P2P_LISTEN_UDP_PORT")]
     pub listen_udp_port: u16,
     /// Low-tide peer count. The node dials the peers discovery finds while it has fewer connected
-    /// peers than this, and also while fewer than half of this are peers it dialed. Static and
-    /// protected peers come on top: unlike in op-node, they don't count toward this or
+    /// peers than this, and also while fewer than half of this, rounded up, are peers it dialed.
+    /// Static and protected peers come on top: unlike in op-node, they don't count toward this or
     /// `p2p.peers.hi`, so lower both if you relied on static peers to fill them.
     #[arg(long = "p2p.peers.lo", default_value = "20", env = "KONA_NODE_P2P_PEERS_LO")]
     pub peers_lo: usize,
