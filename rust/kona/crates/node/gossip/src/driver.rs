@@ -440,8 +440,9 @@ where
         self.disconnect_peer(peer_id);
     }
 
-    /// Protects `peer_id` from the redial limit. It can still be banned for its score, unless it is
-    /// a static peer.
+    /// Protects `peer_id`: it doesn't count toward the peer limits, isn't closed by a trim, and is
+    /// exempt from the redial limit. It can still be banned for its score, unless it is a static
+    /// peer.
     pub fn protect_peer(&mut self, peer_id: PeerId) {
         self.swarm.behaviour_mut().gate.protect_peer(peer_id);
     }
@@ -467,8 +468,8 @@ where
     /// dial it and refuses its incoming connections, and gossipsub ignores its messages.
     ///
     /// Its connections are closed even if it is protected or a static peer: protection only
-    /// exempts a peer from the redial limit. op-node leaves a blocked peer's open connections in
-    /// place.
+    /// keeps a peer out of the peer limits and the redial limit. op-node leaves a blocked peer's
+    /// open connections in place.
     pub fn block_peer(&mut self, peer_id: PeerId) {
         let behaviour = self.swarm.behaviour_mut();
         behaviour.gate.block_peer(peer_id);

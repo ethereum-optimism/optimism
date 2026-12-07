@@ -257,7 +257,7 @@ Returns a list of all blocked IP subnets.
 
 ### `opp2p_protectPeer`
 
-Protects a peer from being disconnected due to connection limits or other automatic pruning mechanisms.
+Protects a peer: it doesn't count toward `--p2p.peers.lo` or `--p2p.peers.hi`, isn't closed to stay under `--p2p.peers.hi`, and is exempt from the redial limit (`--p2p.redial`). Unlike in op-node, protected peers come on top of the peer limits rather than counting toward them. It can still be banned for a low score.
 
 | Client | Method invocation                                    |
 | ------ | ---------------------------------------------------- |

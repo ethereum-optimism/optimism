@@ -96,7 +96,8 @@ pub struct Behaviour {
     /// `--p2p.netrestrict`. Fixed when the gate is made.
     allowed_subnets: AllowedSubnets,
     /// The protected peers: the static peers, and those protected through `opp2p_protectPeer`.
-    /// Protection exempts a peer from the redial limit.
+    /// Protection keeps a peer out of the peer limits, so it isn't counted or trimmed, and
+    /// exempts it from the redial limit.
     protected_peers: HashSet<PeerId>,
 }
 

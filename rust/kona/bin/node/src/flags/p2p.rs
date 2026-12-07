@@ -163,8 +163,8 @@ pub struct P2PArgs {
     /// `p2p.peers.hi`, so lower both if you relied on static peers to fill them.
     #[arg(long = "p2p.peers.lo", default_value = "20", env = "KONA_NODE_P2P_PEERS_LO")]
     pub peers_lo: usize,
-    /// High-tide peer count. Once a minute, if this many peers have been connected for longer
-    /// than `p2p.peers.grace`, the node closes the lowest-ranked of them until `p2p.peers.lo`
+    /// High-tide peer count. Once a minute, if this many peers have been connected for at
+    /// least `p2p.peers.grace`, the node closes the lowest-ranked of them until `p2p.peers.lo`
     /// remain. Static and protected peers aren't counted and are never closed. At least
     /// `p2p.peers.lo`.
     #[arg(long = "p2p.peers.hi", default_value = "30", env = "KONA_NODE_P2P_PEERS_HI")]
