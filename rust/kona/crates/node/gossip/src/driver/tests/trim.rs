@@ -89,7 +89,10 @@ async fn test_trim_waits_for_peers_to_settle() {
     let start = Instant::now();
     let grace = Duration::from_secs(40);
     let mut drivers = hub_and_peers(1, 2, grace, 3).await;
-    dial_hub(&mut drivers, &[1]).await;
+    // The hub dials peer 1: at most `hi` unprotected peers may dial in.
+    let (addr, peer_id) = (drivers[1].peer_addr(), *drivers[1].local_peer_id());
+    drivers[0].dial_multiaddr(addr).expect("dial");
+    poll_all_until(&mut drivers, |drivers| drivers[0].is_connected(&peer_id)).await;
     // Peer 1 has settled by the first trim, and the others are still in grace.
     poll_all_for(&mut drivers, TRIM_INTERVAL - grace + Duration::from_secs(10)).await;
     dial_hub(&mut drivers, &[2, 3]).await;

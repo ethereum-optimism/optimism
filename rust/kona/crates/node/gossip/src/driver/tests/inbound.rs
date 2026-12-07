@@ -47,3 +47,51 @@ async fn test_a_stalled_handshake_holds_the_only_slot() {
     let refusal = inbound_refusal(&mut hub, &mut peer).await;
     assert!(refusal.is_none(), "{refusal:?}");
 }
+
+/// A hub at `hi` 1, and a peer connected to it that dialed in.
+async fn hub_with_one_inbound_peer()
+-> (GossipDriver<ConnectionGater>, GossipDriver<ConnectionGater>) {
+    let limits = PeerLimits::new(1, 1, Duration::from_secs(30)).expect("valid limits");
+    let builder = memory_driver_builder().with_peer_limits(limits);
+    let mut hub = builder.build().expect("build").start().await.expect("listen");
+    let mut peer = memory_driver().start().await.expect("listen");
+    peer.dial_multiaddr(hub.peer_addr()).expect("dial");
+    let refusal = inbound_refusal(&mut hub, &mut peer).await;
+    assert!(refusal.is_none(), "{refusal:?}");
+    (hub, peer)
+}
+
+/// At `hi` 1, with one unprotected peer that dialed in, a new one is refused once its handshake
+/// completes, while a protected peer is let in, and the hub can still dial the refused one.
+#[tokio::test]
+async fn test_inbound_peers_are_capped_at_hi() {
+    let (mut hub, _peer) = hub_with_one_inbound_peer().await;
+    let mut other = memory_driver().start().await.expect("listen");
+    let mut protected = memory_driver().start().await.expect("listen");
+    hub.protect_peer(*protected.local_peer_id());
+
+    other.dial_multiaddr(hub.peer_addr()).expect("dial");
+    let refusal = inbound_refusal(&mut hub, &mut other).await;
+    assert!(matches!(refusal, Some(DialError::InboundLimit { limit: 1 })), "{refusal:?}");
+
+    protected.dial_multiaddr(hub.peer_addr()).expect("dial");
+    let refusal = inbound_refusal(&mut hub, &mut protected).await;
+    assert!(refusal.is_none(), "{refusal:?}");
+
+    hub.dial_multiaddr(other.peer_addr()).expect("dial");
+    poll_until_connected(&mut hub, &mut other).await;
+}
+
+/// Once an unprotected peer that dialed in disconnects, another can dial in.
+#[tokio::test]
+async fn test_a_peer_that_disconnects_frees_its_slot() {
+    let (mut hub, mut peer) = hub_with_one_inbound_peer().await;
+    let peer_id = *peer.local_peer_id();
+    hub.disconnect_peer(peer_id);
+    poll_until(&mut hub, &mut peer, |hub, _| !hub.is_connected(&peer_id)).await;
+
+    let mut other = memory_driver().start().await.expect("listen");
+    other.dial_multiaddr(hub.peer_addr()).expect("dial");
+    let refusal = inbound_refusal(&mut hub, &mut other).await;
+    assert!(refusal.is_none(), "{refusal:?}");
+}

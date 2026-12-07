@@ -17,6 +17,18 @@
 //! libp2p's connection timeout, 10 s for the transports the builder makes, so a dial that hangs
 //! doesn't hold a slot for long.
 //!
+//! # Inbound connections
+//!
+//! The gate refuses an inbound connection:
+//!
+//! - before its handshake, while `hi` handshakes are running, whatever the peer, which isn't known
+//!   yet;
+//! - after it, from an unprotected peer that isn't connected yet, while `hi` unprotected peers have
+//!   an inbound connection open.
+//!
+//! So peers that dial in can't take more than `hi` slots, a stream of fresh ones included, which
+//! the trim leaves alone while they are in grace. The node's own dials are never refused for it.
+//!
 //! # Trimming
 //!
 //! Once a minute, the driver trims:
@@ -111,12 +123,14 @@ impl PeerLimits {
         self.lo.div_ceil(2)
     }
 
-    /// Returns the most inbound handshakes the node runs at once: `hi`.
+    /// Returns the most inbound handshakes the node runs at once, and the most unprotected peers
+    /// with an inbound connection it lets in: `hi`.
     ///
     /// The trim keeps the node between `lo` and `hi` unprotected peers, so it has no use for more
-    /// handshakes at once than `hi`, and a cap bounds what a flood of connections costs before
-    /// any peer is known. It mustn't be below `lo`: every connection one node dials is another's
-    /// inbound one, so if nodes let in fewer than they dial for, they couldn't all reach `lo`.
+    /// than `hi` that dialed in, or for more handshakes at once, and a cap bounds what a flood of
+    /// connections costs, before any peer is known and after. It mustn't be below `lo`: every
+    /// connection one node dials is another's inbound one, so if nodes let in fewer than they dial
+    /// for, they couldn't all reach `lo`.
     pub(crate) const fn max_inbound(&self) -> usize {
         self.hi
     }
