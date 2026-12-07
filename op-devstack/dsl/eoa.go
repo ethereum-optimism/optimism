@@ -437,6 +437,33 @@ func (u *EOA) SendPackedExecMessages(dependOn *txintent.IntentTx[*txintent.Multi
 	return tx, receipt, nil
 }
 
+// SendExecMessages executes the first log of every initiating message in one
+// transaction through MultiCall3. Unlike SendPackedExecMessages, the messages
+// may come from separate initiating transactions and blocks.
+func (u *EOA) SendExecMessages(initMsgs ...*InitMessage) *optypes.Receipt {
+	tx := txintent.NewIntent[*txintent.MultiTrigger, *txintent.InteropOutput](u.Plan())
+	for _, initMsg := range initMsgs {
+		tx.Content.DependOn(&initMsg.Tx.Result)
+	}
+	tx.Content.Fn(func(ctx context.Context) (*txintent.MultiTrigger, error) {
+		calls := make([]txintent.Call, 0, len(initMsgs))
+		for _, initMsg := range initMsgs {
+			call, err := txintent.ExecuteIndexed(predeploys.CrossL2InboxAddr, &initMsg.Tx.Result, 0)(ctx)
+			if err != nil {
+				return nil, err
+			}
+			calls = append(calls, call)
+		}
+		return &txintent.MultiTrigger{Emitter: predeploys.MultiCall3Addr, Calls: calls}, nil
+	})
+	receipt, err := tx.PlannedTx.Included.Eval(u.ctx)
+	u.t.Require().NoError(err, "exec msgs receipt not found")
+	u.t.Require().Equal(types.ReceiptStatusSuccessful, receipt.Status, "exec msgs tx must succeed")
+	u.t.Require().Len(receipt.Logs, len(initMsgs), "one ExecutingMessage log per message")
+	u.log.Info("exec messages included", "chain", u.ChainID(), "block", receipt.BlockNumber, "messages", len(initMsgs))
+	return receipt
+}
+
 // PendingNonce looks up the user nonce in the pending state.
 func (u *EOA) PendingNonce() uint64 {
 	result, err := retry.Do(u.ctx, 3, retry.Exponential(), func() (uint64, error) {
