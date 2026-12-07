@@ -1,0 +1,179 @@
+//! Tests for trimming the connected peers down to `lo` once `hi` of them have settled.
+
+use super::*;
+use crate::builder::tests::memory_driver_builder_at;
+use rstest::rstest;
+
+/// How long the hubs in these tests leave a new peer alone, unless a test sets its own.
+const GRACE: Duration = Duration::from_secs(30);
+
+/// Starts a hub with `lo`, `hi` and `grace`, and `peers` other drivers.
+async fn hub_and_peers(
+    lo: usize,
+    hi: usize,
+    grace: Duration,
+    peers: usize,
+) -> Vec<GossipDriver<ConnectionGater>> {
+    let limits = PeerLimits::new(lo, hi, grace).expect("valid limits");
+    let hub = memory_driver_builder().with_peer_limits(limits).build().expect("build");
+    let mut drivers = vec![hub.start().await.expect("listen")];
+    for _ in 0..peers {
+        drivers.push(memory_driver().start().await.expect("listen"));
+    }
+    drivers
+}
+
+/// Has the drivers at `peers` dial the hub at index 0, and polls all until they are connected.
+async fn dial_hub(drivers: &mut [GossipDriver<ConnectionGater>], peers: &[usize]) {
+    let hub = drivers[0].peer_addr();
+    for &index in peers {
+        drivers[index].dial_multiaddr(hub.clone()).expect("dial");
+    }
+    let ids: Vec<_> = peers.iter().map(|&index| *drivers[index].local_peer_id()).collect();
+    poll_all_until(drivers, |drivers| ids.iter().all(|id| drivers[0].is_connected(id))).await;
+}
+
+/// Polls all drivers until `done` holds for them, for at most 10 seconds.
+async fn poll_all_until(
+    drivers: &mut [GossipDriver<ConnectionGater>],
+    done: impl Fn(&[GossipDriver<ConnectionGater>]) -> bool,
+) {
+    let poll = async {
+        while !done(drivers) {
+            poll_any(drivers).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), poll).await.expect("condition reached");
+}
+
+/// Polls all drivers for `duration`.
+async fn poll_all_for(drivers: &mut [GossipDriver<ConnectionGater>], duration: Duration) {
+    let poll = async {
+        loop {
+            poll_any(drivers).await;
+        }
+    };
+    // Polling only ends when the time is up.
+    let _ = tokio::time::timeout(duration, poll).await;
+}
+
+/// Waits for the next event of any driver, and has that driver handle it.
+async fn poll_any(drivers: &mut [GossipDriver<ConnectionGater>]) {
+    let (event, index) = {
+        let nexts = drivers.iter_mut().map(|driver| Box::pin(driver.next()));
+        let (event, index, _) = futures::future::select_all(nexts).await;
+        (event, index)
+    };
+    if let Some(event) = event {
+        drivers[index].handle_event(event);
+    }
+}
+
+/// The peers the hub at index 0 is connected to, by their index in `drivers`.
+fn hub_peers(drivers: &[GossipDriver<ConnectionGater>]) -> Vec<usize> {
+    (1..drivers.len())
+        .filter(|&index| drivers[0].is_connected(drivers[index].local_peer_id()))
+        .collect()
+}
+
+/// Once `hi` peers have settled, the first trim closes peers until `lo` remain. With one peer
+/// fewer, nothing is closed.
+#[rstest]
+#[case::at_hi(3, 2)]
+#[case::below_hi(2, 2)]
+#[tokio::test(start_paused = true)]
+async fn test_trim_closes_settled_peers_down_to_lo(#[case] peers: usize, #[case] left: usize) {
+    let mut drivers = hub_and_peers(2, 3, GRACE, peers).await;
+    let all: Vec<_> = (1..=peers).collect();
+    dial_hub(&mut drivers, &all).await;
+
+    // Past the first trim, by which the peers have settled.
+    poll_all_for(&mut drivers, TRIM_INTERVAL + Duration::from_secs(1)).await;
+
+    assert_eq!(hub_peers(&drivers).len(), left);
+}
+
+/// Protected peers aren't counted toward `hi`, and aren't closed.
+#[tokio::test(start_paused = true)]
+async fn test_trim_leaves_protected_peers_alone() {
+    let mut drivers = hub_and_peers(1, 2, GRACE, 4).await;
+    for index in [1, 2] {
+        let peer_id = *drivers[index].local_peer_id();
+        drivers[0].protect_peer(peer_id);
+    }
+    dial_hub(&mut drivers, &[1, 2, 3, 4]).await;
+
+    poll_all_for(&mut drivers, TRIM_INTERVAL + Duration::from_secs(1)).await;
+
+    // Of the two unprotected peers, one is closed, to leave `lo`.
+    let left = hub_peers(&drivers);
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(left.starts_with(&[1, 2]), "{left:?}");
+}
+
+/// Peers in grace neither set off a trim nor are closed: the first trim leaves them, and the one
+/// after they settle closes them down to `lo`.
+#[tokio::test(start_paused = true)]
+async fn test_trim_waits_for_peers_to_settle() {
+    // Between the first trim and the second.
+    let grace = TRIM_INTERVAL * 3 / 2;
+    let mut drivers = hub_and_peers(1, 2, grace, 3).await;
+    dial_hub(&mut drivers, &[1, 2, 3]).await;
+
+    poll_all_for(&mut drivers, TRIM_INTERVAL + Duration::from_secs(1)).await;
+    assert_eq!(hub_peers(&drivers).len(), 3);
+
+    poll_all_for(&mut drivers, TRIM_INTERVAL).await;
+    assert_eq!(hub_peers(&drivers).len(), 1);
+}
+
+/// A peer that dialed in is closed before one we dialed. That includes a peer we dialed while it
+/// dialed us, whose connection from us was then closed as the duplicate: for a pair, both close
+/// the connection the larger peer ID dialed, so the hub has the larger ID here.
+#[rstest]
+#[case::we_dialed(false)]
+#[case::our_duplicate_closed(true)]
+#[tokio::test(start_paused = true)]
+async fn test_trim_closes_peers_that_dialed_in_first(#[case] cross_dial: bool) {
+    let (smaller, larger) = ordered_keypairs();
+    let memory = || Multiaddr::empty().with(Protocol::Memory(0));
+    let limits = PeerLimits::new(1, 2, GRACE).expect("valid limits");
+    let hub = memory_driver_builder_at(larger, memory()).with_peer_limits(limits);
+    let chosen = memory_driver_builder_at(smaller, memory());
+    let mut drivers = Vec::new();
+    for builder in [hub, chosen, memory_driver_builder()] {
+        let mut starter = builder.build().expect("build");
+        starter.config.duplicate_connection_grace = Duration::from_millis(100);
+        drivers.push(starter.start().await.expect("listen"));
+    }
+    let (hub_id, chosen_id) = (*drivers[0].local_peer_id(), *drivers[1].local_peer_id());
+
+    let chosen_addr = drivers[1].peer_addr();
+    drivers[0].dial_multiaddr(chosen_addr).expect("dial");
+    if cross_dial {
+        let hub_addr = drivers[0].peer_addr();
+        drivers[1].dial_multiaddr(hub_addr).expect("dial");
+    }
+    // Once duplicates are closed, the hub keeps only the connection the chosen peer dialed, if
+    // it dialed one.
+    let dialer = if cross_dial { chosen_id } else { hub_id };
+    poll_all_until(&mut drivers, |drivers| {
+        let only = |peer: &PeerConnections| {
+            peer.open.len() == 1 && peer.open.values().all(|c| c.dialer == dialer)
+        };
+        drivers[0].connections.get(&chosen_id).is_some_and(only) &&
+            drivers[1].connections.get(&hub_id).is_some_and(only)
+    })
+    .await;
+    dial_hub(&mut drivers, &[2]).await;
+
+    poll_all_for(&mut drivers, TRIM_INTERVAL + Duration::from_secs(1)).await;
+
+    assert_eq!(hub_peers(&drivers), vec![1]);
+}
+
+/// Two keypairs, the one with the smaller peer ID first.
+fn ordered_keypairs() -> (Keypair, Keypair) {
+    let (a, b) = (Keypair::generate_secp256k1(), Keypair::generate_secp256k1());
+    if a.public().to_peer_id() < b.public().to_peer_id() { (a, b) } else { (b, a) }
+}

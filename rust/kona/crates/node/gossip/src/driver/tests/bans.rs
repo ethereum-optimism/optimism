@@ -97,6 +97,6 @@ async fn test_ban_peer() {
     driver_1.ban_peer(peer_2);
 
     poll_one_until(&mut driver_1, |driver_1| !driver_1.is_connected(&peer_2)).await;
-    assert!(!driver_1.peer_connection_start.contains_key(&peer_2));
+    assert!(!driver_1.connections.contains_key(&peer_2));
     assert!(driver_1.peerstore.contains_key(&peer_2));
 }

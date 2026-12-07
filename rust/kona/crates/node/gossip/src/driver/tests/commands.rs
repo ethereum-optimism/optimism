@@ -210,10 +210,10 @@ async fn test_disconnect_peer_records_connection_duration_at_close() {
     // The command only starts the disconnect: the duration isn't recorded yet.
     let reply = oneshot::channel().0;
     crate::GossipCommand::DisconnectPeer { peer_id: peer_2, reply }.handle(&mut driver_1);
-    assert!(driver_1.peer_connection_start.contains_key(&peer_2));
+    assert!(driver_1.connections.contains_key(&peer_2));
 
     // The close records it, and removes the start time, after which pings record nothing.
     poll_one_until(&mut driver_1, |driver_1| !driver_1.is_connected(&peer_2)).await;
-    assert!(!driver_1.peer_connection_start.contains_key(&peer_2));
+    assert!(!driver_1.connections.contains_key(&peer_2));
     assert!(durations() >= 1);
 }

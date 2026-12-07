@@ -25,7 +25,7 @@ use tokio::{sync::oneshot, time::Instant};
 
 use crate::{
     Behaviour, BlockHandler, ConnectPeerError, ConnectionGate, ConnectionGater, DialError, Event,
-    GossipDriverBuilder, Handler, PeerAddr, PeerLimits, PublishError,
+    GossipDriverBuilder, Handler, PeerAddr, PeerLimits, PublishError, peer_limits::TrimCandidate,
 };
 
 mod starter;
@@ -48,8 +48,6 @@ pub struct GossipDriver<G: ConnectionGate> {
     pub(crate) handler: BlockHandler,
     /// A mapping from [`PeerId`] to [`Multiaddr`].
     pub(crate) peerstore: HashMap<PeerId, libp2p::identify::Info>,
-    /// Tracks connection start time for peers
-    peer_connection_start: HashMap<PeerId, Instant>,
     /// The connection gate.
     connection_gate: G,
     /// The addresses of each peer to dial at startup and keep connected, without the node's own
@@ -68,13 +66,16 @@ pub struct GossipDriver<G: ConnectionGate> {
     pending_connects: HashMap<PeerId, Vec<oneshot::Sender<Result<(), ConnectPeerError>>>>,
     /// The replies to `DisconnectPeer` commands, told once their peer's last connection closes.
     pending_disconnects: HashMap<PeerId, Vec<oneshot::Sender<()>>>,
-    /// The open connections to each peer, used to close duplicate connections.
-    connections: HashMap<PeerId, HashMap<ConnectionId, PeerConnection>>,
+    /// Each connected peer and its open connections, from its first connection's establishment
+    /// until its last connection closes.
+    connections: HashMap<PeerId, PeerConnections>,
     /// When the next duplicate connection may be closed, if there is one.
     ///
     /// Set when a duplicate connection is established, and after each check to the earliest
     /// duplicate still in its grace period. `None` until the next duplicate is established.
     next_duplicate_check: Option<Instant>,
+    /// When the next trim of the connected peers is due, every [`TRIM_INTERVAL`].
+    next_trim: Instant,
     /// The listener [`GossipDriverStarter::start`] added, removed again when the driver is
     /// dropped.
     listener_id: ListenerId,
@@ -128,6 +129,9 @@ impl Default for GossipDriverConfig {
 /// [`GossipDriverConfig::duplicate_connection_grace`].
 const DUPLICATE_CONNECTION_GRACE: Duration = Duration::from_secs(10);
 
+/// How often the connected peers are trimmed, see [`PeerLimits`]: op-node's silence period.
+pub(crate) const TRIM_INTERVAL: Duration = Duration::from_secs(60);
+
 /// The longest a ban can last: about a century, which every platform's clock can add to now.
 const LONGEST_BAN: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
@@ -150,6 +154,20 @@ fn add_reply<T>(
     let replies = replies.entry(peer_id).or_default();
     replies.retain(|reply| !reply.is_closed());
     replies.push(reply);
+}
+
+/// A connected peer's open connections, from its first connection's establishment until its last
+/// connection closes.
+#[derive(Debug, Clone)]
+struct PeerConnections {
+    /// When its first open connection was established. Kept when that connection closes while
+    /// another stays open, so it can't be worked out from `open`.
+    first_established: Instant,
+    /// Whether we dialed it during its current connection. Kept when our connection is the one
+    /// closed as a duplicate, so that a peer we chose still ranks as one in a trim.
+    dialed: bool,
+    /// Its open connections, used to close duplicate connections.
+    open: HashMap<ConnectionId, PeerConnection>,
 }
 
 /// An open connection to a peer.
@@ -267,8 +285,9 @@ where
     /// Attempts to select the next event from the Swarm.
     ///
     /// When duplicate connections may be closed, it returns [`Event::DuplicateConnectionsDue`]
-    /// instead, when static peers may be dialed again, [`Event::StaticPeersDue`], and when the
-    /// unsafe block signer changed, [`Event::SignerChanged`], for [`Self::handle_event`] to act on.
+    /// instead, when static peers may be dialed again, [`Event::StaticPeersDue`], when the
+    /// connected peers are due a trim, [`Event::TrimDue`], and when the unsafe block signer
+    /// changed, [`Event::SignerChanged`], for [`Self::handle_event`] to act on.
     pub async fn next(&mut self) -> Option<SwarmEvent<Event>> {
         let duplicates = self.next_duplicate_check;
         let static_peers = self.next_static_peer_check;
@@ -287,6 +306,9 @@ where
             }
             () = tokio::time::sleep_until(static_peers.unwrap_or_else(now)), if static_peers.is_some() => {
                 Some(SwarmEvent::Behaviour(Event::StaticPeersDue))
+            }
+            () = tokio::time::sleep_until(self.next_trim) => {
+                Some(SwarmEvent::Behaviour(Event::TrimDue))
             }
         }
     }
@@ -319,7 +341,7 @@ where
                 connection,
                 result: Ok(_),
             })) => {
-                let connection = self.connections.get(peer)?.get(connection)?;
+                let connection = self.connections.get(peer)?.open.get(connection)?;
                 if connection.dialer != *self.local_peer_id() {
                     return None;
                 }
@@ -530,7 +552,8 @@ where
     ) -> Vec<(PeerId, Multiaddr)> {
         let mut covered = Vec::new();
         for (peer_id, addrs) in &self.static_peers {
-            let connections = self.connections.get(peer_id).into_iter().flat_map(HashMap::values);
+            let connections =
+                self.connections.get(peer_id).into_iter().flat_map(|peer| peer.open.values());
             let open = connections.map(|connection| &connection.remote_addr);
             for addr in addrs.iter().chain(open) {
                 let ip = ConnectionGater::ip_from_addr(addr);
@@ -550,7 +573,7 @@ where
         let blocked: Vec<_> = self
             .connections
             .values()
-            .flatten()
+            .flat_map(|peer| &peer.open)
             .filter(|(_, connection)| {
                 ConnectionGater::ip_from_addr(&connection.remote_addr)
                     .is_some_and(|ip| gate.check_ip(ip).is_err())
@@ -708,6 +731,31 @@ where
         }
     }
 
+    /// Closes the lowest-ranked settled peers once there are [`PeerLimits::hi`] of them, until
+    /// [`PeerLimits::lo`] remain, see [`PeerLimits`], then schedules the next trim.
+    fn trim_peers(&mut self) {
+        let now = Instant::now();
+        self.next_trim = now + TRIM_INTERVAL;
+        let gate = &self.swarm.behaviour().gate;
+        let candidates = self.connections.iter().map(|(peer_id, peer)| TrimCandidate {
+            peer_id: *peer_id,
+            first_established: peer.first_established,
+            dialed: peer.dialed,
+            protected: gate.is_protected_peer(peer_id),
+            score: self.peer_score(peer_id),
+        });
+        let trimmed = self.config.peer_limits.peers_to_trim(candidates, now);
+        if trimmed.is_empty() {
+            return;
+        }
+        debug!(target: "gossip", peers = trimmed.len(), "Trimming connected peers");
+        metrics::histogram!(crate::Metrics::PEERS_TRIMMED).record(trimmed.len() as f64);
+        for peer_id in trimmed {
+            debug!(target: "gossip", %peer_id, "Closing peer to trim the connected peers");
+            self.disconnect_peer(peer_id);
+        }
+    }
+
     /// Closes duplicate connections whose grace period has passed, so that both peers keep the
     /// same one, and schedules the next check for those still in theirs.
     ///
@@ -726,7 +774,8 @@ where
         let now = Instant::now();
         let mut pending = Vec::new();
         let mut duplicates = Vec::new();
-        for (peer_id, connections) in &self.connections {
+        for (peer_id, peer) in &self.connections {
+            let connections = &peer.open;
             let preferred_dialer = local_peer_id.min(*peer_id);
             if connections.len() < 2 ||
                 !connections.values().any(|connection| connection.dialer == preferred_dialer)
@@ -769,13 +818,14 @@ where
             Event::Gossipsub(e) => return self.handle_gossipsub_event(*e),
             Event::DuplicateConnectionsDue => self.close_duplicate_connections(),
             Event::StaticPeersDue => self.dial_static_peers(),
+            Event::TrimDue => self.trim_peers(),
             Event::SignerChanged => self.handler.update_signer(),
             Event::Ping(libp2p::ping::Event { peer, result, .. }) => {
                 trace!(target: "gossip", ?peer, ?result, "Ping received");
 
                 // If the peer is connected to gossip, record the connection duration.
-                if let Some(start_time) = self.peer_connection_start.get(&peer) {
-                    let _ping_duration = start_time.elapsed();
+                if let Some(connections) = self.connections.get(&peer) {
+                    let _ping_duration = connections.first_established.elapsed();
                     metrics::histogram!(crate::Metrics::GOSSIP_PEER_CONNECTION_DURATION_SECONDS)
                         .record(_ping_duration.as_secs_f64());
                 }
@@ -881,7 +931,13 @@ where
                 let established = Instant::now();
                 let remote_addr = endpoint.get_remote_address().clone();
                 let connection = PeerConnection { dialer, established, remote_addr };
-                self.connections.entry(peer_id).or_default().insert(connection_id, connection);
+                let peer = self.connections.entry(peer_id).or_insert_with(|| PeerConnections {
+                    first_established: established,
+                    dialed: false,
+                    open: HashMap::new(),
+                });
+                peer.dialed |= dialer != peer_id;
+                peer.open.insert(connection_id, connection);
                 if num_established.get() > 1 {
                     self.update_next_duplicate_check(
                         established + self.config.duplicate_connection_grace,
@@ -894,7 +950,6 @@ where
                     .increment(1);
                 metrics::gauge!(crate::Metrics::GOSSIP_PEER_COUNT).set(peer_count as f64);
 
-                self.peer_connection_start.entry(peer_id).or_insert_with(Instant::now);
                 self.reply_to_connects(&peer_id, Ok(()));
             }
             SwarmEvent::OutgoingConnectionError { peer_id: _peer_id, error, .. } => {
@@ -926,11 +981,8 @@ where
             SwarmEvent::ConnectionClosed {
                 peer_id, connection_id, num_established, cause, ..
             } => {
-                if let Some(connections) = self.connections.get_mut(&peer_id) {
-                    connections.remove(&connection_id);
-                    if connections.is_empty() {
-                        self.connections.remove(&peer_id);
-                    }
+                if let Some(peer) = self.connections.get_mut(&peer_id) {
+                    peer.open.remove(&connection_id);
                 }
                 metrics::counter!(crate::Metrics::GOSSIPSUB_CONNECTION, "type" => "closed")
                     .increment(1);
@@ -952,8 +1004,8 @@ where
                 metrics::gauge!(crate::Metrics::GOSSIP_PEER_COUNT).set(peer_count as f64);
 
                 // Record the total connection duration.
-                if let Some(start_time) = self.peer_connection_start.remove(&peer_id) {
-                    let _peer_duration = start_time.elapsed();
+                if let Some(connections) = self.connections.remove(&peer_id) {
+                    let _peer_duration = connections.first_established.elapsed();
                     metrics::histogram!(crate::Metrics::GOSSIP_PEER_CONNECTION_DURATION_SECONDS)
                         .record(_peer_duration.as_secs_f64());
                 }

@@ -13,6 +13,7 @@ mod reached;
 mod signer;
 mod start;
 mod static_peers;
+mod trim;
 
 /// Polls both drivers' swarms until `done` holds for them, for at most 10 seconds.
 async fn poll_until(

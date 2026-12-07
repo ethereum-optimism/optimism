@@ -34,7 +34,7 @@ async fn test_crossing_dials_keep_one_connection() {
     let preferred_dialer = peer_1.min(peer_2);
     for (driver, peer) in [(&driver_1, peer_2), (&driver_2, peer_1)] {
         let dialers: Vec<_> =
-            driver.connections[&peer].values().map(|connection| connection.dialer).collect();
+            driver.connections[&peer].open.values().map(|connection| connection.dialer).collect();
         assert_eq!(dialers, vec![preferred_dialer]);
     }
 }

@@ -69,6 +69,11 @@ impl Metrics {
     /// `op_node_default_p2p_accepts`, by whether it allowed them.
     pub const INBOUND_CONNECTIONS_REFUSED: &str = "kona_node_gossip_inbound_connections_refused";
 
+    /// Identifier for the histogram of how many peers each trim closed, see
+    /// [`PeerLimits`](crate::PeerLimits). Recorded only for trims that close peers, so its count
+    /// is the number of those trims, and its sum the peers they closed.
+    pub const PEERS_TRIMMED: &str = "kona_node_gossip_peers_trimmed";
+
     /// Identifier for the counter that tracks inbound frames the gossipsub `message_id` function
     /// could not decompress within the gossip size bound.
     ///
@@ -144,6 +149,10 @@ impl Metrics {
         metrics::describe_counter!(
             Self::INVALID_MESSAGE,
             "Number of inbound gossip messages the block handler rejected before block validation, by reason"
+        );
+        metrics::describe_histogram!(
+            Self::PEERS_TRIMMED,
+            "Number of peers each trim closed, for trims that closed any"
         );
         metrics::describe_counter!(
             Self::MESSAGE_ID_INVALID_SNAPPY,
