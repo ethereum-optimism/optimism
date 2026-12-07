@@ -464,6 +464,7 @@ impl Discv5Driver {
             // count as reached since, see `forward_saved`.
             store.cap_evidence(started_at);
             let bootnodes = self.bootnodes.or_built_in(chain_id);
+            let bootnode_count = bootnodes.len();
             let ours =
                 Self::bootstrap_peers(&mut store, bootnodes, chain_id, &filter, &self.disc).await;
 
@@ -478,6 +479,11 @@ impl Discv5Driver {
             // The saved records seed the table at the first store interval, right after.
             let enrs = self.disc.table_entries_enr();
             info!(target: "discovery", "Discv5 started with {} ENRs from its bootnodes", enrs.len());
+            // Without bootnodes, an empty start is expected, as for the first node of a new
+            // network, which others bootstrap from.
+            if enrs.is_empty() && store.is_empty() && bootnode_count > 0 {
+                warn!(target: "discovery", bootnodes = bootnode_count, "Discovery has no node to start from: none of its bootnodes is in its table, and its bootstore is empty");
+            }
 
             // Step 5: Hand gossip the bootnodes of our chain, once. Gossip redials one only once
             // it has reached it, and one that doesn't answer discovery, as a bootnode that runs
