@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,4 +85,61 @@ func TestCachingReceiptsProvider_FailedFetchReleasesLock(t *testing.T) {
 	require.ErrorContains(t, err, "fetch failed")
 	require.Empty(t, rp.fetching, "a failed fetch must not leave its per-block lock behind")
 	mrp.AssertExpectations(t)
+}
+
+// gatedReceiptsProvider fails every fetch, holding call n until gates[n-1] is closed.
+type gatedReceiptsProvider struct {
+	calls atomic.Int32
+	gates []chan struct{}
+}
+
+func (p *gatedReceiptsProvider) FetchReceipts(context.Context, eth.BlockInfo, []common.Hash) (optypes.Receipts, error) {
+	<-p.gates[p.calls.Add(1)-1]
+	return nil, errors.New("temporarily unavailable")
+}
+
+func TestCachingReceiptsProvider_FailedFetchDoesNotOverlapWaiters(t *testing.T) {
+	block, _ := randomRpcBlockAndReceipts(rand.New(rand.NewSource(69)), 1)
+	bInfo, _, _ := block.Info(true, true)
+	inner := &gatedReceiptsProvider{gates: []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}}
+	close(inner.gates[2])
+	rp := NewCachingReceiptsProvider(inner, nil, 1)
+	users := func() int {
+		rp.fetchingMu.Lock()
+		defer rp.fetchingMu.Unlock()
+		if mu := rp.fetching[block.Hash]; mu != nil {
+			return mu.users
+		}
+		return 0
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	fetch := func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := rp.FetchReceipts(t.Context(), bInfo, nil)
+			errs <- err
+		}()
+	}
+
+	fetch() // A fetches
+	require.Eventually(t, func() bool { return inner.calls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	fetch() // B queues behind A
+	require.Eventually(t, func() bool { return users() == 2 }, 5*time.Second, time.Millisecond)
+	close(inner.gates[0]) // A fails, B fetches next
+	require.Eventually(t, func() bool { return inner.calls.Load() == 2 }, 5*time.Second, time.Millisecond)
+	fetch() // C arrives while B fetches
+	require.Never(t, func() bool { return inner.calls.Load() > 2 }, 100*time.Millisecond, time.Millisecond,
+		"a new caller fetched while a waiter's fetch was in flight")
+	close(inner.gates[1])
+	wg.Wait()
+
+	close(errs)
+	for err := range errs {
+		require.ErrorContains(t, err, "temporarily unavailable")
+	}
+	require.EqualValues(t, 3, inner.calls.Load())
+	require.Empty(t, rp.fetching)
 }
