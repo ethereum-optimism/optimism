@@ -95,3 +95,52 @@ async fn test_a_peer_that_disconnects_frees_its_slot() {
     let refusal = inbound_refusal(&mut hub, &mut other).await;
     assert!(refusal.is_none(), "{refusal:?}");
 }
+
+/// At `hi` 1, with one unprotected peer that dialed in, a peer the hub dialed that dials back is
+/// refused, and stays connected through the hub's own connection.
+#[tokio::test]
+async fn test_a_peer_we_dialed_counts_as_new_when_it_dials_in() {
+    let (mut hub, _peer) = hub_with_one_inbound_peer().await;
+    let mut other = memory_driver().start().await.expect("listen");
+    hub.dial_multiaddr(other.peer_addr()).expect("dial");
+    poll_until_connected(&mut hub, &mut other).await;
+
+    // `dial_peer` refuses a connected peer, so through the swarm.
+    let opts = DialOpts::peer_id(*hub.local_peer_id())
+        .addresses(vec![hub.peer_addr().into()])
+        .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+        .allocate_new_port()
+        .build();
+    other.swarm.dial(opts).expect("dial");
+    let refusal = incoming_refusal(&mut hub, &mut other).await;
+
+    assert!(matches!(refusal, DialError::InboundPeerLimit { limit: 1 }), "{refusal:?}");
+    assert!(hub.is_connected(other.local_peer_id()));
+}
+
+/// Polls both drivers until `listener` refuses an inbound connection, and returns the refusal.
+async fn incoming_refusal(
+    listener: &mut GossipDriver<ConnectionGater>,
+    dialer: &mut GossipDriver<ConnectionGater>,
+) -> DialError {
+    let poll = async {
+        loop {
+            tokio::select! {
+                Some(event) = listener.next() => {
+                    let refusal = match &event {
+                        SwarmEvent::IncomingConnectionError {
+                            error: ListenError::Denied { cause }, ..
+                        } => cause.downcast_ref::<DialError>().cloned(),
+                        _ => None,
+                    };
+                    listener.handle_event(event);
+                    if let Some(refusal) = refusal {
+                        return refusal;
+                    }
+                }
+                Some(event) = dialer.next() => { dialer.handle_event(event); }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), poll).await.expect("refused")
+}

@@ -23,8 +23,8 @@
 //!
 //! - before its handshake, while `hi` handshakes are running, whatever the peer, which isn't known
 //!   yet;
-//! - after it, from an unprotected peer that isn't connected yet, while `hi` unprotected peers have
-//!   an inbound connection open.
+//! - after it, from an unprotected peer without an inbound connection open, while `hi` unprotected
+//!   peers have one.
 //!
 //! So peers that dial in can't take more than `hi` slots, a stream of fresh ones included, which
 //! the trim leaves alone while they are in grace. The node's own dials are never refused for it.

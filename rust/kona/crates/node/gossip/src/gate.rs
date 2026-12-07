@@ -301,10 +301,11 @@ impl NetworkBehaviour for Behaviour {
     /// Also checks the remote IP address again: the pending check ran before the handshake, and
     /// the address or its subnet may have been blocked while the handshake ran.
     ///
-    /// Then refuses an unprotected peer that isn't connected yet if the most unprotected peers
-    /// with an inbound connection the gate allows have one already, `hi`, see [`PeerLimits`]. A
-    /// connected peer's next connection isn't refused, and isn't counted again: a peer we dialed
-    /// that dials us too counts until one of the two is closed as a duplicate.
+    /// Then refuses an unprotected peer without an inbound connection open if the most
+    /// unprotected peers with one the gate allows have one already, `hi`, see [`PeerLimits`]. A
+    /// peer counts once, however many inbound connections it has, so its next one is let in. A
+    /// peer connected only through our dial counts as new: at the limit its connection is
+    /// refused, and ours, which a duplicate would have competed with, stays open.
     ///
     /// Either way, its handshake no longer counts.
     fn handle_established_inbound_connection(
@@ -423,10 +424,10 @@ impl Inbound {
         self.pending.remove(connection_id);
     }
 
-    /// Returns why a new inbound connection from `peer` is refused: it is unprotected, isn't
-    /// connected yet, and `max` unprotected peers have an inbound connection open already.
+    /// Returns why a new inbound connection from `peer` is refused: it is unprotected, has no
+    /// inbound connection open yet, and `max` unprotected peers have one already.
     fn check_peer(&self, peer: &PeerId, protected: &HashSet<PeerId>) -> Result<(), DialError> {
-        if protected.contains(peer) || self.connected_peers.contains_key(peer) {
+        if protected.contains(peer) || self.connected_peers.get(peer).is_some_and(|n| *n > 0) {
             return Ok(());
         }
         let inbound_peers = self
@@ -726,13 +727,13 @@ mod tests {
     }
 
     /// At `max_inbound` 1, with one unprotected peer that dialed in, a new unprotected peer is
-    /// refused once its handshake completes. A protected peer, and a peer already connected, in
-    /// either direction, are let in.
+    /// refused once its handshake completes, and so is a peer connected only through our dial. A
+    /// protected peer, and the peer that dialed in, are let in.
     #[rstest]
     #[case::new_peer(Peer::New, Some("inbound_peers"))]
     #[case::protected_peer(Peer::Protected, None)]
     #[case::connected_peer(Peer::DialedIn, None)]
-    #[case::peer_we_dialed(Peer::WeDialed, None)]
+    #[case::peer_we_dialed(Peer::WeDialed, Some("inbound_peers"))]
     fn test_inbound_peers_are_capped(#[case] kind: Peer, #[case] refusal: Option<&str>) {
         let mut gate = Behaviour::default().with_max_inbound(1);
         let dialed_in = PeerId::random();
