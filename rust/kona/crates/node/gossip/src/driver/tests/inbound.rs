@@ -6,17 +6,15 @@ use libp2p::core::{
     transport::{DialOpts as TransportDialOpts, MemoryTransport, PortUse},
 };
 
-/// At `hi` 1, a connection that never starts its handshake holds the only slot: a peer that dials
-/// meanwhile is refused before its handshake. Once that connection closes, the peer connects.
+/// At `hi` 1, a connection that never completes its handshake holds the only slot: a peer that
+/// dials meanwhile is refused before its handshake. Once that connection closes, the peer connects.
 #[tokio::test]
 async fn test_a_stalled_handshake_holds_the_only_slot() {
-    let limits = PeerLimits::new(1, 1, Duration::from_secs(30)).expect("valid limits");
-    let builder = memory_driver_builder().with_peer_limits(limits);
-    let mut hub = builder.build().expect("build").start().await.expect("listen");
+    let mut hub = hub_at_hi_one().await;
     let mut peer = memory_driver().start().await.expect("listen");
     let hub_addr = Multiaddr::from(hub.peer_addr());
 
-    // A bare memory connection, without the upgrades, so its handshake never starts.
+    // A bare memory connection, without the upgrades, so it never answers the hub's handshake.
     let opts = TransportDialOpts { role: Endpoint::Dialer, port_use: PortUse::New };
     let stalled = MemoryTransport::default().dial(hub_addr.clone(), opts).expect("dial");
     let stalled = stalled.await.expect("connected");
@@ -28,16 +26,17 @@ async fn test_a_stalled_handshake_holds_the_only_slot() {
     drop(stalled);
     let failed = async {
         loop {
-            let Some(event) = hub.next().await else { continue };
-            let failed = match &event {
-                SwarmEvent::IncomingConnectionError { error, .. } => {
-                    !matches!(error, ListenError::Denied { .. })
+            if let Some(event) = hub.next().await {
+                let failed = match &event {
+                    SwarmEvent::IncomingConnectionError { error, .. } => {
+                        !matches!(error, ListenError::Denied { .. })
+                    }
+                    _ => false,
+                };
+                hub.handle_event(event);
+                if failed {
+                    break;
                 }
-                _ => false,
-            };
-            hub.handle_event(event);
-            if failed {
-                break;
             }
         }
     };
@@ -46,19 +45,6 @@ async fn test_a_stalled_handshake_holds_the_only_slot() {
     peer.dial_multiaddr(hub_addr).expect("dial");
     let refusal = inbound_refusal(&mut hub, &mut peer).await;
     assert!(refusal.is_none(), "{refusal:?}");
-}
-
-/// A hub at `hi` 1, and a peer connected to it that dialed in.
-async fn hub_with_one_inbound_peer()
--> (GossipDriver<ConnectionGater>, GossipDriver<ConnectionGater>) {
-    let limits = PeerLimits::new(1, 1, Duration::from_secs(30)).expect("valid limits");
-    let builder = memory_driver_builder().with_peer_limits(limits);
-    let mut hub = builder.build().expect("build").start().await.expect("listen");
-    let mut peer = memory_driver().start().await.expect("listen");
-    peer.dial_multiaddr(hub.peer_addr()).expect("dial");
-    let refusal = inbound_refusal(&mut hub, &mut peer).await;
-    assert!(refusal.is_none(), "{refusal:?}");
-    (hub, peer)
 }
 
 /// At `hi` 1, with one unprotected peer that dialed in, a new one is refused once its handshake
@@ -105,13 +91,7 @@ async fn test_a_peer_we_dialed_counts_as_new_when_it_dials_in() {
     hub.dial_multiaddr(other.peer_addr()).expect("dial");
     poll_until_connected(&mut hub, &mut other).await;
 
-    // `dial_peer` refuses a connected peer, so through the swarm.
-    let opts = DialOpts::peer_id(*hub.local_peer_id())
-        .addresses(vec![hub.peer_addr().into()])
-        .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
-        .allocate_new_port()
-        .build();
-    other.swarm.dial(opts).expect("dial");
+    dial_again(&mut other, &hub);
     let refusal = incoming_refusal(&mut hub, &mut other).await;
 
     assert!(matches!(refusal, DialError::InboundPeerLimit { limit: 1 }), "{refusal:?}");
@@ -122,19 +102,9 @@ async fn test_a_peer_we_dialed_counts_as_new_when_it_dials_in() {
 #[tokio::test]
 async fn test_a_peer_may_dial_in_twice() {
     let (mut hub, mut peer) = hub_with_one_inbound_peer().await;
-    let hub_id = *hub.local_peer_id();
-    let dial_again = |peer: &mut GossipDriver<ConnectionGater>,
-                      hub: &GossipDriver<ConnectionGater>| {
-        let opts = DialOpts::peer_id(hub_id)
-            .addresses(vec![hub.peer_addr().into()])
-            .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
-            .allocate_new_port()
-            .build();
-        peer.swarm.dial(opts).expect("dial");
-    };
+    let peer_id = *peer.local_peer_id();
 
     dial_again(&mut peer, &hub);
-    let peer_id = *peer.local_peer_id();
     poll_until(&mut hub, &mut peer, |hub, _| hub.connections[&peer_id].open.len() == 2).await;
     dial_again(&mut peer, &hub);
     let refusal = incoming_refusal(&mut hub, &mut peer).await;
@@ -143,6 +113,38 @@ async fn test_a_peer_may_dial_in_twice() {
         matches!(refusal, DialError::InboundConnectionsPerPeerLimit { limit: 2, .. }),
         "{refusal:?}"
     );
+}
+
+/// A hub at `hi` 1.
+async fn hub_at_hi_one() -> GossipDriver<ConnectionGater> {
+    let limits = PeerLimits::new(1, 1, Duration::from_secs(30)).expect("valid limits");
+    let builder = memory_driver_builder().with_peer_limits(limits);
+    builder.build().expect("build").start().await.expect("listen")
+}
+
+/// A hub at `hi` 1, and a peer connected to it that dialed in.
+async fn hub_with_one_inbound_peer()
+-> (GossipDriver<ConnectionGater>, GossipDriver<ConnectionGater>) {
+    let mut hub = hub_at_hi_one().await;
+    let mut peer = memory_driver().start().await.expect("listen");
+    peer.dial_multiaddr(hub.peer_addr()).expect("dial");
+    let refusal = inbound_refusal(&mut hub, &mut peer).await;
+    assert!(refusal.is_none(), "{refusal:?}");
+    (hub, peer)
+}
+
+/// Has `dialer` dial `listener` though they are connected, through the swarm, as `dial_peer`
+/// refuses a connected peer.
+fn dial_again(
+    dialer: &mut GossipDriver<ConnectionGater>,
+    listener: &GossipDriver<ConnectionGater>,
+) {
+    let opts = DialOpts::peer_id(*listener.local_peer_id())
+        .addresses(vec![listener.peer_addr().into()])
+        .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+        .allocate_new_port()
+        .build();
+    dialer.swarm.dial(opts).expect("dial");
 }
 
 /// Polls both drivers until `listener` refuses an inbound connection, and returns the refusal.

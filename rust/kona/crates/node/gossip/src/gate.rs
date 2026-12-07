@@ -649,13 +649,13 @@ mod tests {
     })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
-        #[case] block: fn(&mut Behaviour, PeerId),
+        #[case] refuse: fn(&mut Behaviour, PeerId),
     ) {
         let peer = PeerId::random();
         let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
         let remote: Multiaddr = "/ip4/10.0.0.1/tcp/40000".parse().unwrap();
         let mut gate = Behaviour::default();
-        block(&mut gate, peer);
+        refuse(&mut gate, peer);
 
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
@@ -695,31 +695,29 @@ mod tests {
     /// A handshake that completes, whether the gate then lets the connection in or not, or that
     /// fails, frees its slot.
     #[rstest]
-    #[case::established(false, false)]
-    #[case::established_and_refused(true, false)]
-    #[case::failed(false, true)]
-    fn test_a_finished_handshake_frees_its_slot(#[case] blocked: bool, #[case] failed: bool) {
+    #[case::established(|gate: &mut Behaviour, id: usize| {
+        established_inbound(gate, PeerId::random(), id).expect("let in");
+    })]
+    #[case::established_and_refused(|gate: &mut Behaviour, id: usize| {
+        let peer = PeerId::random();
+        gate.block_peer(peer);
+        established_inbound(gate, peer, id).expect_err("refused");
+    })]
+    #[case::failed(|gate: &mut Behaviour, id: usize| {
+        let (local, remote) = memory_addrs();
+        gate.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
+            local_addr: &local,
+            send_back_addr: &remote,
+            error: &ListenError::Aborted,
+            connection_id: ConnectionId::new_unchecked(id),
+            peer_id: None,
+        }));
+    })]
+    fn test_a_finished_handshake_frees_its_slot(#[case] finish: fn(&mut Behaviour, usize)) {
         let mut gate = Behaviour::default().with_max_inbound(1);
         pending(&mut gate, 0).expect("the first handshake is let in");
-        let peer = PeerId::random();
-        if blocked {
-            gate.block_peer(peer);
-        }
 
-        let (local, remote) = memory_addrs();
-        let id = ConnectionId::new_unchecked(0);
-        if failed {
-            gate.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
-                local_addr: &local,
-                send_back_addr: &remote,
-                error: &ListenError::Aborted,
-                connection_id: id,
-                peer_id: None,
-            }));
-        } else {
-            let established = gate.handle_established_inbound_connection(id, peer, &local, &remote);
-            assert_eq!(established.is_err(), blocked);
-        }
+        finish(&mut gate, 0);
 
         assert!(pending(&mut gate, 1).is_ok());
     }
@@ -737,43 +735,35 @@ mod tests {
         assert!(pending(&mut gate, 1).is_ok());
     }
 
-    /// A peer the gate already has connections with, as the hub at `max_inbound` 1 sees it.
-    #[derive(Debug, Clone, Copy)]
-    enum Peer {
-        New,
-        Protected,
-        DialedIn,
-        WeDialed,
-    }
-
     /// At `max_inbound` 1, with one unprotected peer that dialed in, a new unprotected peer is
     /// refused once its handshake completes, and so is a peer connected only through our dial. A
-    /// protected peer, and the peer that dialed in, are let in.
+    /// protected peer, and the peer that dialed in, are let in. Each case returns the peer that
+    /// dials, given the one that dialed in.
     #[rstest]
-    #[case::new_peer(Peer::New, Some("inbound_peers"))]
-    #[case::protected_peer(Peer::Protected, None)]
-    #[case::connected_peer(Peer::DialedIn, None)]
-    #[case::peer_we_dialed(Peer::WeDialed, Some("inbound_peers"))]
-    fn test_inbound_peers_are_capped(#[case] kind: Peer, #[case] refusal: Option<&str>) {
+    #[case::new_peer(|_: &mut Behaviour, _: PeerId| PeerId::random(), Err("inbound_peers"))]
+    #[case::protected_peer(|gate: &mut Behaviour, _: PeerId| {
+        let peer = PeerId::random();
+        gate.protect_peer(peer);
+        peer
+    }, Ok(()))]
+    #[case::peer_that_dialed_in(|_: &mut Behaviour, dialed_in: PeerId| dialed_in, Ok(()))]
+    #[case::peer_we_dialed(|gate: &mut Behaviour, _: PeerId| {
+        let peer = PeerId::random();
+        establish(gate, peer, 1, false);
+        peer
+    }, Err("inbound_peers"))]
+    fn test_inbound_peers_are_capped(
+        #[case] dialer: fn(&mut Behaviour, PeerId) -> PeerId,
+        #[case] expected: Result<(), &str>,
+    ) {
         let mut gate = Behaviour::default().with_max_inbound(1);
         let dialed_in = PeerId::random();
         establish(&mut gate, dialed_in, 0, true);
-        let peer = match kind {
-            Peer::DialedIn => dialed_in,
-            Peer::New | Peer::Protected | Peer::WeDialed => PeerId::random(),
-        };
-        match kind {
-            Peer::Protected => gate.protect_peer(peer),
-            Peer::WeDialed => establish(&mut gate, peer, 1, false),
-            Peer::New | Peer::DialedIn => {}
-        }
+        let peer = dialer(&mut gate, dialed_in);
 
-        let refused = established_inbound(&mut gate, peer, 2).err();
+        let result = established_inbound(&mut gate, peer, 2);
 
-        assert_eq!(refused.as_ref().map(DialError::reason), refusal);
-        if let Some(refused) = refused {
-            assert!(matches!(refused, DialError::InboundPeerLimit { limit: 1 }), "{refused:?}");
-        }
+        assert_eq!(result.map_err(|refusal| refusal.reason()), expected);
     }
 
     /// Protected peers that dialed in aren't counted toward the inbound peers.
@@ -789,24 +779,32 @@ mod tests {
         assert!(established_inbound(&mut gate, PeerId::random(), 2).is_ok());
     }
 
-    /// A peer stops counting toward the inbound peers once its last inbound connection closes,
-    /// even if one we dialed stays open; not while another inbound one does.
+    /// A peer that dialed in, with connection 0, stops counting toward the inbound peers once its
+    /// last inbound connection closes, even if one we dialed stays open; not while another inbound
+    /// one does, nor when only ours closes.
     #[rstest]
-    #[case::last_connection(None, true)]
-    #[case::ours_left_open(Some(false), true)]
-    #[case::another_inbound_left_open(Some(true), false)]
+    #[case::last_connection(|gate: &mut Behaviour, peer: PeerId| close(gate, peer, 0, true, 0), true)]
+    #[case::ours_left_open(|gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, false);
+        close(gate, peer, 0, true, 1);
+    }, true)]
+    #[case::another_inbound_left_open(|gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, true);
+        close(gate, peer, 0, true, 1);
+    }, false)]
+    #[case::ours_closed(|gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, false);
+        close(gate, peer, 1, false, 1);
+    }, false)]
     fn test_a_closed_inbound_connection_frees_its_slot(
-        #[case] other: Option<bool>,
+        #[case] connections: fn(&mut Behaviour, PeerId),
         #[case] freed: bool,
     ) {
         let mut gate = Behaviour::default().with_max_inbound(1);
         let peer = PeerId::random();
         establish(&mut gate, peer, 0, true);
-        if let Some(inbound) = other {
-            establish(&mut gate, peer, 1, inbound);
-        }
 
-        close(&mut gate, peer, 0, true, usize::from(other.is_some()));
+        connections(&mut gate, peer);
 
         assert_eq!(established_inbound(&mut gate, PeerId::random(), 2).is_ok(), freed);
     }
@@ -814,21 +812,24 @@ mod tests {
     /// A peer with two inbound connections open is refused a third, protected or not. A
     /// connection we dialed doesn't count.
     #[rstest]
-    #[case::two_inbound(true, false, Err("inbound_connections_per_peer"))]
-    #[case::two_inbound_protected(true, true, Err("inbound_connections_per_peer"))]
-    #[case::one_inbound_and_ours(false, false, Ok(()))]
+    #[case::two_inbound(|gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, true);
+    }, Err("inbound_connections_per_peer"))]
+    #[case::two_inbound_protected(|gate: &mut Behaviour, peer: PeerId| {
+        gate.protect_peer(peer);
+        establish(gate, peer, 1, true);
+    }, Err("inbound_connections_per_peer"))]
+    #[case::one_inbound_and_ours(|gate: &mut Behaviour, peer: PeerId| {
+        establish(gate, peer, 1, false);
+    }, Ok(()))]
     fn test_inbound_connections_per_peer_are_capped(
-        #[case] second_inbound: bool,
-        #[case] protected: bool,
+        #[case] connections: fn(&mut Behaviour, PeerId),
         #[case] expected: Result<(), &str>,
     ) {
         let mut gate = Behaviour::default();
         let peer = PeerId::random();
-        if protected {
-            gate.protect_peer(peer);
-        }
         establish(&mut gate, peer, 0, true);
-        establish(&mut gate, peer, 1, second_inbound);
+        connections(&mut gate, peer);
 
         let result = established_inbound(&mut gate, peer, 2);
 
