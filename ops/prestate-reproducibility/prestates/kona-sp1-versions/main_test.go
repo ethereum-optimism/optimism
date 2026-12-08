@@ -92,7 +92,7 @@ hash = "` + goodHash + `"
 }
 
 func TestKonaSP1TagSelectionRejectsInvalid(t *testing.T) {
-	for _, tag := range []string{"kona-sp1-program/v../1.0.0", "kona-client/v1.0.0", "kona-sp1-program/1.0.0"} {
+	for _, tag := range []string{"kona-sp1-program/v../1.0.0", "kona-client/v1.0.0", "kona-sp1-program/1.0.0", "kona-sp1-program/v1.1.0-rc.01"} {
 		t.Run(tag, func(t *testing.T) {
 			_, err := selectKonaSP1Versions(nil, []string{tag})
 			require.Error(t, err)

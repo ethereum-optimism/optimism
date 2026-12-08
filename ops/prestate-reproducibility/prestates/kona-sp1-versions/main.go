@@ -83,7 +83,7 @@ func selectKonaSP1Versions(data []byte, tags []string) ([]string, error) {
 	}
 	for _, tag := range tags {
 		version, ok := strings.CutPrefix(tag, tagPrefix)
-		if !ok || !versionPattern.MatchString(version) {
+		if !ok || !versionPattern.MatchString(version) || !semver.IsValid("v"+version) {
 			return nil, fmt.Errorf("invalid kona-sp1-program tag %q", tag)
 		}
 		if semver.Compare("v"+version, "v"+firstRegisteredTag) >= 0 {
