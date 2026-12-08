@@ -110,7 +110,7 @@ pub struct Behaviour {
     protected_peers: HashSet<PeerId>,
     /// The inbound handshakes running, and the connected peers.
     inbound: Inbound,
-    /// The unprotected peers per subnet, connected or being dialed.
+    /// The peers counted per subnet, see [`Subnets`].
     subnets: Subnets,
 }
 
@@ -335,9 +335,9 @@ impl NetworkBehaviour for Behaviour {
     /// refused, and ours, which a duplicate would have competed with, stays open. Any peer,
     /// protected or not, is refused an inbound connection beyond its second.
     ///
-    /// Last, refuses a new unprotected peer from a subnet that has as many unprotected peers as
-    /// [`PeersPerSubnet`] allows, connected or being dialed, and counts it otherwise. A peer
-    /// already counted, connected or being dialed, is let in.
+    /// Last, refuses a new unprotected peer from a subnet that has as many counted peers as
+    /// [`PeersPerSubnet`] allows, and counts it otherwise. A peer counted already, by a connection
+    /// or dial the gate let in while it was unprotected, is let in.
     ///
     /// Either way, its handshake no longer counts.
     fn handle_established_inbound_connection(
@@ -549,8 +549,11 @@ impl Inbound {
     }
 }
 
-/// The unprotected peers the gate counts per subnet, see [`PeersPerSubnet`]: those connected, and
-/// those our dials in flight are for.
+/// The peers the gate counts per subnet, see [`PeersPerSubnet`]: each peer it let in unprotected,
+/// by an inbound connection or a dial, until the peer has neither a connection open nor a dial in
+/// flight, or is protected. A connected peer isn't counted if it was unprotected since, or if the
+/// gate counted none of its connections: those at non-public addresses, or dials without a peer
+/// ID.
 #[derive(Debug, Clone, Default)]
 struct Subnets {
     /// The unprotected peers per subnet.
