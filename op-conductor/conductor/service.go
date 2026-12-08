@@ -419,12 +419,13 @@ type OpConductor struct {
 	cons consensus.Consensus
 	hmon health.HealthMonitor
 
-	leader         atomic.Bool
-	leaderOverride atomic.Bool
-	seqActive      atomic.Bool
-	healthy        atomic.Bool
-	hcerr          error // error from health check
-	prevState      *state
+	leader            atomic.Bool
+	leaderOverride    atomic.Bool
+	seqActive         atomic.Bool
+	healthy           atomic.Bool
+	hcerr             error // error from health check
+	prevState         *state
+	noTransferTargets bool // Owned by the control loop.
 
 	healthCheckObserved atomic.Bool
 
@@ -695,7 +696,7 @@ func (oc *OpConductor) DemoteVoter(_ context.Context, id string, version uint64)
 
 // TransferLeader transfers leadership to another server.
 func (oc *OpConductor) TransferLeader(ctx context.Context) error {
-	return oc.executeTransfer(ctx)
+	return oc.executeTransfer(ctx, false)
 }
 
 // TransferLeaderToServer transfers leadership to a specific server.
@@ -726,6 +727,7 @@ func (oc *OpConductor) LatestUnsafePayload(_ context.Context) (*eth.ExecutionPay
 func (oc *OpConductor) loop() {
 	defer oc.wg.Done()
 	defer oc.stopPolicyTicker()
+	defer oc.setNoTransferTargets(false)
 
 	for {
 		startTime := time.Now()
@@ -760,6 +762,7 @@ func (oc *OpConductor) loopAction() {
 		}
 	case <-oc.pauseCh:
 		oc.paused.Store(true)
+		oc.setNoTransferTargets(false)
 		oc.pauseDoneCh <- struct{}{}
 	case <-oc.resumeCh:
 		oc.paused.Store(false)
@@ -787,6 +790,9 @@ func (oc *OpConductor) handleLeaderUpdate(leader bool) {
 	oc.log.Info("Leadership status changed", "server", oc.cons.ServerID(), "leader", leader)
 
 	wasLeader := oc.leader.Swap(leader)
+	if !leader {
+		oc.setNoTransferTargets(false)
+	}
 	if oc.leadershipPolicy != nil {
 		switch {
 		case !leader:
@@ -816,7 +822,9 @@ func (oc *OpConductor) handleHealthUpdate(hcerr error) {
 		oc.metrics.RecordRaftUnsafeHead(uint64(unsafe.ExecutionPayload.BlockNumber))
 	}
 	healthy := hcerr == nil
-	if !healthy {
+	if healthy {
+		oc.setNoTransferTargets(false)
+	} else {
 		oc.log.Error("Sequencer is unhealthy", "server", oc.cons.ServerID(), "err", hcerr)
 		// always queue an action if it's unhealthy, it could be an no-op in the handler.
 		oc.queueAction()
@@ -891,25 +899,7 @@ func (oc *OpConductor) action() {
 			break
 		}
 
-		// 2. we're here because an healthy leader became unhealthy itself
-		//    then we should try to stop sequencing locally and transfer leadership.
-		var result error
-		// Try to stop sequencer first, but since sequencer is not healthy, we may not be able to stop it.
-		// In this case, it's fine to continue to try to transfer leadership to another server. This is safe because
-		// 1. if leadership transfer succeeded, then we'll retry and enter case !status.leader && status.healthy && status.active, which will try to stop sequencer.
-		// 2. even if the retry continues to fail and current server stays in active sequencing mode, it would be safe because our hook in op-node will prevent it from committing any new blocks to the network via p2p (if it's not leader any more)
-		if e := oc.stopSequencer(); e != nil {
-			result = errors.Join(result, e)
-		}
-		// try to transfer leadership to another server despite if sequencer is stopped or not. There are 4 scenarios here:
-		// 1. [sequencer stopped, leadership transfer succeeded] which is the happy case and we handed over sequencing to another server.
-		// 2. [sequencer stopped, leadership transfer failed] we'll enter into case status.leader && !status.healthy && !status.active and retry transfer leadership.
-		// 3. [sequencer active, leadership transfer succeeded] we'll enter into case !status.leader && status.healthy && status.active and retry stop sequencer.
-		// 4. [sequencer active, leadership transfer failed] we're in the same state and will retry here again.
-		if e := oc.transferLeader(); e != nil {
-			result = errors.Join(result, e)
-		}
-		err = result
+		err = oc.stopAndTransfer()
 	case status.leader && status.healthy && !status.active:
 		// start sequencer
 		err = oc.startSequencer()
@@ -936,12 +926,41 @@ func (oc *OpConductor) action() {
 	}
 }
 
+// stopAndTransfer stops sequencing for a health-driven handoff after a
+// configured strategy supplies candidates or enables Raft fallback. Default
+// Raft chooses its target in the transfer call, after the stop.
+func (oc *OpConductor) stopAndTransfer() error {
+	if oc.transferStrategy == nil {
+		stopErr := oc.stopSequencer()
+		return errors.Join(stopErr, oc.transferLeader())
+	}
+
+	selection, err := oc.selectTransferTargets(oc.shutdownCtx)
+	if err != nil {
+		return err
+	}
+	if len(selection.Targets) == 0 && !selection.AllowRaftFallback {
+		oc.reportNoTransferTargets("no leadership transfer targets selected, keeping sequencer active")
+		return nil
+	}
+	oc.setNoTransferTargets(false)
+
+	// Raft fences payload commits after leadership changes, even if stopping fails.
+	stopErr := oc.stopSequencer()
+	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
+	transferErr := oc.recordTransferResult(oc.executeTransferTargets(selection, false))
+	return errors.Join(stopErr, transferErr)
+}
+
 // transferLeader tries to transfer leadership to another server.
 func (oc *OpConductor) transferLeader() error {
 	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
-	err := oc.executeTransfer(oc.shutdownCtx)
+	return oc.executeTransfer(oc.shutdownCtx, true)
+}
+
+func (oc *OpConductor) recordTransferResult(err error) error {
 	if errors.Is(err, errNoTransferTargets) {
-		oc.log.Debug("no leadership transfer targets selected, skipping")
+		oc.reportNoTransferTargets("no leadership transfer targets selected, skipping")
 		return nil
 	}
 	oc.metrics.RecordLeaderTransfer(err == nil)
@@ -961,16 +980,42 @@ func (oc *OpConductor) transferLeader() error {
 	}
 }
 
-func (oc *OpConductor) executeTransfer(ctx context.Context) error {
+func (oc *OpConductor) reportNoTransferTargets(message string) {
+	if oc.noTransferTargets {
+		oc.log.Debug(message)
+		return
+	}
+	oc.setNoTransferTargets(true)
+	oc.log.Warn(message)
+}
+
+func (oc *OpConductor) setNoTransferTargets(blocked bool) {
+	if oc.noTransferTargets == blocked {
+		return
+	}
+	oc.noTransferTargets = blocked
+	oc.metrics.RecordNoTransferTargets(blocked)
+}
+
+func (oc *OpConductor) executeTransfer(ctx context.Context, healthDriven bool) error {
+	var transferErr error
 	if oc.transferStrategy == nil {
-		return oc.cons.TransferLeader()
+		transferErr = oc.cons.TransferLeader()
+	} else {
+		selection, err := oc.selectTransferTargets(ctx)
+		if err != nil {
+			return err
+		}
+		if healthDriven && (len(selection.Targets) > 0 || selection.AllowRaftFallback) {
+			oc.setNoTransferTargets(false)
+		}
+		transferErr = oc.executeTransferTargets(selection, false)
 	}
 
-	selection, err := oc.selectTransferTargets(ctx)
-	if err != nil {
-		return err
+	if healthDriven {
+		return oc.recordTransferResult(transferErr)
 	}
-	return oc.executeTransferTargets(selection, false)
+	return transferErr
 }
 
 func (oc *OpConductor) executeTransferTargets(selection TransferTargets, policyHandoff bool) error {

@@ -15,6 +15,7 @@ type Metricer interface {
 	RecordUp()
 	RecordStateChange(leader bool, healthy bool, active bool)
 	RecordLeaderTransfer(success bool)
+	RecordNoTransferTargets(blocked bool)
 	RecordStartSequencer(success bool)
 	RecordStopSequencer(success bool)
 	RecordHealthCheck(success bool, err error)
@@ -38,6 +39,7 @@ type Metrics struct {
 
 	healthChecks                  *prometheus.CounterVec
 	leaderTransfers               *prometheus.CounterVec
+	noTransferTargets             prometheus.Gauge
 	sequencerStarts               *prometheus.CounterVec
 	sequencerStops                *prometheus.CounterVec
 	stateChanges                  *prometheus.CounterVec
@@ -86,6 +88,11 @@ func NewMetrics() *Metrics {
 			Name:      "leader_transfers_count",
 			Help:      "Number of leader transfers",
 		}, []string{"success"}),
+		noTransferTargets: factory.NewGauge(prometheus.GaugeOpts{
+			Namespace: Namespace,
+			Name:      "unhealthy_leader_no_transfer_targets",
+			Help:      "1 when an unhealthy Raft leader's automatic handoff is blocked by a lack of transfer targets",
+		}),
 		sequencerStarts: factory.NewCounterVec(prometheus.CounterOpts{
 			Namespace: Namespace,
 			Name:      "sequencer_starts_count",
@@ -156,6 +163,15 @@ func (m *Metrics) RecordHealthCheck(success bool, err error) {
 // RecordLeaderTransfer increments the leaderTransfers counter.
 func (m *Metrics) RecordLeaderTransfer(success bool) {
 	m.leaderTransfers.WithLabelValues(strconv.FormatBool(success)).Inc()
+}
+
+// RecordNoTransferTargets records whether the unhealthy leader lacks a handoff target.
+func (m *Metrics) RecordNoTransferTargets(blocked bool) {
+	if blocked {
+		m.noTransferTargets.Set(1)
+	} else {
+		m.noTransferTargets.Set(0)
+	}
 }
 
 // RecordStateChange increments the stateChanges counter.
