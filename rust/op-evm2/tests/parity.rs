@@ -730,7 +730,9 @@ fn supply(scenario: &Scenario) -> Option<U256> {
     scenario.state.values().try_fold(added, |supply, account| supply.checked_add(account.balance))
 }
 
-/// Whether the engines are known to differ on `scenario`.
+/// Whether `op-revm` is known to panic on `scenario`: without the balance check it panics on a
+/// payment at the gas price that it cannot compute, where `op-evm2` rejects the transaction with
+/// [`Invalid::PaymentOverflow`].
 fn is_known_difference(scenario: &Scenario) -> bool {
     // A credit that takes a balance above 256 bits ends differently: `evm2` caps the balance of
     // the recipient of a transfer, and `op-revm` halts the call. The generator keeps the supply
@@ -739,8 +741,6 @@ fn is_known_difference(scenario: &Scenario) -> bool {
     if matches!(scenario.tx, OpTypedTx::Deposit(_)) {
         return false;
     }
-    // Without the balance check `op-revm` panics on a payment at the gas price that it cannot
-    // compute, where `op-evm2` rejects the transaction.
     let tx = OpTx::unencoded(scenario.tx.clone());
     let gas_price = tx.effective_gas_price(Some(scenario.block.basefee));
     let gas_fee = U256::from(tx.gas_limit()) * U256::from(gas_price);
@@ -759,6 +759,14 @@ fn is_known_nonce_difference(scenario: &Scenario) -> bool {
         balance < tx.value()
 }
 
+/// The nonce of `address` after the transaction of `outcome`, if the transaction executed and
+/// did not succeed.
+fn nonce_after_failure(outcome: &Outcome, address: Address) -> Option<u64> {
+    let Outcome::Executed(executed) = outcome else { return None };
+    (executed.status != Status::Success)
+        .then(|| executed.state.get(&address).map_or(0, |account| account.nonce))
+}
+
 /// Forgets the nonce of `address` in the state after the transaction of `outcome`, and the
 /// account if the nonce is all that it holds.
 fn forget_nonce(outcome: &mut Outcome, address: Address) {
@@ -771,14 +779,31 @@ fn forget_nonce(outcome: &mut Outcome, address: Address) {
     }
 }
 
-/// Runs `scenario`, which is no known difference, on both engines and returns how their ends
-/// differ, if they do.
+/// Runs `scenario` on both engines and returns how their ends differ, if they do, other than in
+/// the known differences: where `op-revm` panics, `op-evm2` must reject the transaction with
+/// [`Invalid::PaymentOverflow`], and the nonce of the sender of a failed creation may be one
+/// above the reference's in `op-evm2`.
 fn engines_differ(scenario: &Scenario) -> Option<String> {
-    let mut revm = run_revm(scenario);
     let mut evm2 = run_evm2(scenario);
+    let mut revm = if is_known_difference(scenario) {
+        let revm = std::panic::catch_unwind(|| run_revm(scenario));
+        let Ok(revm) = revm else {
+            return (evm2 != Outcome::Invalid(Invalid::PaymentOverflow))
+                .then(|| format!("op-revm panics and op-evm2 ends as {evm2:?}"));
+        };
+        revm
+    } else {
+        run_revm(scenario)
+    };
     if is_known_nonce_difference(scenario) {
-        forget_nonce(&mut revm, scenario.caller);
-        forget_nonce(&mut evm2, scenario.caller);
+        let (evm2_nonce, revm_nonce) = (
+            nonce_after_failure(&evm2, scenario.caller),
+            nonce_after_failure(&revm, scenario.caller),
+        );
+        if evm2_nonce.zip(revm_nonce).is_some_and(|(evm2, revm)| evm2 == revm + 1) {
+            forget_nonce(&mut revm, scenario.caller);
+            forget_nonce(&mut evm2, scenario.caller);
+        }
     }
     match (&evm2, &revm) {
         // Both reject: which of several failed checks is reported is not consensus.
@@ -790,7 +815,6 @@ fn engines_differ(scenario: &Scenario) -> Option<String> {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 4096,
-        max_global_rejects: 4096,
         max_shrink_iters: 20_000,
         failure_persistence: None,
         ..Default::default()
@@ -798,7 +822,6 @@ proptest! {
 
     #[test]
     fn transactions_end_the_same(scenario in scenario()) {
-        prop_assume!(!is_known_difference(&scenario));
         let difference = engines_differ(&scenario);
         prop_assert!(difference.is_none(), "engines differ:\n{}", difference.unwrap_or_default());
     }
@@ -865,7 +888,7 @@ fn generated_transactions_end_in_every_way() {
         reached.insert((ty, end));
     }
 
-    // The property above skips the known differences: they must stay rare.
+    // The property above compares only `op-evm2` on the known differences: they must stay rare.
     assert!(
         known_differences * 50 < SAMPLES,
         "{known_differences} of {SAMPLES} transactions are known differences"
