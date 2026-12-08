@@ -14,7 +14,6 @@ pub struct OpTransactionResultWithState<X: AsOpTx = OpTx> {
     pub(super) evm_gas_used: u64,
     pub(super) canonical_gas_used: u64,
     pub(super) da_footprint: u64,
-    pub(super) depositor_nonce: Option<u64>,
     pub(super) post_exec: Option<PostExecAdjustment>,
     /// The accounts that the transaction created and the settlement of its refund changed.
     pub(super) settled_created: Vec<Address>,

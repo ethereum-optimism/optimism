@@ -1,5 +1,4 @@
 //! Contains the [`OpTx`] transaction type and the data availability size functions.
-use crate::fast_lz::flz_compress_len;
 use alloy_consensus::{Transaction, TxEip1559, TxEip2930, TxLegacy};
 use alloy_eips::{Encodable2718, Typed2718, eip2930::AccessList, eip7702::SignedAuthorization};
 use alloy_primitives::{B256, Bytes, ChainId, TxKind, U256};
@@ -8,6 +7,7 @@ use evm2::ethereum::LazyTxEip7702;
 use op_alloy_consensus::{
     DEPOSIT_TX_TYPE_ID, OpTxEnvelope, POST_EXEC_TX_TYPE_ID, TxDeposit, TxPostExec,
 };
+use op_alloy_flz::flz_compress_len;
 
 /// <https://github.com/ethereum-optimism/op-geth/blob/647c346e2bef36219cc7b47d76b1cb87e7ca29e4/core/types/rollup_cost.go#L79>
 const L1_COST_FASTLZ_COEF: u64 = 836_500;

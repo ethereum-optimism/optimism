@@ -545,8 +545,8 @@ pub fn run_evm2_after(scenario: &Scenario, earlier: &[EarlierTx]) -> Vec<Evm2Run
     // transaction in turn.
     let mut evm_db = db.clone();
     let mut evm = op_evm(version, block, &mut evm_db, op_precompiles);
-    let transact = |(caller, tx, encoded): (Address, &OpTypedTx, &Bytes)| {
-        let tx = Recovered::new_unchecked(OpTx::new(tx.clone(), encoded.clone()), caller);
+    let transact = |(caller, typed, encoded): (Address, &OpTypedTx, &Bytes)| {
+        let tx = Recovered::new_unchecked(OpTx::new(typed.clone(), encoded.clone()), caller);
         let detached = match evm.transact(&tx) {
             Ok(executed) => executed.detach(),
             Err(error @ (HandlerError::Database(_) | HandlerError::Fatal(_))) => {
@@ -575,6 +575,12 @@ pub fn run_evm2_after(scenario: &Scenario, earlier: &[EarlierTx]) -> Vec<Evm2Run
                 (account.address, record)
             })
             .collect();
+        // `op-revm` does not report the nonce that the receipt of a deposit carries, so it is
+        // checked against the state before the transaction.
+        let nonce_before =
+            db.cache.accounts.get(&caller).and_then(Option::as_ref).map_or(0, |info| info.nonce);
+        let deposit_nonce = matches!(typed, OpTypedTx::Deposit(_)).then_some(nonce_before);
+        assert_eq!(detached.result.ext.deposit_nonce, deposit_nonce, "deposit nonce of {typed:?}");
         db.commit_pending(&detached.pending_state);
         evm.state_mut().set_pending_state(detached.pending_state);
         evm.state_mut().commit_transaction();

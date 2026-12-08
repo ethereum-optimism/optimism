@@ -425,7 +425,6 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
             evm_gas_used: 0,
             canonical_gas_used: 0,
             da_footprint: 0,
-            depositor_nonce: None,
             post_exec: None,
             settled_created: Vec::new(),
         })
@@ -472,24 +471,6 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
             max_refund_quotient,
             tx_type == OpTxType::Deposit,
         ))
-    }
-
-    /// Returns the nonce that the sender of a deposit had before it, which the receipt of the
-    /// deposit carries from Regolith. `tx_state` holds the state changes of the deposit.
-    fn depositor_nonce(
-        &mut self,
-        tx_state: &PendingState,
-        sender: Address,
-    ) -> Result<u64, BlockExecutionError> {
-        let before = match tx_state.account_changes_for(&sender) {
-            Some(changes) => changes.original.map(|account| account.nonce),
-            None => self
-                .evm
-                .read_account_info(&sender)
-                .map_err(map_database_error)?
-                .map(|account| account.nonce),
-        };
-        Ok(before.unwrap_or_default())
     }
 
     /// Executes a transaction in the EVM. In [`PostExecMode::Produce`] the refund observer
@@ -745,19 +726,12 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
         apply_refund_to_result(&mut result.result, &deltas);
         let post_exec = (refund > 0).then_some(deltas);
 
-        let depositor_nonce = if self.rules.regolith && is_deposit {
-            Some(self.depositor_nonce(&result.pending_state, sender)?)
-        } else {
-            None
-        };
-
         Ok(OpTransactionResultWithState {
             result,
             tx_type,
             evm_gas_used,
             canonical_gas_used,
             da_footprint,
-            depositor_nonce,
             post_exec,
             settled_created,
         })
@@ -782,7 +756,6 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             evm_gas_used,
             canonical_gas_used,
             da_footprint,
-            depositor_nonce,
             post_exec,
             settled_created,
         } = output;
@@ -815,7 +788,8 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             OpTxType::PostExec => OpReceipt::PostExec(receipt),
             OpTxType::Deposit => OpReceipt::Deposit(OpDepositReceipt {
                 inner: receipt,
-                deposit_nonce: depositor_nonce,
+                // From Regolith the receipt carries the sender's nonce before the deposit.
+                deposit_nonce: result.ext.deposit_nonce.filter(|_| self.rules.regolith),
                 // From Canyon the receipt hash covers the deposit nonce, which this version
                 // marks.
                 deposit_receipt_version: self.rules.canyon.then_some(1),

@@ -22,7 +22,6 @@ pub mod block;
 pub mod constants;
 pub mod env;
 mod evm;
-mod fast_lz;
 pub mod handler;
 pub mod l1block;
 pub mod post_exec;
