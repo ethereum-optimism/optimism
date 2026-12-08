@@ -958,6 +958,44 @@ fn invalid_post_exec_payloads_fail_the_block(
     assert!(invalid_payload.count() > 0, "{run:?}");
 }
 
+/// A refunded transaction whose EVM input has an empty encoding pays no L1 data fee and no
+/// operator fee, and the settlement of its refund still takes back from the operator fee vault
+/// the operator fee of the refunded gas, computed from the encoding of the signed transaction,
+/// like in the reference. From Isthmus that fails the transaction if the vault holds less.
+#[rstest]
+fn refund_of_a_tx_with_an_unencoded_evm_input_settles_like_the_reference(
+    #[values(false, true)] declined: bool,
+    #[values(false, true)] vault_funded: bool,
+) {
+    let runs = assert_all(SDM_FORKS.map(|fork| {
+        let mut case = sdm_block(fork, &[(1, 5_000)]);
+        case.unencoded.insert(1);
+        if declined {
+            case.declined.insert(1);
+        }
+        if vault_funded {
+            let vault = Account::with_balance(U256::from(10u64.pow(12)));
+            case.state.insert(OPERATOR_FEE_RECIPIENT, vault);
+        }
+        (format!("{fork:?}"), case)
+    }));
+    for (name, run) in runs.iter().filter(|_| !declined) {
+        let isthmus = !name.starts_with("Canyon") && !name.starts_with("Holocene");
+        if isthmus && !vault_funded {
+            let underflow = |failure: &Failure| {
+                matches!(
+                    failure.kind,
+                    FailureKind::SettlementUnderflow { address: OPERATOR_FEE_RECIPIENT, .. }
+                )
+            };
+            assert!(run.failures().iter().any(|(i, f)| *i == 1 && underflow(f)), "{name}");
+        } else {
+            let operator_fee = run.executed(1).adjustment.as_ref().map(|a| a.operator_fee);
+            assert_eq!(operator_fee.is_some_and(|fee| !fee.is_zero()), isthmus, "{name}");
+        }
+    }
+}
+
 /// A verifier counts the post-exec transaction as in the block once it is committed: after a
 /// commit condition declined it, the block lacks it. The reference finishes that block.
 #[rstest]

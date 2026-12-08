@@ -453,7 +453,7 @@ fn zero_refund_settles_nothing() {
     let mut executor = settlement_executor(7);
     let tx = legacy_call(0, TARGET, DEFAULT_GAS_LIMIT, 100);
 
-    let deltas = executor.settlement_deltas(tx.inner(), &tx.encoded_2718(), 50_000, 0).unwrap();
+    let deltas = executor.settlement_deltas(tx.inner(), 50_000, 0).unwrap();
 
     assert_eq!(deltas, PostExecAdjustment::default());
 }
@@ -468,9 +468,7 @@ fn settlement_conserves_value_at_arithmetic_extremes() {
                 let tx = legacy_call(0, TARGET, 50_000, gas_price);
                 let inputs = format!("{base_fee} {refund} {gas_price}");
 
-                let deltas = executor
-                    .settlement_deltas(tx.inner(), &tx.encoded_2718(), u64::MAX, refund)
-                    .unwrap();
+                let deltas = executor.settlement_deltas(tx.inner(), u64::MAX, refund).unwrap();
 
                 let refund = U256::from(refund);
                 assert_eq!(

@@ -4,9 +4,9 @@
 
 use crate::common::{Invalid, State, evm2_invalid, revm_invalid};
 use alloy_consensus::{Header, TxReceipt, proofs::calculate_receipt_root, transaction::Recovered};
-use alloy_eips::eip7685::Requests;
+use alloy_eips::{Encodable2718, eip7685::Requests};
 use alloy_evm::{
-    EvmFactory,
+    EvmFactory, FromTxWithEncoded,
     block::{
         BlockExecutionError as OracleError, BlockExecutor as OracleExecutor,
         BlockValidationError as OracleValidation, CommitChanges as OracleCommit,
@@ -283,6 +283,9 @@ pub struct BlockCase {
     pub txs: Vec<Recovered<OpTxEnvelope>>,
     /// Positions whose transaction a commit condition declines.
     pub declined: BTreeSet<usize>,
+    /// Positions whose transaction the executors get with an EVM input of an empty encoding,
+    /// next to the signed transaction.
+    pub unencoded: BTreeSet<usize>,
     /// Resumes the block at this transaction index instead of applying the pre-execution
     /// changes. `txs` then starts at that index.
     pub resume_at: Option<u64>,
@@ -311,6 +314,7 @@ impl BlockCase {
             state: State::new(),
             txs: Vec::new(),
             declined: BTreeSet::new(),
+            unencoded: BTreeSet::new(),
             resume_at: None,
             finish: true,
         }
@@ -327,6 +331,15 @@ impl BlockCase {
             mix_hash: B256::repeat_byte(0x33),
             parent_beacon_block_root: self.parent_beacon_block_root,
             ..Default::default()
+        }
+    }
+
+    /// The encoding of the EVM input of the transaction at `position`.
+    fn evm_encoding(&self, position: usize) -> Bytes {
+        if self.unencoded.contains(&position) {
+            Bytes::new()
+        } else {
+            self.txs[position].inner().encoded_2718().into()
         }
     }
 
@@ -355,7 +368,7 @@ impl BlockCase {
             .collect();
         format!(
             "block {} at {} (parent at {}), {:?}, gas limit {}, base fee {}, mode {:?}, declined \
-             {:?}, resume at {:?}\ntxs:\n  {}\nstate: {:?}",
+             {:?}, unencoded {:?}, resume at {:?}\ntxs:\n  {}\nstate: {:?}",
             self.number,
             self.timestamp,
             self.parent_timestamp,
@@ -364,6 +377,7 @@ impl BlockCase {
             self.base_fee,
             self.mode,
             self.declined,
+            self.unencoded,
             self.resume_at,
             txs.join("\n  "),
             self.state,
@@ -908,10 +922,14 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
 
     let mut txs = Vec::new();
     for (position, tx) in case.txs.iter().enumerate() {
+        let evm_tx = || {
+            let encoded = case.evm_encoding(position);
+            (alloy_op_evm::OpTx::from_encoded_tx(tx.inner(), tx.signer(), encoded), tx)
+        };
         if case.declined.contains(&position) {
             let mut seen = None;
             let accounts = settling_accounts(tx.signer(), case.beneficiary);
-            let run = match executor.execute_transaction_with_commit_condition(tx, |result| {
+            let run = match executor.execute_transaction_with_commit_condition(evm_tx(), |result| {
                 seen = Some(oracle_seen(&result.inner.result, accounts));
                 OracleCommit::No
             }) {
@@ -924,7 +942,7 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
         }
         let checkpoint = producing.then(|| executor.evm.refund_checkpoint());
         let accounts = settling_accounts(tx.signer(), case.beneficiary);
-        match executor.execute_transaction_without_commit(tx) {
+        match executor.execute_transaction_without_commit(evm_tx()) {
             Ok(result) => {
                 let mut info = TxInfo {
                     is_deposit: result.is_deposit,
@@ -1244,24 +1262,31 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
 
     let mut txs = Vec::new();
     for (position, tx) in case.txs.iter().enumerate() {
+        let evm_tx = || {
+            let evm_tx =
+                op_evm2::OpTx::from_encoded(tx.inner().clone(), case.evm_encoding(position));
+            (Recovered::new_unchecked(evm_tx, tx.signer()), tx.inner())
+        };
         if case.declined.contains(&position) {
             let mut seen = None;
             let accounts = settling_accounts(tx.signer(), case.beneficiary);
-            let run =
-                match executor.execute_transaction_with_commit_condition(tx, |result, state| {
+            let run = match executor.execute_transaction_with_commit_condition(
+                evm_tx(),
+                |result, state| {
                     seen = Some(new_seen(result.tx_gas_used(), state, accounts));
                     NewCommit::No
-                }) {
-                    Ok(None) => TxRun::Declined(seen.expect("the condition ran")),
-                    Ok(Some(_)) => panic!("a declined transaction was committed"),
-                    Err(err) => TxRun::Failed(new_failure(&err)),
-                };
+                },
+            ) {
+                Ok(None) => TxRun::Declined(seen.expect("the condition ran")),
+                Ok(Some(_)) => panic!("a declined transaction was committed"),
+                Err(err) => TxRun::Failed(new_failure(&err)),
+            };
             txs.push(run);
             continue;
         }
         executor.refund_checkpoint();
         let accounts = settling_accounts(tx.signer(), case.beneficiary);
-        let result = match executor.execute_transaction_without_commit(tx) {
+        let result = match executor.execute_transaction_without_commit(evm_tx()) {
             Ok(result) => result,
             Err(err) => {
                 executor.revert_refund_checkpoint().expect("the observer reverts");

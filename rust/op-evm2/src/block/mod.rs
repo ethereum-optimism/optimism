@@ -751,8 +751,7 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             self.select_refund(tx_index, tx_type, &result.result, proposal)?;
         let canonical_gas_used = evm_gas_used.saturating_sub(refund);
 
-        let encoded = evm_tx.inner().op_tx().encoded();
-        let deltas = self.settlement_deltas(tx, encoded, evm_gas_used, refund)?;
+        let deltas = self.settlement_deltas(tx, evm_gas_used, refund)?;
         let sender = evm_tx.signer();
         let settled_created = self.settle(&mut result.pending_state, sender, &deltas)?;
         apply_refund_to_result(&mut result.result, &deltas);
