@@ -938,6 +938,7 @@ func (oc *OpConductor) stopAndTransfer() error {
 
 	// Raft fences payload commits after leadership changes, even if stopping fails.
 	stopErr := oc.stopSequencer()
+	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
 	transferErr := oc.recordTransferResult(oc.executeTransferTargets(selection, false))
 	return errors.Join(stopErr, transferErr)
 }
