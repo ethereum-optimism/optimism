@@ -20,8 +20,9 @@ type TransferTargets struct {
 // TransferStrategy decides which cluster members a departing leader should hand
 // leadership to, and in what order. Implementations may perform I/O and must
 // respect the deadline and cancellation of ctx. SelectTargets may be called
-// concurrently by automatic handoffs and manual transfer requests. A selection
-// error aborts the transfer.
+// concurrently by automatic handoffs and manual transfer requests. For a
+// health-driven handoff, an active sequencer stays running if selection returns
+// an error or an empty target list.
 type TransferStrategy interface {
 	SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error)
 }

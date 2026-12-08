@@ -1599,6 +1599,95 @@ func (f transferStrategyFunc) SelectTargets(ctx context.Context, self string, me
 	return f(ctx, self, membership)
 }
 
+func TestHealthDrivenTransferSelectsBeforeStop(t *testing.T) {
+	membership := voters("seq1", "seq2", "seq3")
+	newConductor := func(t *testing.T, strategy TransferStrategy) (*OpConductor, *consensusmocks.Consensus, *clientmocks.SequencerControl) {
+		t.Helper()
+		cons := consensusmocks.NewConsensus(t)
+		ctrl := clientmocks.NewSequencerControl(t)
+		oc := &OpConductor{
+			log:              testlog.Logger(t, log.LevelDebug),
+			metrics:          &metrics.NoopMetricsImpl{},
+			cons:             cons,
+			ctrl:             ctrl,
+			transferStrategy: strategy,
+			shutdownCtx:      t.Context(),
+			prevState:        NewState(true, true, true),
+			retryBackoff:     func() time.Duration { return 0 },
+		}
+		oc.leader.Store(true)
+		oc.seqActive.Store(true)
+		return oc, cons, ctrl
+	}
+
+	t.Run("select once and try candidates in order after stopping", func(t *testing.T) {
+		var selections int
+		strategy := transferStrategyFunc(func(_ context.Context, _ string, membership *consensus.ClusterMembership) (TransferTargets, error) {
+			selections++
+			return TransferTargets{Targets: membership.Servers[1:]}, nil
+		})
+		oc, cons, ctrl := newConductor(t, strategy)
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once(),
+			ctrl.EXPECT().StopSequencer(mock.Anything).Run(func(context.Context) {
+				require.Equal(t, 1, selections)
+			}).Return(common.Hash{}, nil).Once(),
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(errors.New("target unavailable")).Once(),
+			cons.EXPECT().TransferLeaderTo("seq3", "seq3:50050").Return(nil).Once(),
+		)
+		oc.action()
+		require.Equal(t, 1, selections)
+		require.False(t, oc.seqActive.Load())
+		require.False(t, oc.leader.Load())
+	})
+
+	for _, tc := range []struct {
+		name      string
+		selection TransferTargets
+		err       error
+	}{
+		{name: "empty list"},
+		{name: "empty list with Raft fallback", selection: TransferTargets{AllowRaftFallback: true}},
+		{name: "selection error", err: errors.New("selection failed")},
+	} {
+		t.Run(tc.name+" keeps sequencing", func(t *testing.T) {
+			strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+				return tc.selection, tc.err
+			})
+			oc, cons, _ := newConductor(t, strategy)
+			cons.EXPECT().ServerID().Return("seq1")
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once()
+
+			oc.action()
+			require.True(t, oc.seqActive.Load())
+			require.True(t, oc.leader.Load())
+		})
+	}
+
+	t.Run("round robin keeps sequencing when there is only one voter", func(t *testing.T) {
+		oc, cons, _ := newConductor(t, RoundRobinTransferStrategy{})
+		cons.EXPECT().ServerID().Return("seq1")
+		cons.EXPECT().ClusterMembership().Return(voters("seq1"), nil).Once()
+
+		oc.action()
+		require.True(t, oc.seqActive.Load())
+		require.True(t, oc.leader.Load())
+	})
+
+	t.Run("default Raft stops before transferring", func(t *testing.T) {
+		oc, cons, ctrl := newConductor(t, nil)
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once(),
+			cons.EXPECT().TransferLeader().Return(nil).Once(),
+		)
+		oc.action()
+		require.False(t, oc.seqActive.Load())
+		require.False(t, oc.leader.Load())
+	})
+}
+
 func TestTransferLeaderStrategy(t *testing.T) {
 	newConductor := func(t *testing.T, membership *consensus.ClusterMembership, strategy TransferStrategy) (*OpConductor, *consensusmocks.Consensus) {
 		t.Helper()

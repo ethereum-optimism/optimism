@@ -891,25 +891,7 @@ func (oc *OpConductor) action() {
 			break
 		}
 
-		// 2. we're here because an healthy leader became unhealthy itself
-		//    then we should try to stop sequencing locally and transfer leadership.
-		var result error
-		// Try to stop sequencer first, but since sequencer is not healthy, we may not be able to stop it.
-		// In this case, it's fine to continue to try to transfer leadership to another server. This is safe because
-		// 1. if leadership transfer succeeded, then we'll retry and enter case !status.leader && status.healthy && status.active, which will try to stop sequencer.
-		// 2. even if the retry continues to fail and current server stays in active sequencing mode, it would be safe because our hook in op-node will prevent it from committing any new blocks to the network via p2p (if it's not leader any more)
-		if e := oc.stopSequencer(); e != nil {
-			result = errors.Join(result, e)
-		}
-		// try to transfer leadership to another server despite if sequencer is stopped or not. There are 4 scenarios here:
-		// 1. [sequencer stopped, leadership transfer succeeded] which is the happy case and we handed over sequencing to another server.
-		// 2. [sequencer stopped, leadership transfer failed] we'll enter into case status.leader && !status.healthy && !status.active and retry transfer leadership.
-		// 3. [sequencer active, leadership transfer succeeded] we'll enter into case !status.leader && status.healthy && status.active and retry stop sequencer.
-		// 4. [sequencer active, leadership transfer failed] we're in the same state and will retry here again.
-		if e := oc.transferLeader(); e != nil {
-			result = errors.Join(result, e)
-		}
-		err = result
+		err = oc.stopAndTransfer()
 	case status.leader && status.healthy && !status.active:
 		// start sequencer
 		err = oc.startSequencer()
@@ -936,10 +918,37 @@ func (oc *OpConductor) action() {
 	}
 }
 
+// stopAndTransfer stops sequencing for a health-driven handoff once a
+// configured strategy has chosen candidates. Default Raft chooses in the
+// transfer call, after the stop.
+func (oc *OpConductor) stopAndTransfer() error {
+	if oc.transferStrategy == nil {
+		stopErr := oc.stopSequencer()
+		return errors.Join(stopErr, oc.transferLeader())
+	}
+
+	selection, err := oc.selectTransferTargets(oc.shutdownCtx)
+	if err != nil {
+		return oc.recordTransferResult(err)
+	}
+	if len(selection.Targets) == 0 {
+		oc.log.Debug("no leadership transfer targets selected, keeping sequencer active")
+		return nil
+	}
+
+	// Raft fences payload commits after leadership changes, even if stopping fails.
+	stopErr := oc.stopSequencer()
+	transferErr := oc.recordTransferResult(oc.executeTransferTargets(selection, false))
+	return errors.Join(stopErr, transferErr)
+}
+
 // transferLeader tries to transfer leadership to another server.
 func (oc *OpConductor) transferLeader() error {
 	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
-	err := oc.executeTransfer(oc.shutdownCtx)
+	return oc.recordTransferResult(oc.executeTransfer(oc.shutdownCtx))
+}
+
+func (oc *OpConductor) recordTransferResult(err error) error {
 	if errors.Is(err, errNoTransferTargets) {
 		oc.log.Debug("no leadership transfer targets selected, skipping")
 		return nil
