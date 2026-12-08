@@ -95,22 +95,23 @@ impl<NetworkEngineClient_: NetworkEngineClient> NetworkActor<NetworkEngineClient
     }
 }
 
-/// Receives the next ENR from `discovery`. Never completes if discovery is disabled, and returns
-/// `None` once it stopped.
-async fn next_enr(discovery: Option<&mut RunningDiscovery>) -> Option<Enr> {
-    match discovery {
-        Some(discovery) => discovery.enr_receiver.recv().await,
-        None => std::future::pending().await,
-    }
+/// What the network actor does next for discovery.
+enum ForDiscovery {
+    /// Dial the peer of an ENR discovery handed over, or `None` once discovery stopped.
+    Dial(Option<Enr>),
+    /// Ask discovery for peers to dial.
+    RequestPeers,
 }
 
-/// Waits for the next tick of `interval`. Never completes without one.
-async fn next_tick(interval: Option<&mut tokio::time::Interval>) {
-    match interval {
-        Some(interval) => {
-            interval.tick().await;
-        }
-        None => std::future::pending().await,
+/// Waits for what to do next for `discovery`: an ENR it handed over, or the time to ask it for
+/// peers. Never completes if discovery is disabled. Cancel safe, as both waits are.
+async fn next_for_discovery(discovery: Option<&mut RunningDiscovery>) -> ForDiscovery {
+    let Some(discovery) = discovery else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        enr = discovery.enr_receiver.recv() => ForDiscovery::Dial(enr),
+        _ = discovery.peer_requests.tick() => ForDiscovery::RequestPeers,
     }
 }
 
@@ -184,21 +185,23 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
                 }
                 Ok(())
             }
-            enr = next_enr(self.handler.discovery.as_mut()) => {
-                let Some(enr) = enr else {
+            next = next_for_discovery(self.handler.discovery.as_mut()) => match next {
+                ForDiscovery::Dial(None) => {
                     error!(target: "node::p2p", "The enr receiver channel has closed");
-                    return Err(NetworkActorError::ChannelClosed);
-                };
-                let gossip = &mut self.handler.gossip;
-                if let Some(peer) = gossip.enr_to_peer_addr(&enr) {
-                    gossip.dial_discovered(peer);
+                    Err(NetworkActorError::ChannelClosed)
                 }
-                Ok(())
-            }
-            () = next_tick(self.handler.peer_requests.as_mut()) => {
-                self.handler.request_peers();
-                Ok(())
-            }
+                ForDiscovery::Dial(Some(enr)) => {
+                    let gossip = &mut self.handler.gossip;
+                    if let Some(peer) = gossip.enr_to_peer_addr(&enr) {
+                        gossip.dial_discovered(peer);
+                    }
+                    Ok(())
+                }
+                ForDiscovery::RequestPeers => {
+                    self.handler.request_peers();
+                    Ok(())
+                }
+            },
             _ = self.handler.peer_score_inspector.tick(), if self.handler.gossip.config().peer_monitoring.is_some() => {
                 self.handler.handle_peer_monitoring().await;
                 Ok(())

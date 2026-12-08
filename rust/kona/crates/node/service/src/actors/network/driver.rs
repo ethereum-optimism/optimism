@@ -37,12 +37,6 @@ pub enum NetworkDriverError {
 impl NetworkDriver {
     /// Starts the network.
     pub async fn start(self) -> Result<NetworkHandler, NetworkDriverError> {
-        // Gossip asks discovery for peers as often as discovery looks for them, or more often.
-        let peer_request_interval = self
-            .discovery
-            .as_ref()
-            .map(|discovery| discovery.interval.min(PEER_REQUEST_MAX_INTERVAL));
-
         // Start the libp2p Swarm.
         let gossip = self.gossip.start().await?;
         let gossip_listen_addr = gossip.peer_addr().transport_addr();
@@ -51,8 +45,13 @@ impl NetworkDriver {
         let discovery = match self.discovery {
             Some(discovery) => {
                 discovery.advertise_gossip_tcp_port(&gossip_listen_addr)?;
+                // Gossip asks discovery for peers as often as discovery looks for them, or more
+                // often.
+                let mut peer_requests =
+                    tokio::time::interval(discovery.interval.min(PEER_REQUEST_MAX_INTERVAL));
+                peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 let (handler, enr_receiver) = discovery.start();
-                Some(RunningDiscovery { handler, enr_receiver })
+                Some(RunningDiscovery { handler, enr_receiver, peer_requests })
             }
             None => {
                 info!(target: "node::p2p", "Discovery is disabled");
@@ -62,12 +61,6 @@ impl NetworkDriver {
 
         let peer_score_inspector = tokio::time::interval(PEER_SCORE_INSPECT_INTERVAL);
 
-        let peer_requests = peer_request_interval.map(|period| {
-            let mut peer_requests = tokio::time::interval(period);
-            peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            peer_requests
-        });
-
-        Ok(NetworkHandler { gossip, discovery, peer_score_inspector, peer_requests })
+        Ok(NetworkHandler { gossip, discovery, peer_score_inspector })
     }
 }

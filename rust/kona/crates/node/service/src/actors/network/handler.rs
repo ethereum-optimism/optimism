@@ -14,10 +14,6 @@ pub struct NetworkHandler {
     pub discovery: Option<RunningDiscovery>,
     /// The peer score inspector. Is used to ban peers that are below a given threshold.
     pub peer_score_inspector: tokio::time::Interval,
-    /// When to ask discovery for peers to dial, if gossip wants more: at discovery's interval, at
-    /// most a minute, or `None` if discovery is disabled. The first tick is due at once, so that
-    /// gossip asks for peers as soon as it starts. A missed tick is delayed, not made up for.
-    pub peer_requests: Option<tokio::time::Interval>,
 }
 
 /// A discovery service that was started.
@@ -27,6 +23,10 @@ pub struct RunningDiscovery {
     pub handler: Discv5Handler,
     /// The receiver of the ENRs it discovers.
     pub enr_receiver: mpsc::Receiver<Enr>,
+    /// When to ask it for peers to dial, if gossip wants more: at its interval, at most a minute.
+    /// The first tick is due at once, so that gossip asks for peers as soon as it starts. A missed
+    /// tick is delayed, not made up for.
+    pub peer_requests: tokio::time::Interval,
 }
 
 impl NetworkHandler {
@@ -132,8 +132,11 @@ mod tests {
     fn with_discovery(network: &mut NetworkHandler) -> mpsc::Receiver<HandlerRequest> {
         let (sender, requests) = mpsc::channel(1);
         let (_, enr_receiver) = mpsc::channel(1);
-        network.discovery =
-            Some(RunningDiscovery { handler: Discv5Handler::new(0, sender), enr_receiver });
+        network.discovery = Some(RunningDiscovery {
+            handler: Discv5Handler::new(0, sender),
+            enr_receiver,
+            peer_requests: tokio::time::interval(Duration::from_secs(5)),
+        });
         requests
     }
 
@@ -192,7 +195,7 @@ mod tests {
             .await
             .expect("the network starts");
 
-        let period = network.peer_requests.as_ref().map(tokio::time::Interval::period);
+        let period = network.discovery.as_ref().map(|discovery| discovery.peer_requests.period());
 
         assert_eq!(period, Some(Duration::from_secs(request_secs)));
     }
