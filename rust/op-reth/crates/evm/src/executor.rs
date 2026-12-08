@@ -133,7 +133,7 @@ impl BlockExecutorFactory for OpBlockExecutorFactory {
     }
 }
 
-/// UPSTREAM-MIRROR(copy): reth@v2.11.0 `reth_evm_ethereum::EthBlockExecutor`
+/// UPSTREAM-MIRROR(copy): reth@rev:28a437c `reth_evm_ethereum::EthBlockExecutor`
 ///
 /// Executes the transactions of an OP block: forwards reth's [`BlockExecutor`] to the inner
 /// [`op_evm2::OpBlockExecutor`] like upstream forwards to evm2's Ethereum executor.
@@ -283,7 +283,7 @@ impl<'a> BlockExecutor for OpBlockExecutor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConfigurePostExecEvm, OpEvmConfig, PostExecMode};
+    use crate::{ConfigurePostExecEvm, OpEvmConfig, PostExecMode, is_invalid_payload_error};
     use alloy_consensus::{Block, Header, SignableTransaction, TxEip1559, transaction::Recovered};
     use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -292,10 +292,16 @@ mod tests {
         bytecode::Bytecode,
         evm::{AccountInfo, InMemoryDB},
     };
-    use op_evm2::post_exec::{PostExecExecutedTx, PostExecTxContext, RevertToCheckpointError};
+    use op_evm2::{
+        constants::L1_BLOCK_CONTRACT,
+        post_exec::{PostExecExecutedTx, PostExecTxContext, RevertToCheckpointError},
+    };
+    use reth_evm::database::StateProviderDatabase;
     use reth_optimism_chainspec::{OP_DEV, OpChainSpecBuilder};
     use reth_optimism_primitives::OpBlock;
-    use reth_primitives_traits::SealedBlock;
+    use reth_primitives_traits::{Account, Bytecode as RethBytecode, SealedBlock};
+    use reth_storage_api::EvmStateProvider;
+    use reth_storage_errors::provider::{ProviderError, ProviderResult};
 
     const CALLER: Address = Address::repeat_byte(0xaa);
     const TARGET: Address = Address::repeat_byte(0x33);
@@ -376,10 +382,13 @@ mod tests {
             &CALLER,
             AccountInfo::default().with_balance(U256::from(1u64 << 40)),
         );
-        // PUSH1 0; SLOAD; POP; STOP
-        let code = Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00, 0x54, 0x50, 0x00]));
-        db.insert_account_info(&TARGET, AccountInfo::default().with_code(code));
+        db.insert_account_info(&TARGET, AccountInfo::default().with_code(target_code()));
         db
+    }
+
+    /// PUSH1 0; SLOAD; POP; STOP
+    fn target_code() -> Bytecode {
+        Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00, 0x54, 0x50, 0x00]))
     }
 
     fn call(nonce: u64) -> Recovered<OpTransactionSigned> {
@@ -455,6 +464,68 @@ mod tests {
         assert_eq!(factory.created.load(Ordering::Relaxed), 0);
         assert_eq!(execute(&mut executor, call(0)), 0);
         assert!(executor.post_exec_entries().is_empty());
+    }
+
+    /// The state of [`db`] behind reth's state provider interface, whose storage reads of
+    /// `failing` return a provider error.
+    struct FailingStorage {
+        failing: Address,
+    }
+
+    impl EvmStateProvider for FailingStorage {
+        fn basic_account(&self, address: &Address) -> ProviderResult<Option<Account>> {
+            Ok(match *address {
+                CALLER => Some(Account { balance: U256::from(1u64 << 40), ..Default::default() }),
+                TARGET => Some(Account {
+                    bytecode_hash: Some(target_code().hash_slow()),
+                    ..Default::default()
+                }),
+                _ => None,
+            })
+        }
+
+        fn block_hash(&self, _: u64) -> ProviderResult<Option<B256>> {
+            Ok(None)
+        }
+
+        fn bytecode_by_hash(&self, _: &B256) -> ProviderResult<Option<RethBytecode>> {
+            Ok(Some(RethBytecode(target_code())))
+        }
+
+        fn storage(&self, account: Address, _: B256) -> ProviderResult<Option<U256>> {
+            if account == self.failing {
+                return Err(ProviderError::StateAtBlockPruned(0));
+            }
+            Ok(None)
+        }
+    }
+
+    /// Executes [`call`] on a state whose storage reads of `failing` fail, and returns the error.
+    fn execute_with_failing_storage(failing: Address) -> BlockExecutionError {
+        let config = config();
+        let block = block();
+        let db = StateProviderDatabase::new(FailingStorage { failing });
+        let mut executor = config
+            .post_exec_executor_for_block(db, &block, PostExecMode::Disabled)
+            .expect("the executor builds");
+        executor.apply_pre_execution_changes().expect("the pre-execution changes apply");
+        executor.execute_transaction_without_commit(call(0)).expect_err("the storage read fails")
+    }
+
+    /// A provider error is a failure of the node, not of the block: it must stay internal, so
+    /// that the block is retried and neither the transaction nor the block is marked invalid.
+    #[rstest::rstest]
+    #[case::contract_storage(TARGET)]
+    #[case::fee_parameters(L1_BLOCK_CONTRACT)]
+    fn provider_error_during_execution_is_internal(#[case] failing: Address) {
+        let err = execute_with_failing_storage(failing);
+
+        assert!(matches!(err, BlockExecutionError::Internal(_)), "{err:?}");
+        assert!(!is_invalid_payload_error(&err), "{err:?}");
+        assert!(
+            err.to_string().contains(&ProviderError::StateAtBlockPruned(0).to_string()),
+            "the error is the provider's: {err:?}"
+        );
     }
 
     #[test]
