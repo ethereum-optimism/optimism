@@ -76,8 +76,7 @@ impl Metrics {
     pub const PEERS_TRIMMED: &str = "kona_node_gossip_peers_trimmed";
 
     /// Identifier for the counter of peers discovery handed over that weren't dialed because the
-    /// node had enough peers, see [`PeerLimits`](crate::PeerLimits). Discovery hands the same
-    /// records over again, so a peer can be counted many times.
+    /// node had enough peers by the time they arrived, see [`PeerLimits`](crate::PeerLimits).
     pub const DISCOVERED_PEERS_NOT_DIALED: &str = "kona_node_gossip_discovered_peers_not_dialed";
 
     /// Identifier for the counter that tracks inbound frames the gossipsub `message_id` function

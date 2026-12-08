@@ -682,7 +682,8 @@ where
     /// count.
     pub fn dial_discovered(&mut self, peer: PeerAddr) {
         let peer_id = peer.peer_id();
-        // Discovery hands over the records of connected peers again and again.
+        // Discovery's answer may come after the peer connected, as it left out only the peers
+        // connected when the driver asked.
         if self.is_connected(&peer_id) {
             return;
         }
@@ -691,7 +692,8 @@ where
             metrics::counter!(crate::Metrics::DISCOVERED_PEERS_NOT_DIALED).increment(1);
             return;
         }
-        // A refusal is logged in `dial_peer`, and discovery hands the record over again.
+        // A refusal is logged in `dial_peer`, and discovery hands the record out again a minute
+        // later, if the driver still asks for peers.
         let _ = self.dial_peer(peer_id, [peer.into()]);
     }
 

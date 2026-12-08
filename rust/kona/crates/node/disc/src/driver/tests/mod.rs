@@ -151,6 +151,20 @@ async fn wait_until_started(handler: &Discv5Handler) {
         .expect("driver should not stop during startup");
 }
 
+/// Asks the running driver of `handler` for up to `want` records, as gossip does, with a filter
+/// that accepts them all, and returns its answer from `records`.
+async fn request_records(
+    handler: &Discv5Handler,
+    records: &mut tokio::sync::mpsc::Receiver<Enr>,
+    want: usize,
+) -> Vec<Enr> {
+    handler.request_peers(PeerRequest::new(want, |_, _| true));
+    // The driver answers requests in order, and sends a whole answer before it takes the next
+    // request, so the answer is in the channel once the next request is answered.
+    wait_until_started(handler).await;
+    std::iter::from_fn(|| records.try_recv().ok()).collect()
+}
+
 /// The time the tests of the driver's functions pass them as now, rather than read the clock.
 fn fixed_now() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)

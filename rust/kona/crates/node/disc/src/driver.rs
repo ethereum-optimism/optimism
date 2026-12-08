@@ -5,8 +5,8 @@ use derive_more::Debug;
 use discv5::{Config, Discv5, Enr, NodeContact, kbucket::NodeStatus};
 use enr::NodeId;
 use kona_peers::{
-    AllowedSubnets, BootNode, BootNodes, BootStore, BootStoreEntry, BootStoreError, CanonicalIp,
-    EnrValidation, enr_to_peer_id, peer_id_to_node_id,
+    AllowedSubnets, BootNode, BootNodes, BootStore, BootStoreError, CanonicalIp, EnrValidation,
+    enr_to_peer_id, peer_id_to_node_id,
 };
 use libp2p::{Multiaddr, multiaddr::Protocol};
 use rand::seq::SliceRandom;
@@ -19,7 +19,7 @@ use std::{
     time::SystemTime,
 };
 use tokio::{
-    sync::mpsc::{self, channel, error::TrySendError},
+    sync::mpsc::channel,
     task::JoinHandle,
     time::{Duration, sleep},
 };
@@ -42,8 +42,8 @@ const EVENT_STREAM_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// The number of records the channel to gossip holds.
 const ENR_CHANNEL_CAPACITY: usize = 1024;
 
-/// How often the driver saves the bootstore, refreshes the sessions it holds and hands gossip
-/// the peers it lost, by default, see [`Discv5Driver::store_interval`].
+/// How often the driver saves the bootstore and refreshes the sessions it holds, by default, see
+/// [`Discv5Driver::store_interval`].
 const STORE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The most saved records that seed the discovery table at a time, see [`reseed`]: as many as
@@ -52,7 +52,7 @@ const STORE_INTERVAL: Duration = Duration::from_secs(60);
 const SEED_COUNT: usize = 30;
 
 /// How long ago gossip may have last reached a saved record for discovery to hand it over again
-/// every store interval, see [`forward_saved`]: as long as op-node keeps a discovered address
+/// when gossip asks for peers, see [`pick_peers`]: as long as op-node keeps a discovered address
 /// (`discoveredAddrTTL`).
 const REDIAL_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -69,8 +69,8 @@ const SESSION_GRACE: Duration = Duration::from_secs(60 * 60);
 const EVIDENCE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How long discovery waits before it hands gossip a record again in answer to a
-/// [`PeerRequest`], see [`pick_peers`]: as long as the store interval at which it handed gossip
-/// the saved records before gossip asked for them.
+/// [`PeerRequest`], see [`pick_peers`]: a peer that didn't answer is dialed once a minute while
+/// gossip needs peers, as when discovery handed gossip its saved records every store interval.
 const HANDED_OUT_COOLDOWN: Duration = Duration::from_secs(60);
 
 // The redials go by the evidence that expiry keeps.
@@ -126,10 +126,6 @@ pub struct Discv5Driver {
     pub(crate) filter: RecordFilter,
     /// The interval to discovery random nodes.
     pub interval: Duration,
-    /// Whether to hand the saved records of the peers gossip reached lately to the enr receiver,
-    /// at startup and then every `store_interval`, so that gossip redials the peers it lost, and
-    /// to answer gossip's requests for peers, see [`PeerRequest`].
-    pub forward: bool,
     /// The interval at which to store the ENRs in the bootstore, a minute by default.
     pub store_interval: Duration,
     /// The frequency at which to remove random nodes from the discovery table.
@@ -171,7 +167,6 @@ impl Discv5Driver {
             filter,
             bootnodes,
             interval,
-            forward: true,
             remove_interval: None,
             store_interval: STORE_INTERVAL,
             expiry_interval: EXPIRY_INTERVAL,
@@ -199,8 +194,9 @@ impl Discv5Driver {
     /// Returns the peer a discovery event brings, if our own gossip should dial it: only a peer
     /// discovery has had a session with, and only if the address gossip dials from its record has
     /// the IP the session's packets came from, as only that address has shown that the node runs
-    /// discovery. The driver then hands it to gossip, and saves its record in the bootstore, which
-    /// dials the same address after a restart. Only a record valid for `chain_id` is dialed.
+    /// discovery. The driver then saves its record in the bootstore, with the session, so that it
+    /// hands the record to gossip when gossip asks for peers, and after a restart dials the same
+    /// address. Only a record valid for `chain_id` is dialed.
     ///
     /// A record that `filter` rejects is neither dialed nor saved. For one its table filter
     /// rejects, such as a private one on a node that uses only public addresses, the session is
@@ -351,11 +347,8 @@ impl Discv5Driver {
     /// Spawns a new [`Discv5`] discovery service in a new tokio task.
     ///
     /// Returns a [`Discv5Handler`] to communicate with the spawned task, and a receiver of the
-    /// records for gossip to dial: those of the peers discovery has a session with, at the address
-    /// the session came from, the bootnodes of our chain, once at startup, and the saved records
-    /// of the peers gossip reached lately, at startup and again every store interval, so that
-    /// gossip redials the peers it lost. It doesn't yield the results of lookups. Gossip dials
-    /// them only while it has fewer peers than its low tide, and drops the rest.
+    /// records for gossip to dial, which the driver sends only in answer to gossip's requests, see
+    /// [`PeerRequest`]. It doesn't yield the results of lookups.
     ///
     /// The task is detached and stops when:
     /// - startup fails: [`Discv5`] does not start after `START_MAX_RETRIES` retries with
@@ -428,16 +421,15 @@ impl Discv5Driver {
 
         let task = spawn_in_current_span(async move {
             // When this run of the driver started. The bootstore's evidence from before then is
-            // from an earlier run, and gossip doesn't redial the peers it shows, see
-            // `forward_saved`.
+            // from an earlier run, and gossip doesn't redial the peers it shows, see `pick_peers`.
             let driver_started_at = SystemTime::now();
             let remove = self.remove_interval.is_some();
             let remove_dur = self.remove_interval.unwrap_or(std::time::Duration::from_secs(600));
             let mut removal_interval = tokio::time::interval(remove_dur);
             let mut interval = tokio::time::interval(self.interval);
             // Its first tick is due at once, which the loop gets on its first poll, after startup:
-            // it then seeds the table, saves the bootstore and hands gossip the peers it lost,
-            // and does so again every store interval.
+            // it then seeds the table and saves the bootstore, and does so again every store
+            // interval.
             let mut store_interval = tokio::time::interval(self.store_interval);
 
             // Step 1: Start the discovery service.
@@ -472,7 +464,7 @@ impl Discv5Driver {
             // Step 3: Bootstrap the discovery table with bootnodes.
             let mut store = self.bootstore;
             // Evidence from before the restart, dated after it by a clock that ran ahead, would
-            // count as reached since, see `forward_saved`.
+            // count as reached since, see `pick_peers`.
             store.cap_evidence(driver_started_at);
             let bootnodes = self.bootnodes.or_built_in(chain_id);
             let bootnode_count = bootnodes.len();
@@ -496,16 +488,7 @@ impl Discv5Driver {
                 warn!(target: "discovery", bootnodes = bootnode_count, "Discovery has no node to start from: none of its bootnodes is in its table, and its bootstore is empty");
             }
 
-            // Step 5: Hand gossip the bootnodes of our chain, once. Gossip dials them only while it
-            // has fewer peers than its low tide, and drops the rest, so with more bootnodes than
-            // that, some aren't dialed. It redials one only once it has reached it, and one that
-            // doesn't answer discovery, as a bootnode that runs gossip only, gets no session that
-            // would hand it over.
-            if self.forward {
-                forward_bootnodes(ours.clone(), &enr_sender);
-            }
-
-            // Step 6: Run the core driver loop.
+            // Step 5: Run the core driver loop.
             let mut handlers_dropped = false;
             // The node IDs of the saved records the driver seeded the table with last, see
             // `reseed`.
@@ -586,9 +569,6 @@ impl Discv5Driver {
                                 store.set_tcp_verified(node_id, addr, SystemTime::now());
                             }
                             HandlerRequest::RequestPeers(mut request) => {
-                                if !self.forward {
-                                    continue;
-                                }
                                 let wanted = request.want;
                                 // Nothing else sends meanwhile, so the records picked all fit.
                                 request.want = wanted.min(enr_sender.capacity());
@@ -625,11 +605,11 @@ impl Discv5Driver {
                         if let Some(RecordToDial { event: kind, enr, socket }) =
                             Self::record_to_dial(event, chain_id, &filter)
                         {
-                            debug!(target: "discovery", event = kind, ?enr, "Valid ENR, passing it to gossip to dial");
+                            debug!(target: "discovery", event = kind, ?enr, "Valid ENR, saving it for gossip to dial");
                             metrics::gauge!(crate::Metrics::DISCOVERY_EVENT, "type" => kind).increment(1);
-                            store.add_enr(enr.clone());
-                            store.session_started(enr.node_id(), socket, SystemTime::now(), SESSION_GRACE);
-                            forward_session(enr, &enr_sender);
+                            let node_id = enr.node_id();
+                            store.add_enr(enr);
+                            store.session_started(node_id, socket, SystemTime::now(), SESSION_GRACE);
                         }
                     }
                     _ = interval.tick() => {
@@ -671,9 +651,6 @@ impl Discv5Driver {
                             }
                             Ok(false) => {}
                             Err(e) => warn!(target: "discovery", "Failed to sync bootstore: {:?}", e),
-                        }
-                        if self.forward {
-                            forward_saved(&store, chain_id, &enr_sender, now, driver_started_at);
                         }
                         metrics::gauge!(crate::Metrics::DISCOVERY_PEER_COUNT).set(self.disc.connected_peers() as f64);
                     }
@@ -787,13 +764,6 @@ async fn sync_on_blocking_thread(store: &mut BootStore) -> Option<Result<bool, B
     }
 }
 
-/// Returns how many saved records [`forward_saved`] may hand over now: the room left in the
-/// channel to gossip beyond half of its capacity. That half stays free for the records of the
-/// sessions that start before gossip catches up, which are handed over only once.
-fn room_for_saved(sender: &mpsc::Sender<Enr>) -> usize {
-    sender.capacity().saturating_sub(sender.max_capacity() / 2)
-}
-
 /// Notes in `store` that discovery's sessions with the nodes `table` holds as connected still
 /// work: discv5 pings each of them at the UDP address in its record every five minutes, and holds
 /// it as disconnected once a request to it fails. A session confirms its record's UDP address only
@@ -898,65 +868,17 @@ fn seed_order(store: &BootStore, chain_id: u64) -> Vec<&Enr> {
     entries.into_iter().map(|entry| entry.enr()).collect()
 }
 
-/// Hands gossip the saved records of the peers it reached since `driver_started_at`, when this run
-/// of the driver started, and within [`REDIAL_MAX_AGE`] of `now`, so that it redials the peers it
-/// lost. Gossip dials those it isn't connected to, while it needs peers. It redials a peer only
-/// when discovery hands it over again, and discovery reports a session only when it starts, which
-/// discv5 keeps going for as long as it pings the node.
-///
-/// Not the candidates, which only sessions confirmed: anyone can start sessions under fresh keys,
-/// and gossip would redial a flood's candidates at every store interval. A candidate is dialed
-/// when its session starts, if gossip needs peers then. Nor the peers gossip lost longer ago: a
-/// connection keeps its record's evidence fresh, so a lost peer's evidence dates from about when
-/// gossip lost it, and redialing it every minute after that long only fails. Nor the peers it
-/// reached before the driver started: those are the peers the node was connected to when it
-/// stopped, and if they were all an attacker's, redialing them would eclipse it again. After a
-/// restart, the saved records seed the table instead, at random, see [`seed_order`]. Evidence from
-/// before the restart that a clock which ran ahead dated after it is dated `driver_started_at`
-/// when the driver starts, so that it doesn't count, see [`BootStore::cap_evidence`].
-///
-/// Every record gossip reached has a TCP address, the one it reached: the store confirms only a
-/// record's own address, and a newer record keeps that evidence only if its TCP address is the
-/// same.
-///
-/// Doesn't wait for room in the channel, which would pile up tasks waiting to send: it hands over
-/// only as many as [`room_for_saved`] allows, and the rest at a later store interval. They are
-/// handed over in a random order, so that each interval gets a different part of them through.
-fn forward_saved(
-    store: &BootStore,
-    chain_id: u64,
-    sender: &mpsc::Sender<Enr>,
-    now: SystemTime,
-    driver_started_at: SystemTime,
-) {
-    let cutoff = now
-        .checked_sub(REDIAL_MAX_AGE)
-        .map_or(driver_started_at, |cutoff| cutoff.max(driver_started_at));
-    let mut enrs: Vec<_> = store
-        .valid_peers_with_chain_id(chain_id)
-        .filter(|entry| entry.tcp_verified_at().is_some_and(|at| at > cutoff))
-        .map(BootStoreEntry::enr)
-        .collect();
-    enrs.shuffle(&mut rand::rng());
-    let room = room_for_saved(sender);
-    if enrs.len() > room {
-        debug!(target: "discovery", saved = enrs.len(), room, "Handing over part of the saved records, keeping room in the channel to gossip for session records");
-        enrs.truncate(room);
-    }
-    for enr in enrs {
-        // Nothing else sends meanwhile, so they all fit, and only a closed channel refuses them.
-        if sender.try_send(enr.clone()).is_err() {
-            return;
-        }
-    }
-}
-
 /// Returns the records to hand gossip in answer to `request`: up to `request.want` of them, of
 /// peers of the chain `chain_id`, in this order, each tier the most recent first:
 ///
 /// 1. The saved records of the peers gossip reached since `driver_started_at`, when this run of the
-///    driver started, and within [`REDIAL_MAX_AGE`] of `now`, see [`forward_saved`] for why only
-///    those.
+///    driver started, and within [`REDIAL_MAX_AGE`] of `now`. Not the peers gossip lost longer ago:
+///    a connection keeps its record's evidence fresh, so a lost peer's evidence dates from about
+///    when gossip lost it, and redialing it after that long only fails. Nor the peers it reached
+///    before the driver started: those are the peers the node was connected to when it stopped, and
+///    if they were all an attacker's, redialing them would eclipse it again. Evidence from before
+///    the restart that a clock which ran ahead dated after it is dated `driver_started_at` when the
+///    driver starts, see [`BootStore::cap_evidence`].
 /// 2. The saved records of the nodes discovery has had a session with since then, from the
 ///    session's UDP address. Anyone can start sessions under fresh keys, so these come after the
 ///    peers gossip reached.
@@ -1021,35 +943,6 @@ fn pick_peers(
         picked.push(enr.clone());
     }
     picked
-}
-
-/// Hands gossip the records of the bootnodes, those with a TCP address, which gossip dials while it
-/// needs peers. The channel is empty at startup, so only a closed one refuses them.
-fn forward_bootnodes(bootnodes: Vec<Enr>, sender: &mpsc::Sender<Enr>) {
-    for enr in bootnodes.into_iter().filter(|enr| kona_peers::enr_tcp_socket(enr).is_some()) {
-        if sender.try_send(enr).is_err() {
-            return;
-        }
-    }
-}
-
-/// Hands gossip the record of a node that discovery has just had a session with, for gossip to
-/// dial while it needs peers.
-///
-/// Doesn't wait for room in the channel: nodes that start sessions with us decide how many arrive,
-/// and tasks waiting to send them would pile up. A dropped record is handed over again when the
-/// node's session starts again, or with the saved records if the bootstore saved it.
-fn forward_session(enr: Enr, sender: &mpsc::Sender<Enr>) {
-    match sender.try_send(enr) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_)) => {
-            debug!(target: "discovery", "The channel to gossip is full, dropping a session's record");
-            metrics::counter!(crate::Metrics::DROPPED_ENRS).increment(1);
-        }
-        Err(TrySendError::Closed(_)) => {
-            debug!(target: "discovery", "The channel to gossip is closed, dropping a session's record");
-        }
-    }
 }
 
 #[cfg(test)]

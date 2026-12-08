@@ -179,8 +179,6 @@ pub struct Discv5Builder {
     bootnodes: BootNodes,
     /// The interval to store the bootnodes to disk.
     store_interval: Option<Duration>,
-    /// Whether to hand the saved records to the gossip layer, see [`Discv5Driver::forward`].
-    forward: bool,
     /// The subnets the driver uses records in.
     allowed_subnets: AllowedSubnets,
 }
@@ -197,7 +195,6 @@ impl Discv5Builder {
             bootstore: None,
             bootnodes: BootNodes::default(),
             store_interval: None,
-            forward: true,
             allowed_subnets: AllowedSubnets::default(),
         }
     }
@@ -261,12 +258,6 @@ impl Discv5Builder {
         self
     }
 
-    /// Disables handing the saved records to the gossip layer, see [`Discv5Driver::forward`].
-    pub const fn disable_forward(mut self) -> Self {
-        self.forward = false;
-        self
-    }
-
     /// Builds a [`Discv5Driver`].
     ///
     /// Opens the bootstore, if one is set, and creates it if it is missing, so that a bootstore
@@ -319,7 +310,6 @@ impl Discv5Builder {
         if let Some(store_interval) = self.store_interval {
             driver.store_interval = store_interval;
         }
-        driver.forward = self.forward;
         driver.remove_interval = self.randomize;
         Ok(driver)
     }

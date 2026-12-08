@@ -8,96 +8,19 @@ use super::*;
 /// dials, or while the node ran on loopback, and nothing says the node it names is on this
 /// host. Gossip reaches both records after startup, so only the filter can leave the loopback
 /// one out.
-///
-/// At each store interval, every 100 ms here, the driver hands the records to gossip all at once,
-/// without waiting in between, and this node has no bootnodes or peers to find others through.
-/// On this single-threaded runtime, the whole batch is in the channel once the test gets the first
-/// record. So the batch shows whether the loopback record was left out, without waiting to see
-/// that it never comes.
 #[tokio::test]
 async fn test_public_node_leaves_out_saved_loopback_record() {
     let loopback = enr_at_localhost(TEST_CHAIN_ID);
     let public = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), TEST_CHAIN_ID);
-    let (mut driver, _dir) = public_driver_with_bootstore(&[loopback.clone(), public.clone()]);
-    driver.store_interval = Duration::from_millis(100);
+    let (driver, _dir) = public_driver_with_bootstore(&[loopback.clone(), public.clone()]);
     let (handler, mut records) = driver.start();
     for record in [&loopback, &public] {
         reach_through(&handler, record);
     }
 
-    let first = tokio::time::timeout(Duration::from_secs(5), records.recv())
-        .await
-        .expect("the driver hands over the saved public record")
-        .expect("the driver runs");
-    let mut batch = vec![first];
-    while let Ok(record) = records.try_recv() {
-        batch.push(record);
-    }
-    assert_eq!(batch, [public], "a public node dialed a saved loopback record");
-}
+    let answer = request_records(&handler, &mut records, 10).await;
 
-/// The driver doesn't wait for room in the channel to gossip, so the saved records that don't fit
-/// are dropped until the next store interval. It hands them over in a random order, so that
-/// over a few intervals each gets through, rather than only the oldest ones every time.
-///
-/// With room for one of three records, the chance that one of them is left out of 50 rounds is
-/// `3 * (2/3)^50`, about 5 in a billion.
-#[test]
-fn test_saved_records_take_turns_in_a_full_channel() {
-    let saved: Vec<Enr> = (1..=3)
-        .map(|host| enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, host)), TEST_CHAIN_ID))
-        .collect();
-    let store = store_with_tiers(&saved, &[]);
-    let (sender, mut receiver) = mpsc::channel(1);
-
-    let mut handed_over = Vec::new();
-    for _ in 0..50 {
-        forward_saved(&store, TEST_CHAIN_ID, &sender, fixed_now(), SystemTime::UNIX_EPOCH);
-        let record = receiver.try_recv().expect("the driver hands over a record");
-        assert!(receiver.try_recv().is_err(), "the channel holds only one");
-        if !handed_over.contains(&record) {
-            handed_over.push(record);
-        }
-    }
-    assert_eq!(handed_over.len(), saved.len(), "a saved record never got through");
-}
-
-/// The saved records handed over again every store interval should be only those gossip reached
-/// before, not the candidates, which only sessions confirmed: anyone can start sessions under
-/// fresh keys, and gossip would redial the candidates of a flood every minute. A candidate is
-/// dialed when its session starts, and after a restart the saved candidates seed the table, so
-/// they are dialed once a session with them starts again.
-#[test]
-fn test_candidates_are_not_handed_over() {
-    let reached = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), TEST_CHAIN_ID);
-    let candidate = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 2)), TEST_CHAIN_ID);
-    let store = store_with_tiers(std::slice::from_ref(&reached), &[candidate]);
-    let (sender, mut receiver) = mpsc::channel(8);
-
-    forward_saved(&store, TEST_CHAIN_ID, &sender, fixed_now(), SystemTime::UNIX_EPOCH);
-
-    let mut handed_over = Vec::new();
-    while let Ok(record) = receiver.try_recv() {
-        handed_over.push(record);
-    }
-    assert_eq!(handed_over, [reached], "the driver handed over a candidate");
-}
-
-/// Gossip redials a lost peer only for a day, as op-node keeps a discovered address for 24
-/// hours: a connection refreshes its record's evidence, so the evidence of a lost peer dates from
-/// about when gossip lost it, and redialing it every minute after that long only fails. The day
-/// counts from now, not from the record gossip reached last: after a restart, the saved records
-/// seed the table instead.
-#[test]
-fn test_records_lost_a_day_ago_are_not_handed_over() {
-    let lost = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), TEST_CHAIN_ID);
-    let mut store = store_with_tiers(&[], std::slice::from_ref(&lost));
-    reach(&mut store, &lost, fixed_now() - REDIAL_MAX_AGE - Duration::from_secs(60 * 60));
-    let (sender, mut receiver) = mpsc::channel(8);
-
-    forward_saved(&store, TEST_CHAIN_ID, &sender, fixed_now(), SystemTime::UNIX_EPOCH);
-
-    assert!(receiver.try_recv().is_err(), "the driver handed over a peer lost a day ago");
+    assert_eq!(answer, [public], "a public node dialed a saved loopback record");
 }
 
 /// After a restart, the driver should hand gossip again only the peers gossip reached since,
@@ -105,9 +28,9 @@ fn test_records_lost_a_day_ago_are_not_handed_over() {
 /// and if they were all an attacker's, redialing them would eclipse it again, which the random
 /// seeds avoid. Gossip redials the peers it lost while running.
 ///
-/// Gossip reached `before` before the restart, at `reached_at`, and reaches `since` after it,
-/// which the driver hands over at the next store interval, 100 ms later. A clock that ran ahead
-/// before the restart dates the evidence after it, which doesn't make the peer one reached since.
+/// Gossip reached `before` before the restart, at `reached_at`, and reaches `since` after it. A
+/// clock that ran ahead before the restart dates the evidence after it, which doesn't make the
+/// peer one reached since.
 #[rstest::rstest]
 #[case::a_minute_before(SystemTime::now() - Duration::from_secs(60))]
 #[case::dated_ahead(SystemTime::now() + Duration::from_secs(60 * 60))]
@@ -117,67 +40,13 @@ async fn test_peers_reached_before_a_restart_are_not_redialed(#[case] reached_at
     let since = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 2)), TEST_CHAIN_ID);
     let (mut driver, _dir) = public_driver_with_bootstore(&[before.clone(), since.clone()]);
     reach(&mut driver.bootstore, &before, reached_at);
-    driver.store_interval = Duration::from_millis(100);
     let (handler, mut records) = driver.start();
     wait_until_started(&handler).await;
     reach_through(&handler, &since);
 
-    let mut handed_over = Vec::new();
-    let until_since = async {
-        loop {
-            let record = records.recv().await.expect("the driver runs");
-            let done = record == since;
-            handed_over.push(record);
-            if done {
-                break;
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), until_since)
-        .await
-        .expect("the driver didn't hand over a peer gossip reached since the restart");
-    assert!(
-        !handed_over.contains(&before),
-        "the driver redialed a peer reached before the restart"
-    );
-}
+    let answer = request_records(&handler, &mut records, 10).await;
 
-/// Session records go through the same channel to gossip, and the driver hands a session's
-/// record over only once, when the session starts. So the saved records should leave half of
-/// the channel free, rather than fill it at every store interval, which drops the session records
-/// that arrive until gossip catches up.
-#[test]
-fn test_saved_records_leave_room_for_session_records() {
-    let saved: Vec<Enr> = (1..=4)
-        .map(|host| enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, host)), TEST_CHAIN_ID))
-        .collect();
-    let store = store_with_tiers(&saved, &[]);
-    let (sender, _receiver) = mpsc::channel(4);
-
-    forward_saved(&store, TEST_CHAIN_ID, &sender, fixed_now(), SystemTime::UNIX_EPOCH);
-
-    let free = sender.capacity();
-    assert_eq!(free, 2, "the saved records left {free} of 4 places in the channel free");
-}
-
-/// Gossip redials a peer only when discovery hands it over again, and discovery reports a
-/// session only once, when it starts. So the driver should hand the saved records over again
-/// every store interval, for gossip to redial the peers it lost.
-#[tokio::test]
-async fn test_saved_records_are_handed_over_again() {
-    let public = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), TEST_CHAIN_ID);
-    let (mut driver, _dir) = public_driver_with_bootstore(std::slice::from_ref(&public));
-    driver.store_interval = Duration::from_millis(100);
-    let (handler, mut records) = driver.start();
-    reach_through(&handler, &public);
-
-    for _ in 0..2 {
-        let record = tokio::time::timeout(Duration::from_secs(5), records.recv())
-            .await
-            .expect("the driver hands the saved record over")
-            .expect("the driver runs");
-        assert_eq!(record, public);
-    }
+    assert_eq!(answer, [since], "the driver redialed a peer reached before the restart");
 }
 
 /// Such a node should also remove the saved records it leaves out from its bootstore, so
