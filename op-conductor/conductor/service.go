@@ -932,7 +932,7 @@ func (oc *OpConductor) stopAndTransfer() error {
 		return oc.recordTransferResult(err)
 	}
 	if len(selection.Targets) == 0 {
-		oc.log.Debug("no leadership transfer targets selected, keeping sequencer active")
+		oc.log.Warn("no leadership transfer targets selected, keeping sequencer active")
 		return nil
 	}
 
@@ -950,7 +950,7 @@ func (oc *OpConductor) transferLeader() error {
 
 func (oc *OpConductor) recordTransferResult(err error) error {
 	if errors.Is(err, errNoTransferTargets) {
-		oc.log.Debug("no leadership transfer targets selected, skipping")
+		oc.log.Warn("no leadership transfer targets selected, skipping")
 		return nil
 	}
 	oc.metrics.RecordLeaderTransfer(err == nil)
