@@ -206,7 +206,7 @@ impl Behaviour {
     /// Protects a peer. It no longer counts toward its subnet's limit.
     pub fn protect_peer(&mut self, peer_id: PeerId) {
         self.protected_peers.insert(peer_id);
-        self.subnets.peers.remove(&peer_id);
+        self.subnets.remove(&peer_id);
         debug!(target: "gossip", peer=?peer_id, "Protected peer");
     }
 
@@ -391,11 +391,10 @@ impl NetworkBehaviour for Behaviour {
             !self.is_protected_peer(&peer) &&
             let Some(ip) = addresses.iter().find_map(ConnectionGater::ip_from_addr)
         {
-            self.subnets.try_add(peer, ip).map_err(|refusal| {
+            self.subnets.try_add_dial(connection_id, peer, ip).map_err(|refusal| {
                 debug!(target: "gossip", %peer, ?addresses, %refusal, "Refusing our dial while its subnet is full");
                 ConnectionDenied::new(refusal)
             })?;
-            self.subnets.dials.insert(connection_id, peer);
         }
         Ok(Vec::new())
     }
@@ -568,6 +567,24 @@ impl Subnets {
     /// Counts `peer` at `ip`, unless it is new and its subnet is full.
     fn try_add(&mut self, peer: PeerId, ip: CanonicalIp) -> Result<(), DialError> {
         if self.peers.try_add(peer, ip) { Ok(()) } else { Err(self.refusal(ip)) }
+    }
+
+    /// Counts the peer of our dial `connection_id` at `ip`, unless it is new and its subnet is
+    /// full, and keeps the dial in flight until it connects or fails.
+    fn try_add_dial(
+        &mut self,
+        connection_id: ConnectionId,
+        peer: PeerId,
+        ip: CanonicalIp,
+    ) -> Result<(), DialError> {
+        self.try_add(peer, ip)?;
+        self.dials.insert(connection_id, peer);
+        Ok(())
+    }
+
+    /// Stops counting `peer`, whatever its connections and dials, as when it is protected.
+    fn remove(&mut self, peer: &PeerId) {
+        self.peers.remove(peer);
     }
 
     /// Returns the refusal of a new peer at `ip`.
