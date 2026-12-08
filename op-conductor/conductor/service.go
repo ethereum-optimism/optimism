@@ -994,9 +994,7 @@ func (oc *OpConductor) setNoTransferTargets(blocked bool) {
 		return
 	}
 	oc.noTransferTargets = blocked
-	if recorder, ok := oc.metrics.(interface{ RecordNoTransferTargets(bool) }); ok {
-		recorder.RecordNoTransferTargets(blocked)
-	}
+	oc.metrics.RecordNoTransferTargets(blocked)
 }
 
 func (oc *OpConductor) executeTransfer(ctx context.Context, healthDriven bool) error {

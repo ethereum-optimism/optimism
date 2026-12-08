@@ -15,6 +15,7 @@ type Metricer interface {
 	RecordUp()
 	RecordStateChange(leader bool, healthy bool, active bool)
 	RecordLeaderTransfer(success bool)
+	RecordNoTransferTargets(blocked bool)
 	RecordStartSequencer(success bool)
 	RecordStopSequencer(success bool)
 	RecordHealthCheck(success bool, err error)
