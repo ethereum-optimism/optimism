@@ -1,4 +1,4 @@
-# Upstream mirrors: where OP code duplicates reth / revm / alloy
+# Upstream mirrors: where OP code duplicates reth / evm2 / revm / alloy
 
 Some OP code **reproduces upstream logic instead of calling it** — a trait-method body
 derived from an upstream default, a helper rebuilt locally, a set we enumerate by hand.
