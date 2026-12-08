@@ -566,11 +566,14 @@ impl Discv5Driver {
                             }
                             HandlerRequest::RequestPeers(mut request) => {
                                 let wanted = request.want;
+                                let room = enr_sender.capacity();
                                 // Nothing else sends meanwhile, so the records picked all fit.
-                                request.want = wanted.min(enr_sender.capacity());
+                                request.want = wanted.min(room);
                                 let picked = pick_peers(request, &store, chain_id, &ours, &mut handed_out, SystemTime::now(), driver_started_at);
-                                if picked.len() < wanted {
+                                if picked.len() < wanted.min(room) {
                                     debug!(target: "discovery", wanted, picked = picked.len(), "Discovery holds fewer usable records than gossip asked for");
+                                } else if room < wanted {
+                                    debug!(target: "discovery", wanted, room, "Gossip asked for more records than its channel has room for");
                                 }
                                 for enr in picked {
                                     // Only a closed channel refuses them.
