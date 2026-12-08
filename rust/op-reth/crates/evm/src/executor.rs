@@ -25,6 +25,9 @@ use reth_evm::{
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
 
+#[cfg(feature = "std")]
+use reth_evm::precompile_cache::PrecompileCachePolicy;
+
 /// Returns the precompiles of `spec` for op-reth's transaction type.
 pub fn op_reth_precompiles(spec: OpSpecId) -> Precompiles<OpRethEvmTypes> {
     static PRECOMPILES: OpPrecompileCache<OpTxEnv> = OpPrecompileCache::new();
@@ -43,6 +46,8 @@ pub trait RefundObserverFactory: Debug + Send + Sync {
 pub struct OpBlockExecutorFactory {
     chain_spec: Arc<OpChainSpec>,
     precompiles: fn(OpSpecId) -> Precompiles<OpRethEvmTypes>,
+    #[cfg(feature = "std")]
+    precompile_cache_policy: PrecompileCachePolicy,
     refund_observer_factory: Option<Arc<dyn RefundObserverFactory>>,
 }
 
@@ -50,21 +55,49 @@ impl OpBlockExecutorFactory {
     /// Creates a factory for the chain with `chain_spec`, whose executors produce no
     /// post-execution refunds.
     pub const fn new(chain_spec: Arc<OpChainSpec>) -> Self {
-        Self { chain_spec, precompiles: op_reth_precompiles, refund_observer_factory: None }
+        Self {
+            chain_spec,
+            precompiles: op_reth_precompiles,
+            // Every precompile of `op_reth_precompiles` is a pure function of its input and spec.
+            #[cfg(feature = "std")]
+            precompile_cache_policy: PrecompileCachePolicy::All,
+            refund_observer_factory: None,
+        }
     }
 
     /// Sets the precompiles of each spec, in place of [`op_reth_precompiles`].
-    pub const fn with_precompiles(
+    ///
+    /// The engine serves none of their results from its precompile cache unless
+    /// `with_precompile_cache_policy` says which of them are pure.
+    pub fn with_precompiles(
         mut self,
         precompiles: fn(OpSpecId) -> Precompiles<OpRethEvmTypes>,
     ) -> Self {
         self.precompiles = precompiles;
+        #[cfg(feature = "std")]
+        {
+            self.precompile_cache_policy = PrecompileCachePolicy::Disabled;
+        }
+        self
+    }
+
+    /// Sets which precompiles the engine may serve from its precompile cache. Only a precompile
+    /// whose output depends on nothing but its input and the spec may be cached.
+    #[cfg(feature = "std")]
+    pub fn with_precompile_cache_policy(mut self, policy: PrecompileCachePolicy) -> Self {
+        self.precompile_cache_policy = policy;
         self
     }
 
     /// Returns the precompiles of `spec`.
     pub fn precompiles(&self, spec: OpSpecId) -> Precompiles<OpRethEvmTypes> {
         (self.precompiles)(spec)
+    }
+
+    /// Returns which precompiles the engine may serve from its precompile cache.
+    #[cfg(feature = "std")]
+    pub const fn precompile_cache_policy(&self) -> &PrecompileCachePolicy {
+        &self.precompile_cache_policy
     }
 
     /// Sets the factory of the refund observers that the executors produce post-execution
@@ -286,22 +319,27 @@ mod tests {
     use crate::{ConfigurePostExecEvm, OpEvmConfig, PostExecMode, is_invalid_payload_error};
     use alloy_consensus::{Block, Header, SignableTransaction, TxEip1559, transaction::Recovered};
     use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use evm2::{
         Inspector,
         bytecode::Bytecode,
-        evm::{AccountInfo, InMemoryDB},
+        evm::{AccountInfo, InMemoryDB, precompile::PrecompileOutput},
+        precompiles::{Precompile, PrecompileId},
     };
     use op_evm2::{
         constants::L1_BLOCK_CONTRACT,
+        op_precompile_map,
         post_exec::{PostExecExecutedTx, PostExecTxContext, RevertToCheckpointError},
     };
-    use reth_evm::database::StateProviderDatabase;
+    use reth_evm::{
+        ConfigureEvm, database::StateProviderDatabase, precompile_cache::PrecompileCacheMap,
+    };
     use reth_optimism_chainspec::{OP_DEV, OpChainSpecBuilder};
     use reth_optimism_primitives::OpBlock;
     use reth_primitives_traits::{Account, Bytecode as RethBytecode, SealedBlock};
     use reth_storage_api::EvmStateProvider;
     use reth_storage_errors::provider::{ProviderError, ProviderResult};
+    use std::borrow::Cow;
 
     const CALLER: Address = Address::repeat_byte(0xaa);
     const TARGET: Address = Address::repeat_byte(0x33);
@@ -392,11 +430,15 @@ mod tests {
     }
 
     fn call(nonce: u64) -> Recovered<OpTransactionSigned> {
+        call_to(TARGET, nonce)
+    }
+
+    fn call_to(to: Address, nonce: u64) -> Recovered<OpTransactionSigned> {
         let tx = TxEip1559 {
             chain_id: OP_DEV.chain.id(),
             nonce,
             gas_limit: 100_000,
-            to: TxKind::Call(TARGET),
+            to: TxKind::Call(to),
             ..Default::default()
         }
         .into_signed(Signature::new(U256::ZERO, U256::ZERO, false));
@@ -464,6 +506,59 @@ mod tests {
         assert_eq!(factory.created.load(Ordering::Relaxed), 0);
         assert_eq!(execute(&mut executor, call(0)), 0);
         assert!(executor.post_exec_entries().is_empty());
+    }
+
+    const COUNTER: Address = Address::repeat_byte(0xcc);
+    static COUNTER_CALLS: AtomicU64 = AtomicU64::new(0);
+
+    /// The OP precompiles and, at [`COUNTER`], an impure precompile that counts its calls.
+    fn counting_precompiles(spec: OpSpecId) -> Precompiles<OpRethEvmTypes> {
+        let mut precompiles = Precompiles::new(Cow::Owned(op_precompile_map(spec)));
+        precompiles.as_map_mut().insert(Precompile::new(
+            COUNTER,
+            PrecompileId::custom("counter"),
+            |_, _, _| {
+                let calls = COUNTER_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+                Ok(PrecompileOutput::new(Bytes::copy_from_slice(&calls.to_be_bytes())))
+            },
+        ));
+        precompiles
+    }
+
+    /// Calls [`COUNTER`] in two blocks that the engine executes with one precompile cache, and
+    /// returns how often the precompile ran.
+    fn counter_runs_on_the_engine_path(config: &OpEvmConfig) -> u64 {
+        let block = block();
+        let cache = PrecompileCacheMap::default();
+        let before = COUNTER_CALLS.load(Ordering::Relaxed);
+        for _ in 0..2 {
+            let env = config.evm_env(block.header()).expect("the env builds");
+            let evm = config.evm_with_precompile_cache(db(), env, cache.clone(), false);
+            let ctx = config.context_for_block(&block).expect("the context builds");
+            let mut executor = config.block_executor_factory().create_executor(evm, ctx);
+            executor.apply_pre_execution_changes().expect("the pre-execution changes apply");
+            execute(&mut executor, call_to(COUNTER, 0));
+        }
+        COUNTER_CALLS.load(Ordering::Relaxed) - before
+    }
+
+    /// A precompile set installed with `with_precompiles` may hold impure precompiles, so the
+    /// engine caches none of its results unless the caller states a policy.
+    #[test]
+    fn custom_precompiles_are_uncached_unless_a_policy_says_otherwise() {
+        let custom = config().with_precompiles(counting_precompiles);
+        assert_eq!(counter_runs_on_the_engine_path(&custom), 2, "each call executes");
+
+        let cached = custom.with_precompile_cache_policy(PrecompileCachePolicy::All);
+        assert_eq!(counter_runs_on_the_engine_path(&cached), 1, "the second call is cached");
+    }
+
+    #[test]
+    fn op_precompiles_are_cached() {
+        assert!(matches!(
+            config().executor_factory.precompile_cache_policy(),
+            PrecompileCachePolicy::All
+        ));
     }
 
     /// The state of [`db`] behind reth's state provider interface, whose storage reads of

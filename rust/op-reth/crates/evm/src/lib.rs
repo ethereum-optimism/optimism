@@ -101,11 +101,22 @@ impl OpEvmConfig {
     }
 
     /// Sets the precompiles of each spec, in place of [`op_reth_precompiles`].
+    ///
+    /// The engine serves none of their results from its precompile cache unless
+    /// [`Self::with_precompile_cache_policy`] says which of them are pure.
     pub fn with_precompiles(
         mut self,
         precompiles: fn(OpSpecId) -> Precompiles<OpRethEvmTypes>,
     ) -> Self {
         self.executor_factory = self.executor_factory.with_precompiles(precompiles);
+        self
+    }
+
+    /// Sets which precompiles the engine may serve from its precompile cache. Only a precompile
+    /// whose output depends on nothing but its input and the spec may be cached.
+    #[cfg(feature = "std")]
+    pub fn with_precompile_cache_policy(mut self, policy: PrecompileCachePolicy) -> Self {
+        self.executor_factory = self.executor_factory.with_precompile_cache_policy(policy);
         self
     }
 
@@ -297,8 +308,10 @@ impl ConfigureEvm for OpEvmConfig {
     /// UPSTREAM-MIRROR(override): reth@rev:28a437c
     /// `reth_evm::ConfigureEvm::evm_with_precompile_cache`
     ///
-    /// Every OP precompile is a pure function of its input and the spec, so all of them are
-    /// cached, like upstream's Ethereum configuration does.
+    /// Caches the results of the precompiles that the executor factory's precompile cache policy
+    /// allows: all of [`op_reth_precompiles`], which are pure functions of their input and the
+    /// spec, like upstream's Ethereum configuration; none of a set installed with
+    /// [`Self::with_precompiles`], unless its caller states a policy.
     #[cfg(feature = "std")]
     fn evm_with_precompile_cache<'a, DB>(
         &self,
@@ -310,12 +323,13 @@ impl ConfigureEvm for OpEvmConfig {
     where
         DB: Database + 'a,
     {
+        let policy = self.executor_factory.precompile_cache_policy().clone();
         self.executor_factory.build_evm(evm2::evm::Db::new(db), evm_env, |spec| {
             CachedPrecompileProvider::new(
                 self.executor_factory.precompiles(spec),
                 cache_map,
                 spec,
-                PrecompileCachePolicy::All,
+                policy,
                 metrics_enabled,
             )
         })
