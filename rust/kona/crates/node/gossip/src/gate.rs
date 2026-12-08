@@ -267,6 +267,19 @@ impl Behaviour {
         self.subnets.check(ip)
     }
 
+    /// Returns the subnet limit of [`Self::check_addr`] as a check of new peers at their IPs, for
+    /// discovery to leave out the records gossip would refuse, see
+    /// [`GossipDriver::discovered_dial_filter`](crate::GossipDriver::discovered_dial_filter).
+    ///
+    /// It starts from the gate's counts, and counts each unprotected peer it accepts on its own
+    /// copy, so that the records it accepts together don't overfill a subnet either. The gate's
+    /// counts don't change.
+    pub(crate) fn subnet_filter(&self) -> impl FnMut(PeerId, CanonicalIp) -> bool + Send + 'static {
+        let protected = self.protected_peers.clone();
+        let mut peers = self.subnets.peers.clone();
+        move |peer_id, ip| protected.contains(&peer_id) || peers.try_add(peer_id, ip)
+    }
+
     /// Returns whether an IP address lies in a blocked subnet.
     pub fn is_in_blocked_subnet(&self, ip: &CanonicalIp) -> bool {
         self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
@@ -1152,6 +1165,29 @@ mod tests {
         assert!(
             matches!(refusal, Err(DialError::PeersPerSubnetLimit { limit: 1, .. })),
             "{refusal:?}"
+        );
+    }
+
+    /// The subnet filter for discovery starts from the gate's counts, and counts each unprotected
+    /// peer it accepts on its own copy, so that one answer doesn't overfill a subnet. A protected
+    /// peer passes a full subnet, and the gate's own counts don't change.
+    #[test]
+    fn test_the_subnet_filter_counts_on_a_copy() {
+        let mut gate = subnet_limit_one();
+        Direction::Inbound.connect(&mut gate, PeerId::random(), 0, PUBLIC_IP).expect("let in");
+        let protected = PeerId::random();
+        gate.protect_peer(protected);
+        let ip = |ip: &str| -> CanonicalIp { ip.parse().unwrap() };
+
+        let mut fits = gate.subnet_filter();
+
+        assert!(!fits(PeerId::random(), ip(SAME_SUBNET_IP)), "a new peer in a full subnet");
+        assert!(fits(protected, ip(SAME_SUBNET_IP)), "a protected peer in a full subnet");
+        assert!(fits(PeerId::random(), ip(OTHER_SUBNET_IP)), "a new peer in another subnet");
+        assert!(!fits(PeerId::random(), ip(OTHER_SUBNET_IP)), "a new peer in the subnet it filled");
+        assert!(
+            gate.check_addr(&PeerId::random(), ip(OTHER_SUBNET_IP)).is_ok(),
+            "the gate counted a peer the filter accepted"
         );
     }
 

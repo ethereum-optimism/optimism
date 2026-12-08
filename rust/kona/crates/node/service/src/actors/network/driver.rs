@@ -1,7 +1,14 @@
 use kona_disc::{AdvertiseTcpPortError, Discv5Driver};
 use kona_gossip::{ConnectionGater, GossipDriverStarter, PEER_SCORE_INSPECT_FREQUENCY, StartError};
+use std::time::Duration;
+use tokio::time::MissedTickBehavior;
 
 use crate::actors::network::handler::{NetworkHandler, RunningDiscovery};
+
+/// How often the network asks discovery for peers to dial while gossip wants more, see
+/// [`NetworkHandler::peer_requests`]: as often as op-node's discovery process looks for peers
+/// while it has fewer than its low tide.
+const PEER_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A network driver. This is the driver that is used to start the network.
 #[derive(Debug)]
@@ -46,6 +53,10 @@ impl NetworkDriver {
         // We are checking the peer scores every [`PEER_SCORE_INSPECT_FREQUENCY`] seconds.
         let peer_score_inspector = tokio::time::interval(*PEER_SCORE_INSPECT_FREQUENCY);
 
-        Ok(NetworkHandler { gossip, discovery, peer_score_inspector })
+        // Its first tick is due at once, so that gossip asks for peers as soon as it starts.
+        let mut peer_requests = tokio::time::interval(PEER_REQUEST_INTERVAL);
+        peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        Ok(NetworkHandler { gossip, discovery, peer_score_inspector, peer_requests })
     }
 }

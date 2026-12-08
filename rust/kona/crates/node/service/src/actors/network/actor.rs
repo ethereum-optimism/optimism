@@ -185,6 +185,10 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
                 }
                 Ok(())
             }
+            _ = self.handler.peer_requests.tick(), if self.handler.discovery.is_some() => {
+                self.handler.request_peers();
+                Ok(())
+            }
             _ = self.handler.peer_score_inspector.tick(), if self.handler.gossip.config().peer_monitoring.is_some() => {
                 self.handler.handle_peer_monitoring().await;
                 Ok(())

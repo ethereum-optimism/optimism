@@ -119,6 +119,11 @@ impl PeerRequest {
     ) -> Self {
         Self { want, would_dial: Box::new(would_dial) }
     }
+
+    /// Returns how many records gossip wants.
+    pub const fn want(&self) -> usize {
+        self.want
+    }
 }
 
 impl std::fmt::Debug for PeerRequest {

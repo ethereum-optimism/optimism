@@ -17,7 +17,7 @@ use libp2p::{
 use libp2p_identity::Keypair;
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -644,7 +644,7 @@ where
     /// have [`PeerLimits::lo`] unprotected peers, and half of that, rounded up, among unprotected
     /// peers it dialed, counting its dials in flight to unprotected peers toward both. Protected
     /// peers don't count. 0 when the node has enough peers. See [`PeerLimits`].
-    pub(crate) fn discovered_dials_wanted(&self) -> usize {
+    pub fn discovered_dials_wanted(&self) -> usize {
         let gate = &self.swarm.behaviour().gate;
         let (connected, dialed, dialing) = unprotected_counts(
             &self.connections,
@@ -652,6 +652,27 @@ where
             |peer_id| gate.is_protected_peer(peer_id),
         );
         self.config.peer_limits.dials_wanted(connected, dialed, dialing)
+    }
+
+    /// Returns a filter of the records discovery hands over when the driver asks for peers, which
+    /// discovery calls with the peer ID and TCP IP of each: it leaves out the peers the driver is
+    /// connected to or dialing, and those the gate would refuse for the subnet limit, counting the
+    /// ones it accepts toward their subnets.
+    ///
+    /// It leaves the gate's other checks to the dial, which still makes all of them: the blocked
+    /// peers, IP addresses and subnets, and the redial limit. The two it makes would otherwise
+    /// fill every answer. The connected peers have the freshest evidence, so they lead discovery's
+    /// order, and an attacker decides how many records land in one subnet. The blocklists are the
+    /// operator's, and short, and the redial limit bites only after many dials, so a record the
+    /// gate then refuses only costs a place in one answer. Checking them here too would need no
+    /// change to discovery, but copies of the blocklists at every request.
+    pub fn discovered_dial_filter(
+        &self,
+    ) -> impl FnMut(PeerId, CanonicalIp) -> bool + Send + 'static {
+        let skip: HashSet<PeerId> =
+            self.connections.keys().chain(self.connection_gate.current_dials()).copied().collect();
+        let mut fits_subnet = self.swarm.behaviour().gate.subnet_filter();
+        move |peer_id, ip| !skip.contains(&peer_id) && fits_subnet(peer_id, ip)
     }
 
     /// Dials a peer discovery handed over, unless it is connected or the driver has enough peers,
