@@ -204,6 +204,37 @@ fn test_unusable_records_are_left_out(#[case] unusable: Unusable) {
     assert_eq!(picked, [], "handed out a record that is {unusable:?}");
 }
 
+/// A bootnode whose record the store holds too, as a peer gossip reached, should be handed out
+/// once, in the first tier it is in.
+#[test]
+fn test_a_saved_bootnode_is_handed_out_once() {
+    let bootnode = public_enr(1, 1);
+    let mut store = BootStore::in_memory();
+    store.add_enr(bootnode.clone());
+    reach(&mut store, &bootnode, fixed_now());
+
+    let picked = pick(request(10), &store, std::slice::from_ref(&bootnode));
+
+    assert_eq!(picked, [bootnode]);
+}
+
+/// A peer gossip reached too long ago to redial, which discovery had a session with since, should
+/// still be handed out, with the nodes discovery had a session with: before the bootnodes.
+#[rstest]
+#[case::before_the_driver_started(driver_started_at() - Duration::from_secs(60))]
+#[case::a_day_ago(fixed_now() - REDIAL_MAX_AGE - Duration::from_secs(60))]
+fn test_a_peer_reached_long_ago_comes_with_the_sessions(#[case] reached_at: SystemTime) {
+    let [peer, bootnode] = [1, 2].map(|host| public_enr(1, host));
+    let mut store = BootStore::in_memory();
+    store.add_enr(peer.clone());
+    reach(&mut store, &peer, reached_at);
+    start_session(&mut store, &peer, fixed_now());
+
+    let picked = pick(request(1), &store, std::slice::from_ref(&bootnode));
+
+    assert_eq!(picked, [peer]);
+}
+
 /// The driver should hand out a record again once [`HANDED_OUT_COOLDOWN`] has passed, as it
 /// handed out the saved records every store interval before gossip asked for them: a peer that
 /// didn't answer may have restarted since, and gossip keeps asking only while it needs peers.
