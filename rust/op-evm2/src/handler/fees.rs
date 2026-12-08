@@ -70,9 +70,9 @@ impl<X: AsOpTx> TxHandlerHooks<OpEvmTypes<X>> for OpTxHandlerHooks {
         }
 
         let info = &host.ext().l1_block_info;
-        let l1_cost = info.calculate_tx_l1_cost(&envelope.encoded, spec);
+        let l1_cost = info.tx_l1_cost(envelope, spec);
         let operator_fee =
-            info.operator_fee_charge(&envelope.encoded, U256::from(envelope.gas_limit()), spec);
+            info.operator_fee_charge(envelope.encoded(), U256::from(envelope.gas_limit()), spec);
         let op_fees = l1_cost.saturating_add(operator_fee);
         host.ext_mut().tx_l1_cost = l1_cost;
 
@@ -134,7 +134,7 @@ impl<X: AsOpTx> TxHandlerHooks<OpEvmTypes<X>> for OpTxHandlerHooks {
         let beneficiary = host.block().beneficiary;
         let l1_cost = host.ext().tx_l1_cost;
         let info = &host.ext().l1_block_info;
-        let operator_fee = info.operator_fee_charge(&envelope.encoded, U256::from(gas_used), spec);
+        let operator_fee = info.operator_fee_charge(envelope.encoded(), U256::from(gas_used), spec);
         let operator_fee_refund = info.operator_fee_refund(gas_limit, gas_used, spec);
 
         if host.feature(EvmFeatures::FEE_CHARGE) {
