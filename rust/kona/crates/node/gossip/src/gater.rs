@@ -423,7 +423,7 @@ fn test_addr_in_a_full_subnet_is_not_dialed() {
     let mut gate = gate::Behaviour::default();
     let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
     let remote: Multiaddr = format!("/ip4/{PUBLIC_IP}/tcp/9222").parse().unwrap();
-    for host in 0..PeersPerSubnet::DEFAULT_LIMIT {
+    for host in 0..PeersPerSubnet::DEFAULT_LIMIT.get() {
         let id = ConnectionId::new_unchecked(host);
         assert!(
             gate.handle_established_inbound_connection(id, PeerId::random(), &local, &remote)

@@ -3,7 +3,7 @@
 use crate::{CanonicalIp, CanonicalNet};
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use libp2p::PeerId;
-use std::{collections::HashMap, net::IpAddr};
+use std::{collections::HashMap, net::IpAddr, num::NonZeroUsize};
 
 /// The prefix length of an IPv4 subnet: a /24, about one hosting block.
 const IPV4_PREFIX: u8 = 24;
@@ -25,8 +25,9 @@ const IPV6_PREFIX: u8 = 56;
 /// internet can't connect from one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeersPerSubnet {
-    /// The most peers from one subnet.
-    limit: usize,
+    /// The most peers from one subnet. Never 0, so that a subnet that isn't public, which has no
+    /// peers counted, always has room.
+    limit: NonZeroUsize,
     /// Each peer counted, and the subnet it counts in.
     peers: HashMap<PeerId, CanonicalNet>,
     /// The peers in each subnet that has any.
@@ -35,15 +36,15 @@ pub struct PeersPerSubnet {
 
 impl PeersPerSubnet {
     /// The most peers from one subnet by default, as geth allows per /24 in its discovery table.
-    pub const DEFAULT_LIMIT: usize = 10;
+    pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 
     /// Returns no peers yet, with room for `limit` in each subnet.
-    pub fn new(limit: usize) -> Self {
+    pub fn new(limit: NonZeroUsize) -> Self {
         Self { limit, peers: HashMap::new(), counts: HashMap::new() }
     }
 
     /// Returns the most peers from one subnet.
-    pub const fn limit(&self) -> usize {
+    pub const fn limit(&self) -> NonZeroUsize {
         self.limit
     }
 
@@ -59,7 +60,7 @@ impl PeersPerSubnet {
     /// Returns whether a new peer at `ip` could be added: whether its subnet has fewer than
     /// [`Self::limit`] peers, as a subnet that isn't public always has, having none counted.
     pub fn has_room(&self, ip: &CanonicalIp) -> bool {
-        self.count(ip) < self.limit
+        self.count(ip) < self.limit.get()
     }
 
     /// Returns how many peers the subnet of `ip` has.
@@ -76,7 +77,7 @@ impl PeersPerSubnet {
         }
         let subnet = Self::subnet(&ip);
         let count = self.counts.entry(subnet).or_default();
-        if *count >= self.limit {
+        if *count >= self.limit.get() {
             return false;
         }
         *count += 1;
@@ -136,7 +137,7 @@ mod tests {
     #[case::v4("1.2.3.255", "1.2.4.0")]
     #[case::v6("2a00:1450:1:23ff::1", "2a00:1450:1:2400::1")]
     fn test_neighbouring_subnets_count_apart(#[case] full: &str, #[case] neighbour: &str) {
-        let mut peers = PeersPerSubnet::new(1);
+        let mut peers = PeersPerSubnet::new(NonZeroUsize::MIN);
         assert!(peers.try_add(PeerId::random(), ip(full)));
         assert!(!peers.has_room(&ip(full)));
         assert!(peers.try_add(PeerId::random(), ip(neighbour)));
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn test_a_subnet_takes_peers_up_to_the_limit() {
         let mut peers = PeersPerSubnet::default();
-        assert_eq!(peers.limit(), 10);
+        assert_eq!(peers.limit().get(), 10);
         let first = PeerId::random();
         assert!(peers.try_add(first, ip(PUBLIC_IP)));
         for _ in 0..8 {
@@ -169,7 +170,7 @@ mod tests {
     /// subnet or once its subnet is full.
     #[test]
     fn test_a_peer_counts_once() {
-        let mut peers = PeersPerSubnet::new(1);
+        let mut peers = PeersPerSubnet::new(NonZeroUsize::MIN);
         let peer = PeerId::random();
         assert!(peers.try_add(peer, ip(PUBLIC_IP)));
         assert!(peers.try_add(peer, ip(PUBLIC_IP)));
@@ -178,14 +179,14 @@ mod tests {
         assert_eq!(peers.count(&ip(OTHER_SUBNET_IP)), 0);
 
         peers.remove(&peer);
-        assert_eq!(peers, PeersPerSubnet::new(1));
+        assert_eq!(peers, PeersPerSubnet::new(NonZeroUsize::MIN));
     }
 
     /// Removing a peer that isn't counted changes nothing, even one at a counted peer's address,
     /// or one refused for a full subnet.
     #[test]
     fn test_removing_an_uncounted_peer_changes_nothing() {
-        let mut peers = PeersPerSubnet::new(1);
+        let mut peers = PeersPerSubnet::new(NonZeroUsize::MIN);
         assert!(peers.try_add(PeerId::random(), ip(PUBLIC_IP)));
         let refused = PeerId::random();
         assert!(!peers.try_add(refused, ip(PUBLIC_IP)));
@@ -206,7 +207,7 @@ mod tests {
     #[case::unique_local_v6("fd00::1")]
     #[case::documentation_v6("2001:db8::1")]
     fn test_non_public_peers_are_not_counted(#[case] address: &str) {
-        let mut peers = PeersPerSubnet::new(1);
+        let mut peers = PeersPerSubnet::new(NonZeroUsize::MIN);
         let added: Vec<_> = (0..3).map(|_| PeerId::random()).collect();
         for peer in &added {
             assert!(peers.has_room(&ip(address)));
@@ -215,6 +216,6 @@ mod tests {
         assert_eq!(peers.count(&ip(address)), 0);
 
         peers.remove(&added[0]);
-        assert_eq!(peers, PeersPerSubnet::new(1));
+        assert_eq!(peers, PeersPerSubnet::new(NonZeroUsize::MIN));
     }
 }

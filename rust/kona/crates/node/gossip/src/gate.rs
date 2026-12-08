@@ -591,7 +591,7 @@ impl Subnets {
     /// Returns the refusal of a new peer at `ip`.
     fn refusal(&self, ip: CanonicalIp) -> DialError {
         let subnet = PeersPerSubnet::subnet(&ip);
-        DialError::PeersPerSubnetLimit { ip, subnet, limit: self.peers.limit() }
+        DialError::PeersPerSubnetLimit { ip, subnet, limit: self.peers.limit().get() }
     }
 
     /// Forgets the dials that connected or failed, and stops counting a peer that has neither a
@@ -1154,7 +1154,10 @@ mod tests {
 
     /// A gate that allows one unprotected peer per subnet.
     fn subnet_limit_one() -> Behaviour {
-        let subnets = Subnets { peers: PeersPerSubnet::new(1), ..Subnets::default() };
+        let subnets = Subnets {
+            peers: PeersPerSubnet::new(std::num::NonZeroUsize::MIN),
+            ..Subnets::default()
+        };
         Behaviour { subnets, ..Behaviour::default() }
     }
 
