@@ -5,6 +5,11 @@
 // index 0). StoreLog fsyncs the entry to disk before returning, so SealBlock
 // is durable on return. AddLog buffers in memory and the entry is built on
 // SealBlock — atomicity is therefore guaranteed by the single StoreLog call.
+//
+// Contains reads a block's raft-wal entry until a lookup has found a message
+// in the block. After that it confirms the block's messages from a cache
+// derived from the entry (see contains_cache.go), at a cost that does not
+// depend on the block's log count.
 package raftwallogdb
 
 import (
@@ -17,6 +22,7 @@ import (
 	wal "github.com/hashicorp/raft-wal"
 
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 
 	"github.com/ethereum-optimism/optimism/op-core/interop"
 	messages "github.com/ethereum-optimism/optimism/op-core/interop/messages"
@@ -39,8 +45,8 @@ import (
 //	    [48..56) timestamp     (uint64 BE)
 //	    [56..88) checksum
 //
-// N = logCount, M = execMsgCount. Hashes are at a known fixed offset, so
-// Contains is an O(1) memcpy + checksum. OpenBlock walks both arrays once.
+// N = logCount, M = execMsgCount. raft-wal reads an entry whole, so every
+// read of a block costs in proportion to N and M.
 const (
 	blockRecordSize   = 80
 	logHashSize       = 32
@@ -49,9 +55,10 @@ const (
 )
 
 type DB struct {
-	mu      sync.RWMutex
-	w       *wal.WAL
-	chainID eth.ChainID
+	mu            sync.RWMutex
+	w             *wal.WAL
+	containsCache *containsCache
+	chainID       eth.ChainID
 
 	pendingParent eth.BlockID
 	pendingLogs   []pendingLog
@@ -158,14 +165,19 @@ func indexFor(blockNum uint64) uint64 { return blockNum + 1 }
 func blockNumFor(idx uint64) uint64   { return idx - 1 }
 
 // Open opens or creates a raft-wal-backed LogsDB at dir.
-func Open(dir string, chainID eth.ChainID) (*DB, error) {
+func Open(dir string, chainID eth.ChainID, logger log.Logger) (*DB, error) {
 	w, err := wal.Open(dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open raft-wal at %s: %w", dir, err)
 	}
-	d := &DB{w: w, chainID: chainID}
-	if err := d.refreshCache(); err != nil {
+	cache, err := openContainsCache(dir, logger.New("chain", chainID))
+	if err != nil {
 		_ = w.Close()
+		return nil, fmt.Errorf("failed to open contains cache at %s: %w", dir, err)
+	}
+	d := &DB{w: w, containsCache: cache, chainID: chainID}
+	if err := d.refreshCache(); err != nil {
+		_ = d.Close()
 		return nil, err
 	}
 	return d, nil
@@ -200,12 +212,12 @@ func (d *DB) refreshCache() error {
 
 // readBlockAt fetches the block record at the given raft-wal index.
 func (d *DB) readBlockAt(idx uint64) (blockRecord, error) {
-	var log raft.Log
-	if err := d.w.GetLog(idx, &log); err != nil {
+	var entry raft.Log
+	if err := d.w.GetLog(idx, &entry); err != nil {
 		return blockRecord{}, fmt.Errorf("%w: GetLog(idx %d, block %d): %w",
 			interop.ErrDatabaseFailure, idx, blockNumFor(idx), err)
 	}
-	rec, err := decodeBlockRecord(log.Data)
+	rec, err := decodeBlockRecord(entry.Data)
 	if err != nil {
 		return blockRecord{}, fmt.Errorf("%w: decode block record at idx %d (block %d): %w",
 			interop.ErrDatabaseFailure, idx, blockNumFor(idx), err)
@@ -300,6 +312,15 @@ func (d *DB) Contains(query messages.ContainsQuery) (messages.BlockSeal, error) 
 		return messages.BlockSeal{}, interop.ErrSkipped
 	}
 
+	// The cache can only confirm the message. d.firstBlock does not change while a block is
+	// cached: once the database holds blocks only clearLocked changes it, after it has emptied
+	// the cache.
+	pos := query.BlockNum - d.firstBlock
+	if block, logHash, ok := d.containsCache.logHash(pos, query.LogIdx); ok &&
+		block.Timestamp == query.Timestamp && d.messageChecksum(query, logHash) == query.Checksum {
+		return messages.BlockSeal{Hash: block.Hash, Number: query.BlockNum, Timestamp: block.Timestamp}, nil
+	}
+
 	rec, err := d.readBlockAt(indexFor(query.BlockNum))
 	if err != nil {
 		return messages.BlockSeal{}, err
@@ -310,19 +331,23 @@ func (d *DB) Contains(query messages.ContainsQuery) (messages.BlockSeal, error) 
 	if rec.Timestamp != query.Timestamp {
 		return messages.BlockSeal{}, fmt.Errorf("timestamp mismatch: expected %d, got %d: %w", query.Timestamp, rec.Timestamp, interop.ErrConflict)
 	}
+	if d.messageChecksum(query, rec.LogHash(query.LogIdx)) != query.Checksum {
+		return messages.BlockSeal{}, fmt.Errorf("checksum mismatch: %w", interop.ErrConflict)
+	}
+	d.containsCache.put(pos, rec)
+	return messages.BlockSeal{Hash: rec.Hash, Number: query.BlockNum, Timestamp: rec.Timestamp}, nil
+}
 
-	logHash := rec.LogHash(query.LogIdx)
-	expectedChecksum := messages.ChecksumArgs{
+// messageChecksum returns the checksum of the message the query asks for, if its log has the
+// given hash.
+func (d *DB) messageChecksum(query messages.ContainsQuery, logHash common.Hash) messages.MessageChecksum {
+	return messages.ChecksumArgs{
 		BlockNumber: query.BlockNum,
 		LogIndex:    query.LogIdx,
-		Timestamp:   rec.Timestamp,
+		Timestamp:   query.Timestamp,
 		ChainID:     d.chainID,
 		LogHash:     logHash,
 	}.Checksum()
-	if expectedChecksum != query.Checksum {
-		return messages.BlockSeal{}, fmt.Errorf("checksum mismatch: %w", interop.ErrConflict)
-	}
-	return messages.BlockSeal{Hash: rec.Hash, Number: query.BlockNum, Timestamp: rec.Timestamp}, nil
 }
 
 func (d *DB) AddLog(logHash common.Hash, parentBlock eth.BlockID, logIdx uint32, execMsg *messages.ExecutingMessage) error {
@@ -450,6 +475,8 @@ func (d *DB) Rewind(newHead eth.BlockID) error {
 	}
 
 	if newHead.Number < d.latest.Number {
+		// Before the entries go, so the cache never holds a block the WAL may have lost.
+		d.containsCache.reset()
 		if err := d.w.DeleteRange(indexFor(newHead.Number+1), indexFor(d.latest.Number)); err != nil {
 			return fmt.Errorf("failed to truncate raft-wal: %w", err)
 		}
@@ -470,6 +497,7 @@ func (d *DB) Clear() error {
 }
 
 func (d *DB) clearLocked() error {
+	d.containsCache.reset()
 	if d.hasBlocks {
 		if err := d.w.DeleteRange(indexFor(d.firstBlock), indexFor(d.latest.Number)); err != nil {
 			return fmt.Errorf("failed to clear raft-wal: %w", err)
@@ -488,5 +516,6 @@ func (d *DB) clearLocked() error {
 func (d *DB) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.containsCache.close()
 	return d.w.Close()
 }
