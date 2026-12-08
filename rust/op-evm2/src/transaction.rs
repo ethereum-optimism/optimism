@@ -3,6 +3,7 @@ use crate::fast_lz::flz_compress_len;
 use alloy_consensus::{Transaction, TxEip1559, TxEip2930, TxLegacy};
 use alloy_eips::{Encodable2718, Typed2718, eip2930::AccessList, eip7702::SignedAuthorization};
 use alloy_primitives::{B256, Bytes, ChainId, TxKind, U256};
+use core::sync::atomic::{AtomicU32, Ordering};
 use evm2::ethereum::LazyTxEip7702;
 use op_alloy_consensus::{
     DEPOSIT_TX_TYPE_ID, OpTxEnvelope, POST_EXEC_TX_TYPE_ID, TxDeposit, TxPostExec,
@@ -20,9 +21,13 @@ const MIN_TX_SIZE_SCALED: u64 = 100 * 1_000_000;
 
 /// Estimates the compressed size of a transaction from its EIP-2718 encoding, scaled by 1e6.
 pub fn estimate_tx_compressed_size(input: &[u8]) -> u64 {
-    let fastlz_size = flz_compress_len(input) as u64;
+    compressed_size_estimate(flz_compress_len(input))
+}
 
-    fastlz_size
+/// Estimates the compressed size of a transaction from the `FastLZ` length of its encoding,
+/// scaled by 1e6.
+fn compressed_size_estimate(fastlz_size: u32) -> u64 {
+    u64::from(fastlz_size)
         .saturating_mul(L1_COST_FASTLZ_COEF)
         .saturating_sub(L1_COST_INTERCEPT)
         .max(MIN_TX_SIZE_SCALED)
@@ -44,13 +49,60 @@ pub fn tx_da_footprint<T: Encodable2718>(tx: &T, da_footprint_gas_scalar: u64) -
 ///
 /// <https://github.com/ethereum-optimism/specs/blob/main/specs/protocol/jovian/exec-engine.md#da-footprint-block-limit>
 pub fn encoded_tx_da_footprint(encoded_2718: &[u8], da_footprint_gas_scalar: u64) -> u64 {
+    da_footprint(
+        encoded_2718,
+        || estimate_tx_compressed_size(encoded_2718),
+        da_footprint_gas_scalar,
+    )
+}
+
+/// Returns the DA footprint of the transaction with the encoding `encoded_2718`, whose
+/// [`estimate_tx_compressed_size`] is `compressed_size`.
+fn da_footprint(
+    encoded_2718: &[u8],
+    compressed_size: impl FnOnce() -> u64,
+    da_footprint_gas_scalar: u64,
+) -> u64 {
     if matches!(encoded_2718.first(), Some(&(DEPOSIT_TX_TYPE_ID | POST_EXEC_TX_TYPE_ID))) {
         return 0;
     }
 
-    estimate_tx_compressed_size(encoded_2718)
-        .saturating_div(1_000_000)
-        .saturating_mul(da_footprint_gas_scalar)
+    compressed_size().saturating_div(1_000_000).saturating_mul(da_footprint_gas_scalar)
+}
+
+/// The `FastLZ` length of an encoding, once it is computed.
+///
+/// A length of `u32::MAX` is never stored and stands for one that is not computed yet. The
+/// length is a function of the encoding, so concurrent first calls store the same value.
+#[derive(Debug)]
+struct FastLzLen(AtomicU32);
+
+impl FastLzLen {
+    const UNKNOWN: u32 = u32::MAX;
+
+    const fn new() -> Self {
+        Self(AtomicU32::new(Self::UNKNOWN))
+    }
+
+    /// Returns the `FastLZ` length of `encoded`, which must be the encoding that every earlier
+    /// call passed.
+    fn get_or_compute(&self, encoded: &[u8]) -> u32 {
+        let stored = self.0.load(Ordering::Relaxed);
+        if stored != Self::UNKNOWN {
+            return stored;
+        }
+        let len = flz_compress_len(encoded);
+        if len != Self::UNKNOWN {
+            self.0.store(len, Ordering::Relaxed);
+        }
+        len
+    }
+}
+
+impl Clone for FastLzLen {
+    fn clone(&self) -> Self {
+        Self(AtomicU32::new(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 /// Access to the [`OpTx`] inside the transaction type of an OP EVM: [`OpTx`] itself, or a type
@@ -77,21 +129,46 @@ impl AsOpTx for OpTx {
 ///
 /// The L1 data fee and the operator fee are functions of the encoding. A transaction with an
 /// empty encoding, such as a simulated call that was never signed, pays neither, but from Isthmus
-/// it is still refunded the operator fee of its unused gas.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// it is still refunded the operator fee of its unused gas. The encoding is set when the
+/// transaction is created and does not change.
+#[derive(Clone, Debug)]
 pub struct OpTx {
     /// The typed transaction.
     pub tx: OpTypedTx,
-    /// The EIP-2718 encoding of the signed transaction. The EVM never reads it for a deposit or a
-    /// post-exec transaction.
-    pub encoded: Bytes,
+    encoded: Bytes,
+    /// The `FastLZ` length of `encoded`, which the L1 data fee and the DA footprint both read.
+    fastlz_len: FastLzLen,
 }
+
+impl PartialEq for OpTx {
+    fn eq(&self, other: &Self) -> bool {
+        self.tx == other.tx && self.encoded == other.encoded
+    }
+}
+
+impl Eq for OpTx {}
 
 impl OpTx {
     /// Creates a transaction from its typed form and the EIP-2718 encoding of the signed
     /// transaction.
     pub const fn new(tx: OpTypedTx, encoded: Bytes) -> Self {
-        Self { tx, encoded }
+        Self { tx, encoded, fastlz_len: FastLzLen::new() }
+    }
+
+    /// Returns the EIP-2718 encoding of the signed transaction. The EVM never reads it for a
+    /// deposit or a post-exec transaction.
+    pub const fn encoded(&self) -> &Bytes {
+        &self.encoded
+    }
+
+    /// Returns [`estimate_tx_compressed_size`] of the encoding, computed on the first call.
+    pub(crate) fn estimated_compressed_size(&self) -> u64 {
+        compressed_size_estimate(self.fastlz_len.get_or_compute(&self.encoded))
+    }
+
+    /// Returns the DA footprint of the transaction, [`encoded_tx_da_footprint`] of its encoding.
+    pub fn da_footprint(&self, da_footprint_gas_scalar: u64) -> u64 {
+        da_footprint(&self.encoded, || self.estimated_compressed_size(), da_footprint_gas_scalar)
     }
 
     /// Creates a transaction with an empty encoding. See [`OpTx`] for the fees of one.
@@ -386,8 +463,64 @@ mod tests {
             assert_eq!(tx.gas_limit(), envelope.gas_limit());
             assert_eq!(tx.kind(), envelope.kind());
             assert_eq!(tx.input(), envelope.input());
-            assert_eq!(tx.encoded, Bytes::from(envelope.encoded_2718()));
+            assert_eq!(tx.encoded(), &Bytes::from(envelope.encoded_2718()));
         }
+    }
+
+    proptest::proptest! {
+        /// The compressed size that a transaction keeps, and the L1 data fee and the DA footprint
+        /// computed from it, are those of its encoding, on the first read, on later ones and on
+        /// a clone, for random encodings and the encodings of each transaction type.
+        #[test]
+        fn kept_compressed_size_is_that_of_the_encoding(
+            random in proptest::collection::vec(proptest::arbitrary::any::<u8>(), 0..600),
+            scalar in proptest::arbitrary::any::<u16>(),
+            l1_base_fee in 0u64..1_000_000_000_000,
+        ) {
+            use crate::{L1BlockInfo, OpSpecId};
+
+            let info = L1BlockInfo {
+                l1_base_fee: U256::from(l1_base_fee),
+                l1_base_fee_scalar: U256::from(5_227),
+                l1_blob_base_fee: Some(U256::from(1)),
+                l1_blob_base_fee_scalar: Some(U256::from(1_014_213)),
+                l1_fee_overhead: Some(U256::from(188)),
+                ..Default::default()
+            };
+            let encodings = envelopes().map(|envelope| Bytes::from(envelope.encoded_2718()));
+            for encoded in encodings.into_iter().chain([Bytes::from(random)]) {
+                let tx = OpTx::new(OpTypedTx::Legacy(TxLegacy::default()), encoded.clone());
+                let estimate = estimate_tx_compressed_size(&encoded);
+                let footprint = encoded_tx_da_footprint(&encoded, scalar.into());
+                for tx in [tx.clone(), tx] {
+                    for _ in 0..2 {
+                        proptest::prop_assert_eq!(tx.estimated_compressed_size(), estimate);
+                        proptest::prop_assert_eq!(tx.da_footprint(scalar.into()), footprint);
+                    }
+                    for spec in [OpSpecId::ECOTONE, OpSpecId::FJORD, OpSpecId::JOVIAN] {
+                        proptest::prop_assert_eq!(
+                            info.tx_l1_cost(&tx, spec),
+                            info.calculate_tx_l1_cost(&encoded, spec)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A clone keeps a computed compressed size, and transactions compare by their typed form and
+    /// encoding only.
+    #[test]
+    fn computed_compressed_size_is_cloned_and_ignored_by_equality() {
+        let encoded = Bytes::from(envelopes()[2].encoded_2718());
+        let computed = OpTx::new(OpTypedTx::Legacy(TxLegacy::default()), encoded.clone());
+        let fresh = computed.clone();
+        computed.estimated_compressed_size();
+
+        let clone = computed.clone();
+        assert_eq!(clone.fastlz_len.0.into_inner(), flz_compress_len(&encoded));
+        assert_eq!(computed, fresh);
+        assert_eq!(fresh.fastlz_len.0.into_inner(), FastLzLen::UNKNOWN);
     }
 
     #[test]
@@ -417,7 +550,7 @@ mod tests {
         assert_eq!(tx.gas_limit(), 0);
         assert_eq!(tx.input(), &post_exec.input);
         assert_eq!(tx.kind(), TxKind::Call(Address::ZERO));
-        assert_eq!(tx.encoded, Bytes::from(post_exec.encoded_2718()));
+        assert_eq!(tx.encoded(), &Bytes::from(post_exec.encoded_2718()));
     }
 
     #[test]

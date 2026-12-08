@@ -10,7 +10,7 @@ use crate::{
         PostExecTxContext, PostExecTxKind, RefundCorrection, RefundObserver,
         sanitize_producer_refund,
     },
-    transaction::{encoded_tx_da_footprint, tx_da_footprint},
+    transaction::tx_da_footprint,
 };
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use alloy_consensus::{Eip658Value, Receipt, Transaction, transaction::Recovered};
@@ -383,10 +383,10 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
         })
         .map_err(map_database_error)?
         .into();
-        Ok(if evm_tx.encoded.is_empty() {
+        Ok(if evm_tx.encoded().is_empty() {
             tx_da_footprint(tx, scalar)
         } else {
-            encoded_tx_da_footprint(&evm_tx.encoded, scalar)
+            evm_tx.da_footprint(scalar)
         })
     }
 
@@ -751,7 +751,7 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             self.select_refund(tx_index, tx_type, &result.result, proposal)?;
         let canonical_gas_used = evm_gas_used.saturating_sub(refund);
 
-        let encoded = &evm_tx.inner().op_tx().encoded;
+        let encoded = evm_tx.inner().op_tx().encoded();
         let deltas = self.settlement_deltas(tx, encoded, evm_gas_used, refund)?;
         let sender = evm_tx.signer();
         let settled_created = self.settle(&mut result.pending_state, sender, &deltas)?;

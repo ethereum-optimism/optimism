@@ -1,7 +1,7 @@
 //! Contains the [`L1BlockInfo`] type: the L1 fee parameters of an L2 block and the fee functions
 //! over them.
 use crate::{
-    OpSpecId,
+    OpSpecId, OpTx,
     constants::{
         BASE_FEE_SCALAR_OFFSET, BLOB_BASE_FEE_SCALAR_OFFSET, DA_FOOTPRINT_GAS_SCALAR_OFFSET,
         DA_FOOTPRINT_GAS_SCALAR_SLOT, ECOTONE_L1_BLOB_BASE_FEE_SLOT, ECOTONE_L1_FEE_SCALARS_SLOT,
@@ -175,10 +175,27 @@ impl L1BlockInfo {
     ///
     /// The fee is zero for a deposit and for an empty `input`.
     pub fn calculate_tx_l1_cost(&self, input: &[u8], spec_id: OpSpecId) -> U256 {
+        self.tx_l1_cost_of(input, || estimate_tx_compressed_size(input), spec_id)
+    }
+
+    /// Returns [`Self::calculate_tx_l1_cost`] of the encoding of `tx`, with the compressed size
+    /// estimate that `tx` keeps.
+    pub(crate) fn tx_l1_cost(&self, tx: &OpTx, spec_id: OpSpecId) -> U256 {
+        self.tx_l1_cost_of(tx.encoded(), || tx.estimated_compressed_size(), spec_id)
+    }
+
+    /// Returns the L1 data fee of the transaction with EIP-2718 encoding `input`, whose
+    /// [`estimate_tx_compressed_size`] is `compressed_size`.
+    fn tx_l1_cost_of(
+        &self,
+        input: &[u8],
+        compressed_size: impl FnOnce() -> u64,
+        spec_id: OpSpecId,
+    ) -> U256 {
         if is_fee_exempt(input) {
             U256::ZERO
         } else if spec_id.is_enabled_in(OpSpecId::FJORD) {
-            self.calculate_tx_l1_cost_fjord(input)
+            self.calculate_tx_l1_cost_fjord(compressed_size)
         } else if spec_id.is_enabled_in(OpSpecId::ECOTONE) {
             self.calculate_tx_l1_cost_ecotone(input, spec_id)
         } else {
@@ -207,12 +224,12 @@ impl L1BlockInfo {
 
     /// `estimatedSize * (l1BaseFee * 16 * l1BaseFeeScalar + l1BlobBaseFee * l1BlobBaseFeeScalar) /
     /// 1e12`
-    fn calculate_tx_l1_cost_fjord(&self, input: &[u8]) -> U256 {
+    fn calculate_tx_l1_cost_fjord(&self, compressed_size: impl FnOnce() -> u64) -> U256 {
         let l1_fee_scaled = self.calculate_l1_fee_scaled_ecotone();
         if l1_fee_scaled.is_zero() {
             return U256::ZERO;
         }
-        U256::from(estimate_tx_compressed_size(input))
+        U256::from(compressed_size())
             .saturating_mul(l1_fee_scaled)
             .wrapping_div(U256::from(1_000_000_000_000u64))
     }
@@ -488,7 +505,7 @@ mod tests {
 
         assert_eq!(data_gas, expected_data_gas);
 
-        let l1_fee = l1_block_info.calculate_tx_l1_cost_fjord(TX);
+        let l1_fee = l1_block_info.calculate_tx_l1_cost(TX, OpSpecId::FJORD);
 
         assert_eq!(l1_fee, expected_l1_fee)
     }
