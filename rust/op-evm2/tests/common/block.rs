@@ -27,13 +27,13 @@ use core::any::Any;
 use evm2::{
     AccountInfo as Evm2AccountInfo, Inspector,
     block::{
-        AccountUpdate, BlockExecutionError as NewError, BlockExecutor as NewExecutor,
+        AccountUpdate, BlockExecutionError as NewError, BlockExecutor as NewExecutor, BlockState,
         BlockTransactionResult, BlockValidationError as NewValidation, BundleState as NewBundle,
-        CommitChanges as NewCommit,
+        CommitChanges as NewCommit, TransactionChanges,
         bundle_state::{AccountInfoRevert as NewInfoRevert, RevertToSlot as NewSlotRevert},
     },
     bytecode::Bytecode as Evm2Bytecode,
-    evm::{InMemoryDB, TxStateChanges},
+    evm::{InMemoryDB, StateChangeSource, TxStateChanges},
     registry::HandlerError,
 };
 use op_alloy_consensus::{
@@ -54,6 +54,7 @@ use revm::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -1130,7 +1131,7 @@ pub fn new_executor(case: &BlockCase) -> op_evm2::OpBlockExecutor<'static> {
 
 /// Runs `case` on the `op-evm2` executor.
 pub fn run_new(case: &BlockCase) -> Run {
-    run_new_on(case, new_executor(case))
+    run_new_on(case, new_executor(case), None).0
 }
 
 fn new_update(update: &AccountUpdate) -> Update {
@@ -1145,6 +1146,22 @@ fn new_update(update: &AccountUpdate) -> Update {
 /// Runs `case` on the `op-evm2` executor with a state hook, and returns the run and what the
 /// hook saw, in order.
 pub fn run_new_hooked(case: &BlockCase) -> (Run, Vec<Update>) {
+    let (run, updates, _) = run_new_detaching(case);
+    (run, updates)
+}
+
+/// The state changes of a committed transaction, as its result has them before the commit and
+/// as the state hook saw the commit.
+pub struct Detached {
+    pub position: usize,
+    /// The changes of the result, committed alone into an empty block state.
+    pub bundle: Bundle,
+    /// The positions in the hook's updates of those of the commit.
+    pub updates: Range<usize>,
+}
+
+/// [`run_new_hooked`], and the state changes of each committed transaction.
+pub fn run_new_detaching(case: &BlockCase) -> (Run, Vec<Update>, Vec<Detached>) {
     let updates = Arc::new(Mutex::new(Vec::new()));
     let sink = updates.clone();
     let mut executor = new_executor(case);
@@ -1152,19 +1169,36 @@ pub fn run_new_hooked(case: &BlockCase) -> (Run, Vec<Update>) {
         sink.lock().unwrap().extend(update.accounts.iter().map(new_update));
     });
     assert!(hooked, "the executor takes a state hook");
-    let run = run_new_on(case, executor);
+    let (run, detached) = run_new_on(case, executor, Some(&updates));
     let updates = std::mem::take(&mut *updates.lock().unwrap());
-    (run, updates)
+    (run, updates, detached)
 }
 
-fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>) -> Run {
+/// The changes of `result` committed alone into an empty block state, like the state of a
+/// transaction that a tracer computes from its result.
+fn detached_bundle(result: &op_evm2::OpTransactionResultWithState) -> Bundle {
+    let mut changes = TransactionChanges::default();
+    let Ok(()) = result.result().pending_state.visit(&mut changes);
+    let mut state = BlockState::default();
+    state.commit(&changes);
+    new_bundle(&state.into_bundle())
+}
+
+fn run_new_on(
+    case: &BlockCase,
+    mut executor: op_evm2::OpBlockExecutor<'static>,
+    hooked: Option<&Mutex<Vec<Update>>>,
+) -> (Run, Vec<Detached>) {
+    let hooked_len = || hooked.map_or(0, |updates| updates.lock().unwrap().len());
+    let mut detached = Vec::new();
     let pre_execution = match case.resume_at {
         Some(index) => executor.resume_at_tx_index(index),
         None => executor.apply_pre_execution_changes(),
     }
     .map_err(|err| new_failure(&err));
     if pre_execution.is_err() {
-        return Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
+        let run = Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
+        return (run, detached);
     }
 
     let mut txs = Vec::new();
@@ -1221,11 +1255,16 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
                 new_seen(pending.tx_gas_used(), state, accounts)
             },
         };
+        let bundle = hooked.map(|_| detached_bundle(&result));
+        let start = hooked_len();
         match executor.commit_transaction(result) {
             Ok(gas) => {
                 info.tx_gas_used = gas.tx_gas_used();
                 info.regular_gas_used = gas.regular_gas_used();
                 txs.push(TxRun::Executed(info));
+                if let Some(bundle) = bundle {
+                    detached.push(Detached { position, bundle, updates: start..hooked_len() });
+                }
             }
             Err(err) => txs.push(TxRun::Failed(new_failure(&err))),
         }
@@ -1252,7 +1291,7 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
         let bundle = executor.into_state();
         Ok(new_output(&receipts, gas_used, blob_gas_used, Requests::default(), &bundle))
     };
-    Run { pre_execution, txs, produced, output: Some(output) }
+    (Run { pre_execution, txs, produced, output: Some(output) }, detached)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1383,26 +1422,58 @@ pub fn diff(new: &Run, oracle: &Run) -> Vec<String> {
 }
 
 /// Runs `case` on `op-evm2` with a state hook and lists what differs from `new`, its run without
-/// one: the run itself, and the accounts that the updates of the hook leave in another state than
-/// the bundle does. The reference reports its state changes in another form, so the updates
-/// compare with it through the bundle.
+/// one: the run itself, the accounts that the updates of the hook leave in another state than
+/// the bundle does, and those of [`diff_detached`]. The reference reports its state changes in
+/// another form, so the updates compare with it through the bundle.
 fn diff_updates(case: &BlockCase, new: &Run) -> Vec<String> {
     let (hooked, updates) = run_new_hooked(case);
     let mut out = Vec::new();
     if hooked != *new {
         out.push(format!("run with a state hook:\n    hooked {hooked:?}\n    plain  {new:?}"));
     }
-    let Some(Ok(output)) = &new.output else { return out };
-    let by_bundle = state_after(&case.state, &output.bundle);
-    let by_updates = state_after_updates(&case.state, &updates, &output.bundle.contracts);
-    let addresses: BTreeSet<&Address> = by_bundle.keys().chain(by_updates.keys()).collect();
-    for address in addresses {
-        let (b, u) = (by_bundle.get(address), by_updates.get(address));
-        if b != u {
-            out.push(format!("state of {address}:\n    updates {u:?}\n    bundle  {b:?}"));
+    if let Some(Ok(output)) = &new.output {
+        let by_bundle = state_after(&case.state, &output.bundle);
+        let by_updates = state_after_updates(&case.state, &updates, &output.bundle.contracts);
+        out.extend(diff_states(("updates", &by_updates), ("bundle", &by_bundle)));
+    }
+    out.extend(diff_detached(case));
+    out
+}
+
+/// Runs the transactions of `case` on `op-evm2` and lists those whose result has other state
+/// changes than their commit: the accounts that the changes of the result, committed alone,
+/// leave in another state than the updates of the commit, from the state before the
+/// transaction.
+pub fn diff_detached(case: &BlockCase) -> Vec<String> {
+    let unfinished = BlockCase { finish: false, ..case.clone() };
+    let (run, updates, detached) = run_new_detaching(&unfinished);
+    let Some(Ok(output)) = &run.output else { return Vec::new() };
+    let contracts = &output.bundle.contracts;
+    let mut out = Vec::new();
+    for tx in detached {
+        let before = state_after_updates(&case.state, &updates[..tx.updates.start], contracts);
+        let by_result = state_after(&before, &tx.bundle);
+        let by_commit = state_after_updates(&before, &updates[tx.updates], contracts);
+        for difference in diff_states(("result", &by_result), ("commit", &by_commit)) {
+            out.push(format!("transaction {}: {difference}", tx.position));
         }
     }
     out
+}
+
+/// The accounts that two states hold differently.
+fn diff_states((name, state): (&str, &State), (other_name, other): (&str, &State)) -> Vec<String> {
+    let addresses: BTreeSet<&Address> = state.keys().chain(other.keys()).collect();
+    addresses
+        .into_iter()
+        .filter(|&address| state.get(address) != other.get(address))
+        .map(|address| {
+            let (account, other_account) = (state.get(address), other.get(address));
+            format!(
+                "state of {address}:\n    {name:<7} {account:?}\n    {other_name:<7} {other_account:?}"
+            )
+        })
+        .collect()
 }
 
 /// The reason that a verifier fails a block without its post-exec transaction for.
