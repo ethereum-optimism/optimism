@@ -11,7 +11,6 @@ use kona_peers::{
 use libp2p::{Multiaddr, multiaddr::Protocol};
 use rand::seq::SliceRandom;
 use std::{
-    cmp::Reverse,
     collections::HashMap,
     fmt,
     net::{IpAddr, SocketAddr},
@@ -869,7 +868,7 @@ fn seed_order(store: &BootStore, chain_id: u64) -> Vec<&Enr> {
 }
 
 /// Returns the records to hand gossip in answer to `request`: up to `request.want` of them, of
-/// peers of the chain `chain_id`, in this order, each tier the most recent first:
+/// peers of the chain `chain_id`, in tiers, each in a random order drawn afresh at each request:
 ///
 /// 1. The saved records of the peers gossip reached since `driver_started_at`, when this run of the
 ///    driver started, and within [`REDIAL_MAX_AGE`] of `now`. Not the peers gossip lost longer ago:
@@ -884,6 +883,12 @@ fn seed_order(store: &BootStore, chain_id: u64) -> Vec<&Enr> {
 ///    peers gossip reached.
 /// 3. The `bootnodes` of our chain, for one that doesn't answer discovery, as a bootnode that runs
 ///    gossip only, which no session would bring.
+///
+/// Not the most recent first, as for [`seed_order`]: a peer decides when its connection drops,
+/// which refreshes its evidence until then, and anyone decides when sessions start, so the most
+/// recent could all be an attacker's, handed out first at every request. Nor the bootnodes in the
+/// order given: every node with the same bootnodes, such as the built-in ones, would dial the first
+/// one first.
 ///
 /// Leaves out the records without a TCP address, which gossip couldn't dial, and those it handed
 /// out within [`HANDED_OUT_COOLDOWN`] before `now`, which `handed_out` holds. Then it asks
@@ -912,16 +917,18 @@ fn pick_peers(
     let mut reached = Vec::new();
     let mut sessions = Vec::new();
     for entry in store.valid_peers_with_chain_id(chain_id) {
-        if let Some(at) = entry.tcp_verified_at().filter(|at| *at > cutoff) {
-            reached.push((at, entry.enr()));
-        } else if let Some(at) = entry.session_started_at() {
-            sessions.push((at, entry.enr()));
+        if entry.tcp_verified_at().is_some_and(|at| at > cutoff) {
+            reached.push(entry.enr());
+        } else if entry.session_started_at().is_some() {
+            sessions.push(entry.enr());
         }
     }
-    reached.sort_by_key(|&(at, _)| Reverse(at));
-    sessions.sort_by_key(|&(at, _)| Reverse(at));
-    let candidates =
-        reached.into_iter().chain(sessions).map(|(_, enr)| enr).chain(bootnodes.iter());
+    let mut bootnodes: Vec<_> = bootnodes.iter().collect();
+    let mut rng = rand::rng();
+    reached.shuffle(&mut rng);
+    sessions.shuffle(&mut rng);
+    bootnodes.shuffle(&mut rng);
+    let candidates = reached.into_iter().chain(sessions).chain(bootnodes);
 
     let mut picked = Vec::new();
     for enr in candidates {

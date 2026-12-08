@@ -43,29 +43,86 @@ fn pick(request: PeerRequest, store: &BootStore, bootnodes: &[Enr]) -> Vec<Enr> 
 
 /// Gossip should dial the peers it reached before the nodes it only had a session with, which
 /// anyone can make under fresh keys, and those before the bootnodes, which the saved records of
-/// the bootnodes that answer discovery cover. Within a tier, the most recent come first: the peers
-/// gossip lost last, and the sessions that started last. The request caps how many it gets.
+/// the bootnodes that answer discovery cover. The request caps how many it gets.
 #[rstest]
 #[case::none(0, 0)]
 #[case::some(3, 3)]
 #[case::all(10, 5)]
-fn test_requested_records_come_by_tier_and_recency(#[case] want: usize, #[case] expected: usize) {
-    let [reached_last, reached_first, session_last, session_first, bootnode] =
+fn test_requested_records_come_by_tier(#[case] want: usize, #[case] expected: usize) {
+    let [reached_1, reached_2, session_1, session_2, bootnode] =
         [1, 2, 3, 4, 5].map(|host| public_enr(1, host));
     let mut store = BootStore::in_memory();
-    for record in [&reached_first, &reached_last, &session_first, &session_last] {
+    for record in [&reached_1, &reached_2, &session_1, &session_2] {
         store.add_enr(record.clone());
     }
-    let minutes_ago = |minutes: u64| fixed_now() - Duration::from_secs(minutes * 60);
-    reach(&mut store, &reached_first, minutes_ago(30));
-    reach(&mut store, &reached_last, minutes_ago(20));
-    start_session(&mut store, &session_first, minutes_ago(10));
-    start_session(&mut store, &session_last, minutes_ago(5));
+    for record in [&reached_1, &reached_2] {
+        reach(&mut store, record, fixed_now());
+    }
+    for record in [&session_1, &session_2] {
+        start_session(&mut store, record, fixed_now());
+    }
+    let tier = |record: &Enr| {
+        [[&reached_1, &reached_2], [&session_1, &session_2], [&bootnode, &bootnode]]
+            .iter()
+            .position(|tier| tier.contains(&record))
+            .expect("a record of the store or a bootnode")
+    };
 
     let picked = pick(request(want), &store, std::slice::from_ref(&bootnode));
 
-    let order = [reached_last, reached_first, session_last, session_first, bootnode];
-    assert_eq!(picked, order[..expected]);
+    let tiers: Vec<_> = picked.iter().map(tier).collect();
+    assert_eq!(tiers, [0, 0, 1, 1, 2][..expected]);
+}
+
+/// A tier of the answer to a request.
+#[derive(std::fmt::Debug, Clone, Copy)]
+enum Tier {
+    /// The peers gossip reached since the driver started.
+    Reached,
+    /// The nodes discovery had a session with since the driver started.
+    Sessions,
+    /// The bootnodes.
+    Bootnodes,
+}
+
+/// Within a tier, the records should come in a random order. Not the most recent first: a peer
+/// decides when its connection drops, and anyone when sessions start, so the most recent could all
+/// be an attacker's. Nor the bootnodes in the order given: every node with the same bootnodes
+/// would dial the first one first.
+///
+/// The chance that one of three records never comes first in 50 requests is `3 * (2/3)^50`, about
+/// 5 in a billion.
+#[rstest]
+#[case::reached(Tier::Reached)]
+#[case::sessions(Tier::Sessions)]
+#[case::bootnodes(Tier::Bootnodes)]
+fn test_each_tier_comes_in_a_random_order(#[case] tier: Tier) {
+    let records: Vec<_> = (1..=3).map(|host| public_enr(1, host)).collect();
+    let mut store = BootStore::in_memory();
+    let mut bootnodes = Vec::new();
+    for (minutes_ago, record) in (1..).zip(&records) {
+        let at = fixed_now() - Duration::from_secs(minutes_ago * 60);
+        match tier {
+            Tier::Reached => {
+                store.add_enr(record.clone());
+                reach(&mut store, record, at);
+            }
+            Tier::Sessions => {
+                store.add_enr(record.clone());
+                start_session(&mut store, record, at);
+            }
+            Tier::Bootnodes => bootnodes.push(record.clone()),
+        }
+    }
+
+    let mut first = Vec::new();
+    for _ in 0..50 {
+        let [record] = pick(request(1), &store, &bootnodes).try_into().expect("one record");
+        if !first.contains(&record) {
+            first.push(record);
+        }
+    }
+    assert_eq!(first.len(), records.len(), "a record never came first");
 }
 
 /// Why a record is left out of the answer to a request.
@@ -170,9 +227,8 @@ fn test_a_record_is_handed_out_again_after_the_cooldown() {
 /// answer, and only until it has the records gossip wants: gossip may count the ones it accepts,
 /// as toward their subnets, so it should hear of no other.
 ///
-/// The store holds four peers gossip reached, in the order `0` to `3`, the most recent first, a
-/// more recent one the driver handed out lately, and a node without a TCP address that had a
-/// session. Gossip rejects the first record it is asked about.
+/// The store holds four peers gossip reached, another the driver handed out lately, and a node
+/// without a TCP address that had a session. Gossip rejects the first record it is asked about.
 #[rstest]
 #[case::until_it_has_enough(2, 3)]
 #[case::past_the_records_it_leaves_out(10, 4)]
@@ -183,16 +239,13 @@ fn test_gossip_is_asked_only_about_records_to_hand_out(#[case] want: usize, #[ca
         builder.ip4(Ipv4Addr::new(1, 1, 3, 1)).udp4(9223);
     });
     let mut store = BootStore::in_memory();
-    let minutes_ago = |minutes: u64| fixed_now() - Duration::from_secs(minutes * 60);
-    for (minutes, record) in reached.iter().enumerate() {
+    for record in reached.iter().chain([&handed_out_lately]) {
         store.add_enr(record.clone());
-        reach(&mut store, record, minutes_ago(10 * (minutes as u64 + 1)));
+        reach(&mut store, record, fixed_now());
     }
-    store.add_enr(handed_out_lately.clone());
-    reach(&mut store, &handed_out_lately, minutes_ago(5));
     store.add_enr(without_tcp.clone());
-    start_session(&mut store, &without_tcp, minutes_ago(1));
-    let mut handed_out = HashMap::from([(handed_out_lately.node_id(), minutes_ago(0))]);
+    start_session(&mut store, &without_tcp, fixed_now());
+    let mut handed_out = HashMap::from([(handed_out_lately.node_id(), fixed_now())]);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let request = PeerRequest::new(want, {
         let calls = Arc::clone(&calls);
@@ -213,8 +266,14 @@ fn test_gossip_is_asked_only_about_records_to_hand_out(#[case] want: usize, #[ca
         driver_started_at(),
     );
 
-    let peer_ids: Vec<_> =
-        reached.iter().map(|record| enr_to_peer_id(record).expect("a secp256k1 key")).collect();
-    assert_eq!(*calls.lock().unwrap(), peer_ids[..asked], "gossip was asked about other records");
-    assert_eq!(picked, reached[1..asked]);
+    let peer_id = |record: &Enr| enr_to_peer_id(record).expect("a secp256k1 key");
+    let reached_ids: Vec<_> = reached.iter().map(peer_id).collect();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), asked, "gossip was asked about {calls:?}");
+    assert!(
+        calls.iter().all(|id| reached_ids.contains(id)),
+        "gossip was asked about other records"
+    );
+    let picked_ids: Vec<_> = picked.iter().map(peer_id).collect();
+    assert_eq!(picked_ids, calls[1..], "the records gossip accepted, in the order it was asked");
 }
