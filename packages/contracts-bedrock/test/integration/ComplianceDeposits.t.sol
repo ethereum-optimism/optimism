@@ -407,6 +407,29 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _token.clear();
     }
 
+    /// @notice Tests that a hook removed while a held token deposit completes leaves the completion
+    ///         counted, so the block cannot publish more than the max resource limit.
+    function test_erc20Deposit_hookRemovedDuringCompletion_reverts() external {
+        CallbackERC20 token = new CallbackERC20();
+        _depositToken(address(token), remoteToken, alice, bob, AMOUNT);
+        (bytes32 id, BridgeHookTypes.Item memory item) = _heldDeposit();
+        _clear(id);
+        // Nothing is counted yet in the block where the deposit completes.
+        vm.roll(block.number + 1);
+        token.setTransferFromCallback(address(this), abi.encodeCall(this.removeHookAndDeposit, ()));
+
+        vm.expectRevert(IOptimismPortal.OutOfGas.selector);
+        vm.prank(anyone);
+        module.completeDeposit(item);
+    }
+
+    /// @notice Removes the hook pranking the ProxyAdmin owner, then deposits the max resource limit.
+    function removeHookAndDeposit() external {
+        vm.prank(proxyAdmin.owner());
+        optimismPortal2.removeHook();
+        optimismPortal2.depositTransaction(bob, 0, systemConfig.resourceConfig().maxResourceLimit, false, hex"");
+    }
+
     /// @notice Returns what the meter charges for all the gas bought in this block.
     function _charged() internal view returns (uint256) {
         (uint128 prevBaseFee, uint64 prevBoughtGas, uint64 prevBlockNum) = optimismPortal2.params();
