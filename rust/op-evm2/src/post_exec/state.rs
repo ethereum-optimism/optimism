@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn invalid_mode_carries_its_reason() {
-        let mut state = PostExecState::new(PostExecMode::Invalid("bad payload".into()));
+        let state = PostExecState::new(PostExecMode::Invalid("bad payload".into()));
 
         assert_eq!(state.invalid_reason(), Some("bad payload"));
         assert_eq!(state.verify_post_exec_tx(0, &payload(vec![])), Err("bad payload".into()));
