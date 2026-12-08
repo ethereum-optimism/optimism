@@ -20,6 +20,7 @@ reth-execution-errors.workspace = true
 reth-primitives-traits.workspace = true
 reth-provider.workspace = true
 reth-stages-types.workspace = true
+reth-storage-api.workspace = true
 reth-trie = { workspace = true, features = ["serde"] }
 reth-trie-common = { workspace = true, features = ["serde"] }
 reth-trie-db.workspace = true
@@ -106,6 +107,7 @@ serde-bincode-compat = [
 	"reth-trie/serde-bincode-compat",
 	"dep:reth-ethereum-primitives",
 	"reth-ethereum-primitives?/serde",
+	"reth-storage-api/serde-bincode-compat"
 ]
 metrics = [
 	"reth-trie/metrics",

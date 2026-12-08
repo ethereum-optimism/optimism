@@ -14101,6 +14101,7 @@ dependencies = [
  "reth-primitives-traits",
  "reth-provider",
  "reth-stages-types",
+ "reth-storage-api",
  "reth-storage-errors",
  "reth-tasks",
  "reth-trie",

@@ -17,6 +17,7 @@ use reth_db::{
 };
 use reth_primitives_traits::{Account, StorageEntry};
 use reth_stages_types::StageId;
+use reth_storage_api::metadata::keys::PIPELINE_UNWIND;
 use reth_trie_common::{
     BranchNodeCompact, Nibbles, PackedStorageTrieEntry, PackedStoredNibbles,
     PackedStoredNibblesSubKey, StorageTrieEntry, StoredNibbles, StoredNibblesSubKey,
@@ -442,7 +443,8 @@ impl<Tx: DbTx + Sync, S: OpProofsStore + Send> InitializationJob<Tx, S> {
     /// partial frontier), so copying the tables before that would seed a state that matches no
     /// block. An interrupted repair leaves Finish at the unwind target but the hashed-state and
     /// trie tables half-unwound; reth records that with a metadata marker until the unwind
-    /// completes.
+    /// completes. Any other interrupted pipeline unwind leaves the stage checkpoints at different
+    /// blocks, under a marker of its own.
     ///
     /// The caller reads `best_number` in an earlier transaction, so a node still running on the
     /// datadir can persist past it before the copy. Refuse when this transaction's Finish
@@ -457,6 +459,9 @@ impl<Tx: DbTx + Sync, S: OpProofsStore + Send> InitializationJob<Tx, S> {
             .is_some()
         {
             return Err(OpProofsStorageError::InitializeSourceStateTrieUnwindPending);
+        }
+        if self.tx.get::<tables::Metadata>(PIPELINE_UNWIND.to_string())?.is_some() {
+            return Err(OpProofsStorageError::InitializeSourcePipelineUnwindPending);
         }
         let Some(finish) = self.tx.get::<tables::StageCheckpoints>(StageId::Finish.to_string())?
         else {
@@ -1833,6 +1838,35 @@ mod tests {
 
             assert!(
                 matches!(result, Err(OpProofsStorageError::InitializeSourceStateTrieUnwindPending)),
+                "unexpected result: {result:?}"
+            );
+            assert!(matches!(
+                storage.provider_ro().unwrap().get_earliest_block(),
+                Err(OpProofsStorageError::NoBlocksFound)
+            ));
+        }
+
+        /// An interrupted pipeline unwind leaves the stage checkpoints at different blocks under
+        /// a plain Finish checkpoint. Only the pipeline's unwind marker reveals it.
+        #[test]
+        fn run_refuses_interrupted_pipeline_unwind() {
+            let (factory, _, _) = build_chain_with_partial_state_trie(6, 3);
+            let tx = factory.db_ref().tx_mut().unwrap();
+            tx.put::<tables::StageCheckpoints>(
+                StageId::Finish.to_string(),
+                reth_stages_types::StageCheckpoint::new(3),
+            )
+            .unwrap();
+            tx.put::<tables::Metadata>(PIPELINE_UNWIND.to_string(), vec![]).unwrap();
+            tx.commit().unwrap();
+
+            let hash = reth_provider::BlockHashReader::block_hash(&factory, 3).unwrap().unwrap();
+            let storage = create_storage();
+            let tx = factory.db_ref().tx().unwrap();
+            let result = InitializationJob::new(storage.clone(), tx, layout(&factory)).run(3, hash);
+
+            assert!(
+                matches!(result, Err(OpProofsStorageError::InitializeSourcePipelineUnwindPending)),
                 "unexpected result: {result:?}"
             );
             assert!(matches!(
