@@ -103,6 +103,8 @@ The receipts-root encoding is the exception.
 Three implementations reproduce it: op-node in Go, `reth-optimism-consensus`, and `kona-executor`.
 Each one applies the Regolith-to-Canyon nonce strip with its own fork predicate.
 Compare all three when a change touches the deposit receipt.
+`reth-optimism-consensus` has a second input: `validate_block_post_execution` can receive a receipts root that reth's engine tree computed in advance.
+The engine tree encodes each receipt as it is, so that root is wrong where the nonce strip applies and must not be used there.
 
 Fork gates live in `alloy-op-hardforks` and in `op-node/rollup`.
 `op-revm` maps each OP fork onto an L1 specification identifier.
