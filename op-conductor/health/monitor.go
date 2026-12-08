@@ -3,7 +3,6 @@ package health
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -15,11 +14,8 @@ import (
 )
 
 var (
-	ErrSequencerNotHealthy         = errors.New("sequencer is not healthy")
-	ErrSequencerConnectionDown     = errors.New("cannot connect to sequencer rpc endpoints")
-	ErrRollupBoostConnectionDown   = errors.New("cannot connect to rollup boost rpc endpoints")
-	ErrRollupBoostPartiallyHealthy = errors.New("rollup boost is partially healthy, meaning that rbuilder is not healthy but the execution client is healthy")
-	ErrRollupBoostNotHealthy       = errors.New("rollup boost is not healthy")
+	ErrSequencerNotHealthy     = errors.New("sequencer is not healthy")
+	ErrSequencerConnectionDown = errors.New("cannot connect to sequencer rpc endpoints")
 )
 
 // HealthMonitor defines the interface for monitoring the health of the sequencer.
@@ -36,21 +32,19 @@ type HealthMonitor interface {
 // interval is the interval between health checks measured in seconds.
 // safeInterval is the interval between safe head progress measured in seconds.
 // minPeerCount is the minimum number of peers required for the sequencer to be healthy.
-// rollupBoostHealthChecker is an optional health checker for rollup-boost (either standard or next client).
-func NewSequencerHealthMonitor(log log.Logger, metrics metrics.Metricer, interval, unsafeInterval, safeInterval, minPeerCount uint64, safeEnabled bool, node dial.RollupClientInterface, p2p apis.P2PClient, rollupBoostHealthChecker client.RollupBoostHealthChecker, elP2pClient client.ElP2PClient, minElP2pPeers uint64, rollupBoostToleratePartialHealthinessToleranceLimit uint64, rollupBoostToleratePartialHealthinessToleranceIntervalSeconds uint64) HealthMonitor {
+func NewSequencerHealthMonitor(log log.Logger, metrics metrics.Metricer, interval, unsafeInterval, safeInterval, minPeerCount uint64, safeEnabled bool, node dial.RollupClientInterface, p2p apis.P2PClient, elP2pClient client.ElP2PClient, minElP2pPeers uint64) HealthMonitor {
 	hm := &SequencerHealthMonitor{
-		log:                      log,
-		metrics:                  metrics,
-		interval:                 interval,
-		healthUpdateCh:           make(chan error),
-		unsafeInterval:           unsafeInterval,
-		safeEnabled:              safeEnabled,
-		safeInterval:             safeInterval,
-		minPeerCount:             minPeerCount,
-		timeProviderFn:           currentTimeProvider,
-		node:                     node,
-		p2p:                      p2p,
-		rollupBoostHealthChecker: rollupBoostHealthChecker,
+		log:            log,
+		metrics:        metrics,
+		interval:       interval,
+		healthUpdateCh: make(chan error),
+		unsafeInterval: unsafeInterval,
+		safeEnabled:    safeEnabled,
+		safeInterval:   safeInterval,
+		minPeerCount:   minPeerCount,
+		timeProviderFn: currentTimeProvider,
+		node:           node,
+		p2p:            p2p,
 	}
 
 	if elP2pClient != nil {
@@ -58,14 +52,6 @@ func NewSequencerHealthMonitor(log log.Logger, metrics metrics.Metricer, interva
 			log:          log,
 			minPeerCount: minElP2pPeers,
 			elP2pClient:  elP2pClient,
-		}
-	}
-	if rollupBoostToleratePartialHealthinessToleranceLimit != 0 {
-		hm.rollupBoostPartialHealthinessToleranceLimit = rollupBoostToleratePartialHealthinessToleranceLimit
-		var err error
-		hm.rollupBoostPartialHealthinessToleranceCounter, err = NewTimeBoundedRotatingCounter(rollupBoostToleratePartialHealthinessToleranceIntervalSeconds)
-		if err != nil {
-			panic(fmt.Errorf("failed to setup health monitor: %w", err))
 		}
 	}
 
@@ -96,12 +82,9 @@ type SequencerHealthMonitor struct {
 
 	timeProviderFn func() uint64
 
-	node                                          dial.RollupClientInterface
-	p2p                                           apis.P2PClient
-	rollupBoostHealthChecker                      client.RollupBoostHealthChecker
-	elP2p                                         *ElP2pHealthMonitor
-	rollupBoostPartialHealthinessToleranceLimit   uint64
-	rollupBoostPartialHealthinessToleranceCounter *timeBoundedRotatingCounter
+	node  dial.RollupClientInterface
+	p2p   apis.P2PClient
+	elP2p *ElP2pHealthMonitor
 }
 
 var _ HealthMonitor = (*SequencerHealthMonitor)(nil)
@@ -176,11 +159,6 @@ func (hm *SequencerHealthMonitor) healthCheck(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-	}
-
-	err = hm.checkRollupBoost(ctx)
-	if err != nil {
-		return err
 	}
 
 	hm.log.Info("sequencer is healthy")
@@ -268,44 +246,6 @@ func (hm *SequencerHealthMonitor) checkNodePeerCount(ctx context.Context) error 
 	}
 
 	return nil
-}
-
-func (hm *SequencerHealthMonitor) checkRollupBoost(ctx context.Context) error {
-	// Skip the check if rollup boost health checker is not configured
-	if hm.rollupBoostHealthChecker == nil {
-		hm.log.Debug("rollup-boost health checker is not configured, skipping health check")
-		return nil
-	}
-
-	status, err := hm.rollupBoostHealthChecker.Healthcheck(ctx)
-	if err != nil {
-		hm.log.Error("health monitor failed to get rollup-boost status", "err", err)
-		return ErrRollupBoostConnectionDown
-	}
-
-	return hm.handleRollupBoostStatus(status)
-}
-
-func (hm *SequencerHealthMonitor) handleRollupBoostStatus(status client.HealthStatus) error {
-	switch status {
-	case client.HealthStatusHealthy:
-		return nil
-	case client.HealthStatusPartial:
-		if hm.rollupBoostPartialHealthinessToleranceCounter != nil && hm.rollupBoostPartialHealthinessToleranceCounter.CurrentValue() < hm.rollupBoostPartialHealthinessToleranceLimit {
-			latestValue := hm.rollupBoostPartialHealthinessToleranceCounter.Increment()
-			hm.log.Debug("Rollup boost partial unhealthiness failure tolerated", "currentValue", latestValue, "limit", hm.rollupBoostPartialHealthinessToleranceLimit)
-			return nil
-		}
-		hm.log.Error("Rollup boost is partial failure, builder is down but fallback execution client is up", "err", ErrRollupBoostPartiallyHealthy)
-		return ErrRollupBoostPartiallyHealthy
-
-	case client.HealthStatusUnhealthy:
-		hm.log.Error("Rollup boost total failure, both builder and fallback execution client are down", "err", ErrRollupBoostNotHealthy)
-		return ErrRollupBoostNotHealthy
-	default:
-		hm.log.Error("Received unexpected health status from rollup boost", "status", status)
-		return fmt.Errorf("unexpected rollup boost health status: %s", status)
-	}
 }
 
 func calculateTimeDiff(now, then uint64) uint64 {

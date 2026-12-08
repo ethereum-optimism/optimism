@@ -36,12 +36,12 @@ type Metrics struct {
 	info prometheus.GaugeVec
 	up   prometheus.Gauge
 
-	healthChecks                  *prometheus.CounterVec
-	leaderTransfers               *prometheus.CounterVec
-	sequencerStarts               *prometheus.CounterVec
-	sequencerStops                *prometheus.CounterVec
-	stateChanges                  *prometheus.CounterVec
-	rollupBoostConnectionAttempts *prometheus.CounterVec
+	healthChecks                        *prometheus.CounterVec
+	leaderTransfers                     *prometheus.CounterVec
+	sequencerStarts                     *prometheus.CounterVec
+	sequencerStops                      *prometheus.CounterVec
+	stateChanges                        *prometheus.CounterVec
+	webSocketUpstreamConnectionAttempts *prometheus.CounterVec
 
 	loopExecutionTime prometheus.Histogram
 	webSocketClients  prometheus.Gauge
@@ -111,10 +111,10 @@ func NewMetrics() *Metrics {
 			Help:      "Time (in seconds) to execute conductor loop iteration",
 			Buckets:   []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
 		}),
-		rollupBoostConnectionAttempts: factory.NewCounterVec(prometheus.CounterOpts{
+		webSocketUpstreamConnectionAttempts: factory.NewCounterVec(prometheus.CounterOpts{
 			Namespace: Namespace,
-			Name:      "rollup_boost_connection_attempts_count",
-			Help:      "Number of rollup boost connection attempts",
+			Name:      "ws_connection_attempts_count",
+			Help:      "Number of upstream WebSocket connection attempts",
 		}, []string{"success", "source"}),
 		webSocketClients: factory.NewGauge(prometheus.GaugeOpts{
 			Namespace: Namespace,
@@ -178,9 +178,10 @@ func (m *Metrics) RecordLoopExecutionTime(duration float64) {
 	m.loopExecutionTime.Observe(duration)
 }
 
-// RecordRollupBoostConnectionAttempts increments the rollupBoostConnectionAttempts counter.
+// RecordRollupBoostConnectionAttempts records an upstream WebSocket connection attempt.
+// The method retains its original name for Go callers.
 func (m *Metrics) RecordRollupBoostConnectionAttempts(success bool, source string) {
-	m.rollupBoostConnectionAttempts.WithLabelValues(strconv.FormatBool(success), source).Inc()
+	m.webSocketUpstreamConnectionAttempts.WithLabelValues(strconv.FormatBool(success), source).Inc()
 }
 
 // RecordWebSocketClientCount sets the current number of WebSocket clients connected.

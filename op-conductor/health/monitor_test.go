@@ -2,7 +2,6 @@ package health
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/ethereum-optimism/optimism/op-conductor/client"
 	clientmocks "github.com/ethereum-optimism/optimism/op-conductor/client/mocks"
 	"github.com/ethereum-optimism/optimism/op-conductor/metrics"
-	"github.com/ethereum-optimism/optimism/op-node/p2p"
 	p2pMocks "github.com/ethereum-optimism/optimism/op-node/p2p/mocks"
 	"github.com/ethereum-optimism/optimism/op-service/apis"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
@@ -81,56 +79,6 @@ func (s *HealthMonitorTestSuite) SetupMonitor(
 			minPeerCount: s.minElP2pPeerCount,
 			elP2pClient:  elP2pClient,
 		}
-	}
-	err := monitor.Start(context.Background())
-	s.NoError(err)
-	return monitor
-}
-
-type monitorOpts func(*SequencerHealthMonitor)
-
-// SetupMonitorWithRollupBoost creates a HealthMonitor that includes a RollupBoostHealthChecker
-func (s *HealthMonitorTestSuite) SetupMonitorWithRollupBoost(
-	now, unsafeInterval, safeInterval uint64,
-	mockRollupClient *testutils.MockRollupClient,
-	mockP2P *p2pMocks.API,
-	mockRollupBoostHealthChecker *clientmocks.RollupBoostHealthChecker,
-	elP2pClient client.ElP2PClient,
-	opts ...monitorOpts,
-) *SequencerHealthMonitor {
-	tp := &timeProvider{now: now}
-	if mockP2P == nil {
-		mockP2P = &p2pMocks.API{}
-		ps1 := &p2p.PeerStats{
-			Connected: healthyPeerCount,
-		}
-		mockP2P.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-	}
-	monitor := &SequencerHealthMonitor{
-		log:            s.log,
-		interval:       s.interval,
-		metrics:        &metrics.NoopMetricsImpl{},
-		healthUpdateCh: make(chan error),
-		unsafeInterval: unsafeInterval,
-		safeInterval:   safeInterval,
-		safeEnabled:    true,
-		minPeerCount:   s.minPeerCount,
-		timeProviderFn: tp.Now,
-		node:           mockRollupClient,
-		p2p:            mockP2P,
-	}
-	if mockRollupBoostHealthChecker != nil {
-		monitor.rollupBoostHealthChecker = mockRollupBoostHealthChecker
-	}
-	if elP2pClient != nil {
-		monitor.elP2p = &ElP2pHealthMonitor{
-			log:          s.log,
-			minPeerCount: s.minElP2pPeerCount,
-			elP2pClient:  elP2pClient,
-		}
-	}
-	for _, opt := range opts {
-		opt(monitor)
 	}
 	err := monitor.Start(context.Background())
 	s.NoError(err)
@@ -302,204 +250,6 @@ func (s *HealthMonitorTestSuite) TestHealthyWithUnsafeLag() {
 	s.NoError(monitor.Stop())
 }
 
-func (s *HealthMonitorTestSuite) TestRollupBoostConnectionDown() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-	rc.ExpectSyncStatus(ss1, nil)
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).Return(client.HealthStatus(""), errors.New("connection refused"))
-
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, nil)
-
-	healthUpdateCh := monitor.Subscribe()
-	healthFailure := <-healthUpdateCh
-	s.Equal(ErrRollupBoostConnectionDown, healthFailure)
-
-	s.NoError(monitor.Stop())
-}
-
-func (s *HealthMonitorTestSuite) TestRollupBoostNotHealthy() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-	rc.ExpectSyncStatus(ss1, nil)
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).Return(client.HealthStatusUnhealthy, nil)
-
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, nil)
-
-	healthUpdateCh := monitor.Subscribe()
-	healthFailure := <-healthUpdateCh
-	s.Equal(ErrRollupBoostNotHealthy, healthFailure)
-
-	s.NoError(monitor.Stop())
-}
-
-func (s *HealthMonitorTestSuite) TestRollupBoostPartialStatus() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-	rc.ExpectSyncStatus(ss1, nil)
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).Return(client.HealthStatusPartial, nil)
-
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, nil)
-
-	healthUpdateCh := monitor.Subscribe()
-	healthFailure := <-healthUpdateCh
-	s.Equal(ErrRollupBoostPartiallyHealthy, healthFailure)
-
-	s.NoError(monitor.Stop())
-}
-
-func (s *HealthMonitorTestSuite) TestRollupBoostPartialStatusWithTolerance() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-
-	for i := 0; i < 6; i++ {
-		rc.ExpectSyncStatus(ss1, nil)
-	}
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).Return(client.HealthStatusPartial, nil)
-
-	toleranceLimit := uint64(2)
-	toleranceIntervalSeconds := uint64(6)
-
-	timeBoundedRotatingCounter, err := NewTimeBoundedRotatingCounter(toleranceIntervalSeconds)
-	s.Nil(err)
-
-	tp := &timeProvider{now: 1758792282}
-
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, nil, func(shm *SequencerHealthMonitor) {
-		timeBoundedRotatingCounter.timeProviderFn = tp.Now
-
-		for i := 0; i < 999; i++ {
-			timeBoundedRotatingCounter.temporalCache[int64(i)] = uint64(1)
-		}
-
-		shm.rollupBoostPartialHealthinessToleranceCounter = timeBoundedRotatingCounter
-		shm.rollupBoostPartialHealthinessToleranceLimit = toleranceLimit
-	})
-
-	healthUpdateCh := monitor.Subscribe()
-
-	s.Eventually(func() bool {
-		return len(timeBoundedRotatingCounter.temporalCache) == 1000
-	}, time.Second*3, time.Second*1)
-
-	firstHealthStatus := <-healthUpdateCh
-	secondHealthStatus := <-healthUpdateCh
-	thirdHealthStatus := <-healthUpdateCh
-
-	s.Nil(firstHealthStatus)
-	s.Nil(secondHealthStatus)
-	s.Equal(ErrRollupBoostPartiallyHealthy, thirdHealthStatus)
-
-	tp.Now()
-
-	fourthHealthStatus := <-healthUpdateCh
-	fifthHealthStatus := <-healthUpdateCh
-	sixthHealthStatus := <-healthUpdateCh
-
-	s.Nil(fourthHealthStatus)
-	s.Nil(fifthHealthStatus)
-	s.Equal(ErrRollupBoostPartiallyHealthy, sixthHealthStatus)
-
-	s.NoError(monitor.Stop())
-}
-
-func (s *HealthMonitorTestSuite) TestRollupBoostHealthy() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-	numSecondsToWait := interval + 1
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-
-	for i := 0; i < numSecondsToWait; i++ {
-		rc.ExpectSyncStatus(ss1, nil)
-	}
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).After(time.Duration(numSecondsToWait)*time.Second).Return(client.HealthStatusHealthy, nil)
-
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, nil)
-
-	healthUpdateCh := monitor.Subscribe()
-	healthStatus := <-healthUpdateCh
-	s.Nil(healthStatus)
-
-	s.NoError(monitor.Stop())
-}
-
-func (s *HealthMonitorTestSuite) TestRollupBoostNilClient() {
-	s.T().Parallel()
-	now := uint64(time.Now().Unix())
-
-	rc := &testutils.MockRollupClient{}
-	ss1 := mockSyncStatus(now-1, 1, now-3, 0)
-	rc.ExpectSyncStatus(ss1, nil)
-
-	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
-		Connected: healthyPeerCount,
-	}
-	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
-
-	// No rollup boost health checker configured
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, nil, nil)
-
-	healthUpdateCh := monitor.Subscribe()
-	healthStatus := <-healthUpdateCh
-	s.Nil(healthStatus, "Health check should succeed with nil rollup boost health checker")
-
-	s.NoError(monitor.Stop())
-}
-
 func (s *HealthMonitorTestSuite) TestElP2pHealthy() {
 	s.T().Parallel()
 	now := uint64(time.Now().Unix())
@@ -512,11 +262,8 @@ func (s *HealthMonitorTestSuite) TestElP2pHealthy() {
 		rc.ExpectSyncStatus(ss1, nil)
 	}
 
-	rbChecker := &clientmocks.RollupBoostHealthChecker{}
-	rbChecker.EXPECT().Healthcheck(mock.Anything).After(time.Duration(numSecondsToWait)*time.Second).Return(client.HealthStatusHealthy, nil)
-
 	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
+	ps1 := &apis.PeerStats{
 		Connected: healthyPeerCount,
 	}
 	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
@@ -524,7 +271,7 @@ func (s *HealthMonitorTestSuite) TestElP2pHealthy() {
 	elP2pClient := &clientmocks.ElP2PClient{}
 	elP2pClient.EXPECT().PeerCount(mock.Anything).Return(healthyElP2pPeerCount, nil)
 
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, rbChecker, elP2pClient)
+	monitor := s.SetupMonitor(now, 60, 60, rc, pc, elP2pClient)
 
 	healthUpdateCh := monitor.Subscribe()
 	healthStatus := <-healthUpdateCh
@@ -546,12 +293,12 @@ func (s *HealthMonitorTestSuite) TestElP2pHealthyNilClient() {
 	}
 
 	pc := &p2pMocks.API{}
-	ps1 := &p2p.PeerStats{
+	ps1 := &apis.PeerStats{
 		Connected: healthyPeerCount,
 	}
 	pc.EXPECT().PeerStats(mock.Anything).Return(ps1, nil)
 
-	monitor := s.SetupMonitorWithRollupBoost(now, 60, 60, rc, pc, nil, nil)
+	monitor := s.SetupMonitor(now, 60, 60, rc, pc, nil)
 
 	healthUpdateCh := monitor.Subscribe()
 	healthStatus := <-healthUpdateCh

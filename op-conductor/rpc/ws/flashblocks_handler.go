@@ -45,30 +45,30 @@ type FlashblockHandler interface {
 type Config struct {
 	// WebsocketServerPort is the port to listen for WebSocket connections
 	WebsocketServerPort int
-	// RollupBoostWsURL is the URL of the rollup boost WebSocket
-	RollupBoostWsURL string
+	// UpstreamURL is the URL of the upstream WebSocket
+	UpstreamURL string
 }
 
 // Handler implements the FlashblockHandler interface
 type Handler struct {
-	cfg                 Config
-	log                 log.Logger
-	isLeaderFn          func(context.Context) bool
-	metrics             metrics.Metricer
-	rollupBoostConn     *opclient.WSClient
-	rollupBoostCtx      context.Context
-	rollupBoostWsCancel context.CancelFunc
-	httpServer          *httputil.HTTPServer
-	hub                 *Hub
-	boundPort           int
+	cfg            Config
+	log            log.Logger
+	isLeaderFn     func(context.Context) bool
+	metrics        metrics.Metricer
+	upstreamConn   *opclient.WSClient
+	upstreamCtx    context.Context
+	upstreamCancel context.CancelFunc
+	httpServer     *httputil.HTTPServer
+	hub            *Hub
+	boundPort      int
 }
 
 // NewHandler creates a new flashblocks handler
 func NewHandler(cfg Config, log log.Logger, isLeaderFn func(context.Context) bool, m metrics.Metricer) (FlashblockHandler, error) {
 	// Validate configuration
-	if cfg.RollupBoostWsURL == "" {
-		log.Error("rollup boost WebSocket URL not configured")
-		return nil, errors.New("rollup boost WebSocket URL not configured")
+	if cfg.UpstreamURL == "" {
+		log.Error("upstream WebSocket URL not configured")
+		return nil, errors.New("upstream WebSocket URL not configured")
 	}
 	if cfg.WebsocketServerPort < 0 {
 		return nil, fmt.Errorf("WebSocket server port invalid: %d", cfg.WebsocketServerPort)
@@ -82,18 +82,18 @@ func NewHandler(cfg Config, log log.Logger, isLeaderFn func(context.Context) boo
 		metrics:    m,
 	}
 
-	// Try to establish initial connection to rollup boost WebSocket
+	// Try to establish initial connection to upstream WebSocket
 	maxConnectionAttempts := 5
 	conn, err := opclient.DialWS(context.Background(), opclient.WSConfig{
-		URL:         cfg.RollupBoostWsURL,
+		URL:         cfg.UpstreamURL,
 		DialTimeout: 5 * time.Second,
 		MaxAttempts: maxConnectionAttempts,
 		Backoff:     retry.Fixed(reconnectDelay),
 		Log:         log,
 	})
-	handler.rollupBoostConn = conn
+	handler.upstreamConn = conn
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to rollup boost WebSocket: %w", err)
+		return nil, fmt.Errorf("failed to connect to upstream WebSocket: %w", err)
 	}
 
 	return handler, nil
@@ -106,9 +106,9 @@ func (h *Handler) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Start the rollup boost listener
-	h.rollupBoostCtx, h.rollupBoostWsCancel = context.WithCancel(ctx)
-	go h.listenToRollupBoost(h.rollupBoostCtx)
+	// Start the upstream listener
+	h.upstreamCtx, h.upstreamCancel = context.WithCancel(ctx)
+	go h.listenToUpstream(h.upstreamCtx)
 
 	return nil
 }
@@ -125,16 +125,16 @@ func (h *Handler) Stop() {
 		}
 	}
 
-	// Cancel the rollup boost context if it exists
-	if h.rollupBoostWsCancel != nil {
-		h.rollupBoostWsCancel()
+	// Cancel the upstream context if it exists
+	if h.upstreamCancel != nil {
+		h.upstreamCancel()
 	}
 
-	// Close the rollup boost connection if it exists
-	if h.rollupBoostConn != nil {
-		h.log.Info("closing rollup boost WebSocket connection")
-		h.rollupBoostConn.Close(websocket.StatusNormalClosure, "shutting down")
-		h.rollupBoostConn = nil
+	// Close the upstream connection if it exists
+	if h.upstreamConn != nil {
+		h.log.Info("closing upstream WebSocket connection")
+		h.upstreamConn.Close(websocket.StatusNormalClosure, "shutting down")
+		h.upstreamConn = nil
 	}
 
 	// Close the HTTP server if it's running
@@ -203,8 +203,8 @@ func (h *Handler) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	h.serveWs(w, r)
 }
 
-// listenToRollupBoost listens for messages from the rollup boost WebSocket
-func (h *Handler) listenToRollupBoost(ctx context.Context) {
+// listenToUpstream listens for messages from the upstream WebSocket
+func (h *Handler) listenToUpstream(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -216,55 +216,55 @@ func (h *Handler) listenToRollupBoost(ctx context.Context) {
 				continue
 			}
 			// Try to connect if not connected indefinitely
-			if h.rollupBoostConn == nil {
-				h.log.Info("reconnecting to rollup boost WebSocket", "url", h.cfg.RollupBoostWsURL)
+			if h.upstreamConn == nil {
+				h.log.Info("reconnecting to upstream WebSocket", "url", h.cfg.UpstreamURL)
 
 				// Connect with timeout
 				conn, err := opclient.DialWS(ctx, opclient.WSConfig{
-					URL:         h.cfg.RollupBoostWsURL,
+					URL:         h.cfg.UpstreamURL,
 					DialTimeout: 5 * time.Second,
 					MaxAttempts: 1,
 					Log:         h.log,
 				})
 				if err != nil {
-					h.log.Warn("failed to connect to rollup boost WebSocket, will retry",
+					h.log.Warn("failed to connect to upstream WebSocket, will retry",
 						"err", err, "retryIn", reconnectDelay)
 					// add a metric for the number of times we've tried to connect
-					h.metrics.RecordRollupBoostConnectionAttempts(false, h.cfg.RollupBoostWsURL)
+					h.metrics.RecordRollupBoostConnectionAttempts(false, h.cfg.UpstreamURL)
 					time.Sleep(reconnectDelay)
 					continue
 				}
 
-				h.rollupBoostConn = conn
-				h.log.Info("successfully connected to rollup boost WebSocket")
-				h.metrics.RecordRollupBoostConnectionAttempts(true, h.cfg.RollupBoostWsURL)
+				h.upstreamConn = conn
+				h.log.Info("successfully connected to upstream WebSocket")
+				h.metrics.RecordRollupBoostConnectionAttempts(true, h.cfg.UpstreamURL)
 			}
 
 			// Read with timeout
 			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			_, message, err := h.rollupBoostConn.Read(readCtx)
+			_, message, err := h.upstreamConn.Read(readCtx)
 			cancel()
 
 			if err != nil {
-				h.log.Warn("error reading from rollup boost WebSocket", "err", err)
+				h.log.Warn("error reading from upstream WebSocket", "err", err)
 				// Close and reset for reconnection
-				if h.rollupBoostConn != nil {
-					h.rollupBoostConn.Close(websocket.StatusInternalError, "read error")
-					h.rollupBoostConn = nil
+				if h.upstreamConn != nil {
+					h.upstreamConn.Close(websocket.StatusInternalError, "read error")
+					h.upstreamConn = nil
 				}
 				continue
 			}
 
-			h.handleRollupBoostMessage(ctx, message)
+			h.handleUpstreamMessage(ctx, message)
 		}
 	}
 }
 
-// handleRollupBoostMessage processes a message received from rollup boost
-func (h *Handler) handleRollupBoostMessage(ctx context.Context, message []byte) {
+// handleUpstreamMessage processes a message received from upstream
+func (h *Handler) handleUpstreamMessage(ctx context.Context, message []byte) {
 	// Only forward messages if we're the leader - check dynamically each time
 	if !h.isLeaderFn(ctx) {
-		h.log.Trace("not forwarding rollup boost message, not the leader")
+		h.log.Trace("not forwarding upstream message, not the leader")
 		return
 	}
 

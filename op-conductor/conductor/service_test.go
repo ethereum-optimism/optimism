@@ -1253,70 +1253,6 @@ func (s *OpConductorTestSuite) TestHandleInitError() {
 	s.False(ok)
 }
 
-// TestRollupBoostHealthFailure tests that OpConductor correctly handles rollup boost health failures
-func (s *OpConductorTestSuite) TestRollupBoostHealthFailure() {
-	s.enableSynchronization()
-
-	// set initial state as a leader that is healthy and sequencing
-	s.conductor.leader.Store(true)
-	s.conductor.healthy.Store(true)
-	s.conductor.seqActive.Store(true)
-	s.conductor.prevState = &state{
-		leader:  true,
-		healthy: true,
-		active:  true,
-	}
-
-	// Setup expectations - leader with unhealthy rollup boost should stop sequencing and transfer leadership
-	s.ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Times(1)
-	s.cons.EXPECT().TransferLeader().Return(nil).Times(1)
-
-	// Simulate a rollup boost health failure
-	s.updateHealthStatusAndExecuteAction(health.ErrRollupBoostNotHealthy)
-
-	// Verify the OpConductor transitions to follower state and stops sequencing
-	s.False(s.conductor.leader.Load(), "Should transition to follower")
-	s.False(s.conductor.healthy.Load(), "Should be marked as unhealthy")
-	s.False(s.conductor.seqActive.Load(), "Sequencer should be stopped")
-	s.Equal(health.ErrRollupBoostNotHealthy, s.conductor.hcerr, "Error should be stored")
-
-	// Verify method calls
-	s.ctrl.AssertNumberOfCalls(s.T(), "StopSequencer", 1)
-	s.cons.AssertNumberOfCalls(s.T(), "TransferLeader", 1)
-}
-
-// TestRollupBoostConnectionDown tests that OpConductor correctly handles rollup boost connection failures
-func (s *OpConductorTestSuite) TestRollupBoostConnectionDown() {
-	s.enableSynchronization()
-
-	// set initial state as a leader that is healthy and sequencing
-	s.conductor.leader.Store(true)
-	s.conductor.healthy.Store(true)
-	s.conductor.seqActive.Store(true)
-	s.conductor.prevState = &state{
-		leader:  true,
-		healthy: true,
-		active:  true,
-	}
-
-	// Setup expectations - leader with rollup boost connection down should stop sequencing and transfer leadership
-	s.ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Times(1)
-	s.cons.EXPECT().TransferLeader().Return(nil).Times(1)
-
-	// Simulate a rollup boost connection failure
-	s.updateHealthStatusAndExecuteAction(health.ErrRollupBoostConnectionDown)
-
-	// Verify the OpConductor transitions to follower state and stops sequencing
-	s.False(s.conductor.leader.Load(), "Should transition to follower")
-	s.False(s.conductor.healthy.Load(), "Should be marked as unhealthy")
-	s.False(s.conductor.seqActive.Load(), "Sequencer should be stopped")
-	s.Equal(health.ErrRollupBoostConnectionDown, s.conductor.hcerr, "Error should be stored")
-
-	// Verify method calls
-	s.ctrl.AssertNumberOfCalls(s.T(), "StopSequencer", 1)
-	s.cons.AssertNumberOfCalls(s.T(), "TransferLeader", 1)
-}
-
 func TestControlLoop(t *testing.T) {
 	suite.Run(t, new(OpConductorTestSuite))
 }
@@ -1335,8 +1271,8 @@ func (s *OpConductorTestSuite) TestFlashblocksHandlerIntegration() {
 	// Use sync.Once to prevent double-closing channels
 	var serverConnectedOnce, messagesSentOnce sync.Once
 
-	// Create a test HTTP server for rollup boost WebSocket using coder/websocket
-	rollupBoostServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Create a test HTTP server for the upstream WebSocket using coder/websocket
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Accept the WebSocket connection using coder/websocket
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			CompressionMode: websocket.CompressionDisabled,
@@ -1396,14 +1332,14 @@ func (s *OpConductorTestSuite) TestFlashblocksHandlerIntegration() {
 			}
 		}
 	}))
-	defer rollupBoostServer.Close()
+	defer upstreamServer.Close()
 
-	// Convert HTTP URL to WebSocket URL for rollup boost
-	rollupBoostWsURL := strings.Replace(rollupBoostServer.URL, "http", "ws", 1)
+	// Convert HTTP URL to the upstream WebSocket URL
+	upstreamURL := strings.Replace(upstreamServer.URL, "http", "ws", 1)
 
 	// Create a copy of the config to avoid modifying the shared config object
 	testCfg := s.cfg
-	testCfg.RollupBoostWsURL = rollupBoostWsURL
+	testCfg.WebsocketUpstreamURL = upstreamURL
 	// Bind port dynamically via handler (use port 0)
 	testCfg.WebsocketServerPort = 0
 
@@ -1425,12 +1361,12 @@ func (s *OpConductorTestSuite) TestFlashblocksHandlerIntegration() {
 	boundPort := conductor.flashblocksHandler.BoundPort()
 	s.NotZero(boundPort, "bound port should be non-zero")
 
-	// Wait for rollup boost server connection (event-driven, not time-based)
+	// Wait for the upstream server connection (event-driven, not time-based)
 	select {
 	case <-serverConnected:
 		// Connection established
 	case <-time.After(5 * time.Second):
-		s.Fail("Timeout waiting for rollup boost server connection")
+		s.Fail("Timeout waiting for the upstream server connection")
 	}
 
 	// Connect to the WebSocket server BEFORE messages are sent
@@ -1469,7 +1405,7 @@ func (s *OpConductorTestSuite) TestFlashblocksHandlerIntegration() {
 connected:
 	defer client.Close(websocket.StatusNormalClosure, "test complete")
 
-	// Signal that client is connected so rollup boost server can send messages
+	// Signal that client is connected so the upstream server can send messages
 	close(clientConnected)
 
 	// Wait for messages to be sent (event-driven)
@@ -1480,7 +1416,7 @@ connected:
 		s.Fail("Timeout waiting for messages to be sent")
 	}
 
-	// Wait for and verify we receive messages from rollup boost (event-driven)
+	// Wait for and verify we receive messages from upstream (event-driven)
 	expectedMessages := []string{"Hello", "World", "Test"}
 	receivedMessages := make([]string, 0, len(expectedMessages))
 
@@ -1509,7 +1445,7 @@ connected:
 			s.Equal(expected, receivedMessages[i], "Message content should match")
 		}
 	}
-	s.T().Log("Successfully received all messages from rollup boost via op-conductor")
+	s.T().Log("Successfully received all messages from upstream via op-conductor")
 
 	// Stop the conductor, which should also stop the flashblocks handler
 	s.hmon.EXPECT().Stop().Return(nil)
@@ -1519,46 +1455,6 @@ connected:
 
 	// Verify that the conductor is stopped
 	s.True(conductor.Stopped())
-}
-
-// TestRollupBoostPartialFailure tests that OpConductor correctly handles rollup boost partial health failures.
-// This test verifies that when a leader is unhealthy and actively sequencing due to ErrRollupBoostPartiallyHealthy,
-// it should stop sequencing and transfer leadership instead of waiting for health recovery.
-// Scenario: [leader, unhealthy, active] with prevState [leader, unhealthy, inactive] and ErrRollupBoostPartiallyHealthy
-// Expected: Stop sequencing and transfer leadership (not wait for recovery)
-func (s *OpConductorTestSuite) TestRollupBoostPartialFailure() {
-	s.enableSynchronization()
-
-	// Set initial state: leader is unhealthy and actively sequencing
-	// Previous state was [leader, unhealthy, inactive] - this simulates the scenario where
-	// the leader started sequencing during a network stall but rollup boost is partially healthy
-	s.conductor.leader.Store(true)
-	s.conductor.healthy.Store(false)
-	s.conductor.seqActive.Store(true)
-	s.conductor.prevState = &state{
-		leader:  true,
-		healthy: false,
-		active:  false,
-	}
-	s.conductor.cfg.RollupBoostEnabled = true
-
-	// Setup expectations - with ErrRollupBoostPartiallyHealthy, conductor should NOT wait for recovery
-	// Instead, it should stop sequencing and transfer leadership to another node
-	s.ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Times(1)
-	s.cons.EXPECT().TransferLeader().Return(nil).Times(1)
-
-	// Trigger the health update with rollup boost partial failure
-	s.updateHealthStatusAndExecuteAction(health.ErrRollupBoostPartiallyHealthy)
-
-	// Verify the conductor stops sequencing and transfers leadership instead of waiting for recovery
-	s.False(s.conductor.leader.Load(), "Should transfer leadership to another node")
-	s.False(s.conductor.healthy.Load(), "Should remain marked as unhealthy")
-	s.False(s.conductor.seqActive.Load(), "Should stop sequencing")
-	s.Equal(health.ErrRollupBoostPartiallyHealthy, s.conductor.hcerr, "Should store the rollup boost error")
-
-	// Verify the expected actions were taken
-	s.ctrl.AssertNumberOfCalls(s.T(), "StopSequencer", 1)
-	s.cons.AssertNumberOfCalls(s.T(), "TransferLeader", 1)
 }
 
 type unsafeHeadMetrics struct {

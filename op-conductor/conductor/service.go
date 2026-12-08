@@ -261,18 +261,6 @@ func (c *OpConductor) initHealthMonitor(ctx context.Context) error {
 	}
 	node := sources.NewRollupClient(nc)
 
-	// Create rollup-boost health checker (either standard or next, mutually exclusive)
-	var rollupBoostHealthChecker client.RollupBoostHealthChecker
-	if c.cfg.RollupBoostEnabled {
-		rollupBoostHealthChecker = client.NewRollupBoostClient(c.cfg.ExecutionRPC, &http.Client{
-			Timeout: c.cfg.RollupBoostHealthcheckTimeout,
-		})
-	} else if c.cfg.RollupBoostNextEnabled {
-		rollupBoostHealthChecker = client.NewRollupBoostNextClient(c.cfg.RollupBoostNextHealthcheckURL, &http.Client{
-			Timeout: c.cfg.RollupBoostHealthcheckTimeout,
-		})
-	}
-
 	var elP2p client.ElP2PClient
 	if c.cfg.HealthCheck.ExecutionP2pEnabled {
 		execClient, err := dial.DialEthClientWithTimeout(ctx, 1*time.Minute, c.log, c.cfg.HealthCheck.ExecutionP2pRPCUrl)
@@ -303,11 +291,8 @@ func (c *OpConductor) initHealthMonitor(ctx context.Context) error {
 		c.cfg.HealthCheck.SafeEnabled,
 		node,
 		p2p,
-		rollupBoostHealthChecker,
 		elP2p,
 		c.cfg.HealthCheck.ExecutionP2pMinPeerCount,
-		c.cfg.HealthCheck.RollupBoostPartialHealthinessToleranceLimit,
-		c.cfg.HealthCheck.RollupBoostPartialHealthinessToleranceIntervalSeconds,
 	)
 	return nil
 }
@@ -378,14 +363,14 @@ func (oc *OpConductor) initRPCServer(ctx context.Context) error {
 
 // initFlashblocksHandler initializes the flashblocks handler
 func (c *OpConductor) initFlashblocksHandler(ctx context.Context) error {
-	if c.cfg.RollupBoostWsURL == "" {
-		c.log.Info("flashblocks handler disabled, no rollup boost URL configured")
+	if c.cfg.WebsocketUpstreamURL == "" {
+		c.log.Info("flashblocks handler disabled, no upstream WebSocket URL configured")
 		return nil
 	}
 
 	// Initialize the flashblocks handler
 	handler, err := ws.NewHandler(ws.Config{
-		RollupBoostWsURL:    c.cfg.RollupBoostWsURL,
+		UpstreamURL:         c.cfg.WebsocketUpstreamURL,
 		WebsocketServerPort: c.cfg.WebsocketServerPort,
 	}, c.log, func(ctx context.Context) bool {
 		return c.Leader(ctx)
@@ -1159,11 +1144,6 @@ func (oc *OpConductor) shouldWaitForHealthRecovery() bool {
 
 	// Don't wait if the error is a connection issue - transfer leadership instead
 	if errors.Is(oc.hcerr, health.ErrSequencerConnectionDown) {
-		return false
-	}
-
-	// Don't wait if rollup boost healthcheck is enabled and partially healthy - transfer leadership instead
-	if (oc.cfg.RollupBoostEnabled || oc.cfg.RollupBoostNextEnabled) && errors.Is(oc.hcerr, health.ErrRollupBoostPartiallyHealthy) {
 		return false
 	}
 

@@ -66,23 +66,6 @@ type Config struct {
 	// ExecutionHeaderCacheSize is the header cache capacity. Zero uses the default.
 	ExecutionHeaderCacheSize int
 
-	// RollupBoostEnabled enables the rollup-boost healthcheck (HTTP status codes).
-	// When enabled, healthchecks are performed against ExecutionRPC + "/healthz".
-	// The client internally appends the /healthz path to ExecutionRPC.
-	RollupBoostEnabled bool
-
-	// RollupBoostHealthcheckTimeout is the timeout for rollup-boost healthchecks (applies to both standard and next).
-	RollupBoostHealthcheckTimeout time.Duration
-
-	// RollupBoostNextEnabled enables the next rollup-boost healthcheck (JSON-based).
-	// Requires RollupBoostNextHealthcheckURL to be set.
-	RollupBoostNextEnabled bool
-
-	// RollupBoostNextHealthcheckURL is the full URL (including path) for the rollup-boost health endpoint.
-	// Must include the complete path (e.g., "http://localhost:8080/healthz").
-	// Required when RollupBoostNextEnabled is true.
-	RollupBoostNextHealthcheckURL string
-
 	// Paused is true if the conductor should start in a paused state.
 	Paused bool
 
@@ -92,11 +75,10 @@ type Config struct {
 	// RPCEnableProxy is true if the sequencer RPC proxy should be enabled.
 	RPCEnableProxy bool
 
-	// The following fields are used to configure the websocket server that op-conductor exposes to get flashblocks from rollup boost and send them to clients.
-	// RollupBoostWsURL is the URL of the rollup boost websocket proxy.
-	RollupBoostWsURL string
+	// WebsocketUpstreamURL is the WebSocket URL the relay reads from.
+	WebsocketUpstreamURL string
 
-	// WebsocketServerPort is the port at which op-conductor exposes its websocket server from which clients can read streams sourced from rollupBoostWsUrl.
+	// WebsocketServerPort is the port where the relay serves subscribers.
 	WebsocketServerPort int
 
 	LogConfig     logcli.CLIConfig
@@ -148,12 +130,6 @@ func (c *Config) check(sequencerInjected bool) error {
 	}
 	if c.ExecutionHeaderCacheSize < 0 {
 		return fmt.Errorf("invalid execution header cache size: %d", c.ExecutionHeaderCacheSize)
-	}
-	if c.RollupBoostEnabled && c.RollupBoostNextEnabled {
-		return fmt.Errorf("only one of rollup-boost or rollup-boost next healthchecks can be enabled")
-	}
-	if c.RollupBoostNextEnabled && c.RollupBoostNextHealthcheckURL == "" {
-		return fmt.Errorf("missing rollup-boost next healthcheck URL")
 	}
 	if requireSequencerConfig {
 		if err := c.HealthCheck.Check(); err != nil {
@@ -213,23 +189,19 @@ func ReadCLIConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
 		// The consensus server will advertise the address it binds to if this is empty/unspecified.
 		ConsensusAdvertisedAddr: ctx.String(flags.AdvertisedFullAddr.Name),
 
-		RaftBootstrap:                 ctx.Bool(flags.RaftBootstrap.Name),
-		RaftServerID:                  ctx.String(flags.RaftServerID.Name),
-		RaftStorageDir:                ctx.String(flags.RaftStorageDir.Name),
-		RaftSnapshotInterval:          ctx.Duration(flags.RaftSnapshotInterval.Name),
-		RaftSnapshotThreshold:         ctx.Uint64(flags.RaftSnapshotThreshold.Name),
-		RaftTrailingLogs:              ctx.Uint64(flags.RaftTrailingLogs.Name),
-		RaftHeartbeatTimeout:          ctx.Duration(flags.RaftHeartbeatTimeout.Name),
-		RaftElectionTimeout:           electionTimeout,
-		RaftLeaderLeaseTimeout:        ctx.Duration(flags.RaftLeaderLeaseTimeout.Name),
-		NodeRPC:                       ctx.String(flags.NodeRPC.Name),
-		ExecutionRPC:                  ctx.String(flags.ExecutionRPC.Name),
-		ExecutionHeaderCacheSize:      ctx.Int(flags.ExecutionHeaderCacheSize.Name),
-		RollupBoostEnabled:            ctx.Bool(flags.RollupBoostEnabled.Name),
-		RollupBoostHealthcheckTimeout: ctx.Duration(flags.RollupBoostHealthcheckTimeout.Name),
-		RollupBoostNextEnabled:        ctx.Bool(flags.RollupBoostNextEnabled.Name),
-		RollupBoostNextHealthcheckURL: ctx.String(flags.RollupBoostNextHealthcheckURL.Name),
-		Paused:                        ctx.Bool(flags.Paused.Name),
+		RaftBootstrap:            ctx.Bool(flags.RaftBootstrap.Name),
+		RaftServerID:             ctx.String(flags.RaftServerID.Name),
+		RaftStorageDir:           ctx.String(flags.RaftStorageDir.Name),
+		RaftSnapshotInterval:     ctx.Duration(flags.RaftSnapshotInterval.Name),
+		RaftSnapshotThreshold:    ctx.Uint64(flags.RaftSnapshotThreshold.Name),
+		RaftTrailingLogs:         ctx.Uint64(flags.RaftTrailingLogs.Name),
+		RaftHeartbeatTimeout:     ctx.Duration(flags.RaftHeartbeatTimeout.Name),
+		RaftElectionTimeout:      electionTimeout,
+		RaftLeaderLeaseTimeout:   ctx.Duration(flags.RaftLeaderLeaseTimeout.Name),
+		NodeRPC:                  ctx.String(flags.NodeRPC.Name),
+		ExecutionRPC:             ctx.String(flags.ExecutionRPC.Name),
+		ExecutionHeaderCacheSize: ctx.Int(flags.ExecutionHeaderCacheSize.Name),
+		Paused:                   ctx.Bool(flags.Paused.Name),
 		HealthCheck: HealthCheckConfig{
 			Interval:                 ctx.Uint64(flags.HealthCheckInterval.Name),
 			UnsafeInterval:           ctx.Uint64(flags.HealthCheckUnsafeInterval.Name),
@@ -240,16 +212,14 @@ func ReadCLIConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
 			ExecutionP2pMinPeerCount: ctx.Uint64(flags.HealthcheckExecutionP2pMinPeerCount.Name),
 			ExecutionP2pRPCUrl:       executionP2pRpcUrl,
 			ExecutionP2pCheckApi:     executionP2pCheckApi,
-			RollupBoostPartialHealthinessToleranceLimit:           ctx.Uint64(flags.HealthCheckRollupBoostPartialHealthinessToleranceLimit.Name),
-			RollupBoostPartialHealthinessToleranceIntervalSeconds: ctx.Uint64(flags.HealthCheckRollupBoostPartialHealthinessToleranceIntervalSeconds.Name),
 		},
-		RPCEnableProxy:      ctx.Bool(flags.RPCEnableProxy.Name),
-		RollupBoostWsURL:    ctx.String(flags.RollupBoostWsURL.Name),
-		WebsocketServerPort: ctx.Int(flags.WebsocketServerPort.Name),
-		LogConfig:           logcli.ReadCLIConfig(ctx),
-		MetricsConfig:       opmetrics.ReadCLIConfig(ctx),
-		PprofConfig:         oppprof.ReadCLIConfig(ctx),
-		RPC:                 oprpc.ReadCLIConfig(ctx),
+		RPCEnableProxy:       ctx.Bool(flags.RPCEnableProxy.Name),
+		WebsocketUpstreamURL: ctx.String(flags.WebsocketUpstreamURL.Name),
+		WebsocketServerPort:  ctx.Int(flags.WebsocketServerPort.Name),
+		LogConfig:            logcli.ReadCLIConfig(ctx),
+		MetricsConfig:        opmetrics.ReadCLIConfig(ctx),
+		PprofConfig:          oppprof.ReadCLIConfig(ctx),
+		RPC:                  oprpc.ReadCLIConfig(ctx),
 		// RoundRobinLeaderTransfer enables deterministic round-robin leader transfer.
 		RoundRobinLeaderTransfer: ctx.Bool(flags.RoundRobinLeaderTransfer.Name),
 		HTTPBodyLimitMB:          ctx.Int(flags.HTTPBodyLimitMB.Name),
@@ -285,12 +255,6 @@ type HealthCheckConfig struct {
 
 	// ExecutionP2pMinPeerCount is the minimum number of EL P2P peers required for the sequencer to be healthy.
 	ExecutionP2pMinPeerCount uint64
-
-	// RollupBoostPartialHealthinessToleranceLimit is the amount of rollup-boost partial unhealthiness failures to tolerate within a configurable time frame
-	RollupBoostPartialHealthinessToleranceLimit uint64
-
-	// RollupBoostPartialHealthinessToleranceIntervalSeconds is the time frame within which `RollupBoostToleratePartialHealthinessToleranceIntervalLimit` is evaluated
-	RollupBoostPartialHealthinessToleranceIntervalSeconds uint64
 }
 
 func (c *HealthCheckConfig) Check() error {
@@ -316,9 +280,6 @@ func (c *HealthCheckConfig) Check() error {
 		if c.ExecutionP2pCheckApi != "net" && c.ExecutionP2pCheckApi != "admin" {
 			return fmt.Errorf("invalid el p2p check api")
 		}
-	}
-	if (c.RollupBoostPartialHealthinessToleranceLimit != 0 && c.RollupBoostPartialHealthinessToleranceIntervalSeconds == 0) || (c.RollupBoostPartialHealthinessToleranceLimit == 0 && c.RollupBoostPartialHealthinessToleranceIntervalSeconds != 0) {
-		return fmt.Errorf("only one of RollupBoostPartialHealthinessToleranceLimit or RollupBoostPartialHealthinessToleranceIntervalSeconds found to be defined. Either define both of them or none.")
 	}
 	return nil
 }
