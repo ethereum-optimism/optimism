@@ -2,7 +2,7 @@
 
 use lazy_static::lazy_static;
 use libp2p::gossipsub::{Config, ConfigBuilder, Message, MessageId};
-use openssl::sha::sha256;
+use sha2::{Digest, Sha256};
 use snap::raw::Decoder;
 use std::{borrow::Cow, time::Duration};
 
@@ -197,8 +197,12 @@ fn compute_message_id(msg: &Message) -> MessageId {
 
     let topic = msg.topic.as_str().as_bytes();
     let topic_len = (topic.len() as u64).to_le_bytes();
-    let digest =
-        sha256([domain.as_slice(), topic_len.as_slice(), topic, payload].concat().as_slice());
+    let digest = Sha256::new()
+        .chain_update(domain)
+        .chain_update(topic_len)
+        .chain_update(topic)
+        .chain_update(payload)
+        .finalize();
 
     MessageId(digest[..20].to_vec())
 }
@@ -211,10 +215,8 @@ mod tests {
     /// `compute_message_id`'s exact byte layout.
     fn expected_message_id(domain: [u8; 4], topic: &str, payload: &[u8]) -> Vec<u8> {
         let topic_len = (topic.len() as u64).to_le_bytes();
-        sha256(
-            [domain.as_slice(), topic_len.as_slice(), topic.as_bytes(), payload]
-                .concat()
-                .as_slice(),
+        Sha256::digest(
+            [domain.as_slice(), topic_len.as_slice(), topic.as_bytes(), payload].concat(),
         )[..20]
             .to_vec()
     }
