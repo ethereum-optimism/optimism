@@ -411,11 +411,19 @@ fn test_addr_in_a_full_subnet_is_not_dialed() {
     use kona_peers::PeersPerSubnet;
     use libp2p::swarm::{ConnectionId, NetworkBehaviour};
 
+    /// A public address. Only peers at public addresses count toward their subnet's limit: at a
+    /// private one, such as `10.0.0.1`, they never would.
+    const PUBLIC_IP: &str = "1.2.3.1";
+    /// Another public address in the /24 of [`PUBLIC_IP`].
+    const SAME_SUBNET_IP: &str = "1.2.3.2";
+    /// A public address in the next /24.
+    const OTHER_SUBNET_IP: &str = "1.2.4.1";
+
     let gater = ConnectionGater::new(GaterConfig::default());
     let mut gate = gate::Behaviour::default();
     let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
+    let remote: Multiaddr = format!("/ip4/{PUBLIC_IP}/tcp/9222").parse().unwrap();
     for host in 0..PeersPerSubnet::DEFAULT_LIMIT {
-        let remote = format!("/ip4/10.0.0.{host}/tcp/9222").parse().unwrap();
         let id = ConnectionId::new_unchecked(host);
         assert!(
             gate.handle_established_inbound_connection(id, PeerId::random(), &local, &remote)
@@ -429,10 +437,10 @@ fn test_addr_in_a_full_subnet_is_not_dialed() {
         gater.can_dial_addr(&peer_id, &addr, &gate)
     };
 
-    let refusal = can_dial(PeerId::random(), "10.0.0.100");
+    let refusal = can_dial(PeerId::random(), SAME_SUBNET_IP);
     assert!(matches!(refusal, Err(DialError::PeersPerSubnetLimit { .. })), "{refusal:?}");
-    assert!(can_dial(protected, "10.0.0.100").is_ok());
-    assert!(can_dial(PeerId::random(), "10.0.1.100").is_ok());
+    assert!(can_dial(protected, SAME_SUBNET_IP).is_ok());
+    assert!(can_dial(PeerId::random(), OTHER_SUBNET_IP).is_ok());
 }
 
 /// libp2p's TCP transport dials the last IP and port in an address and skips anything before

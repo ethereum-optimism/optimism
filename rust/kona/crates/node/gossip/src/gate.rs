@@ -617,6 +617,18 @@ mod tests {
     use rstest::rstest;
     use std::{net::IpAddr, time::Duration};
 
+    /// A public address. Only peers at public addresses count toward their subnet's limit: at a
+    /// private one, such as `10.0.0.1`, they never would.
+    const PUBLIC_IP: &str = "1.2.3.1";
+    /// Another public address in the /24 of [`PUBLIC_IP`].
+    const SAME_SUBNET_IP: &str = "1.2.3.2";
+    /// The /24 of [`PUBLIC_IP`] and [`SAME_SUBNET_IP`].
+    const PUBLIC_SUBNET: &str = "1.2.3.0/24";
+    /// A public address in the next /24.
+    const OTHER_SUBNET_IP: &str = "1.2.4.1";
+    /// An address that isn't public, so peers at it never count toward a subnet's limit.
+    const LOOPBACK_IP: &str = "127.0.0.1";
+
     /// A point where the swarm asks the gate about a connection.
     #[derive(Debug, Clone, Copy)]
     enum Hook {
@@ -752,8 +764,8 @@ mod tests {
     #[case::banned_peer("banned_peer", |gate: &mut Behaviour, peer: PeerId| {
         gate.ban_peer(peer, Instant::now() + Duration::from_secs(60))
     })]
-    #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr("10.0.0.1".parse().unwrap()))]
-    #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet("10.0.0.0/8".parse().unwrap()))]
+    #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr(PUBLIC_IP.parse().unwrap()))]
+    #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet(PUBLIC_SUBNET.parse().unwrap()))]
     #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
     })]
@@ -771,7 +783,7 @@ mod tests {
     })]
     #[case::peers_per_subnet("peers_per_subnet", |gate: &mut Behaviour, _: PeerId| {
         *gate = subnet_limit_one();
-        Direction::Inbound.connect(gate, PeerId::random(), 1, "10.0.0.2").expect("let in");
+        Direction::Inbound.connect(gate, PeerId::random(), 1, SAME_SUBNET_IP).expect("let in");
     })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
@@ -779,7 +791,7 @@ mod tests {
     ) {
         let peer = PeerId::random();
         let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
-        let remote: Multiaddr = "/ip4/10.0.0.1/tcp/40000".parse().unwrap();
+        let remote: Multiaddr = format!("/ip4/{PUBLIC_IP}/tcp/40000").parse().unwrap();
         let mut gate = Behaviour::default();
         refuse(&mut gate, peer);
 
@@ -970,16 +982,16 @@ mod tests {
         #[values(Direction::Inbound, Direction::Dial)] second: Direction,
     ) {
         let mut gate = subnet_limit_one();
-        first.connect(&mut gate, PeerId::random(), 0, "10.0.0.1").expect("let in");
+        first.connect(&mut gate, PeerId::random(), 0, PUBLIC_IP).expect("let in");
 
-        let refusal = second.connect(&mut gate, PeerId::random(), 1, "10.0.0.2");
+        let refusal = second.connect(&mut gate, PeerId::random(), 1, SAME_SUBNET_IP);
 
-        let full: CanonicalNet = "10.0.0.0/24".parse().unwrap();
+        let full: CanonicalNet = PUBLIC_SUBNET.parse().unwrap();
         assert!(
             matches!(refusal, Err(DialError::PeersPerSubnetLimit { subnet, limit: 1, .. }) if subnet == full),
             "{refusal:?}"
         );
-        assert!(second.connect(&mut gate, PeerId::random(), 2, "10.0.1.1").is_ok());
+        assert!(second.connect(&mut gate, PeerId::random(), 2, OTHER_SUBNET_IP).is_ok());
     }
 
     /// Protected peers are let into a full subnet, in either direction, and don't count toward
@@ -991,13 +1003,13 @@ mod tests {
         let mut gate = subnet_limit_one();
         let protected = PeerId::random();
         gate.protect_peer(protected);
-        direction.connect(&mut gate, protected, 0, "10.0.0.1").expect("let in");
-        direction.connect(&mut gate, PeerId::random(), 1, "10.0.0.2").expect("let in");
+        direction.connect(&mut gate, protected, 0, PUBLIC_IP).expect("let in");
+        direction.connect(&mut gate, PeerId::random(), 1, SAME_SUBNET_IP).expect("let in");
 
         let other = PeerId::random();
         gate.protect_peer(other);
-        assert!(direction.connect(&mut gate, other, 2, "10.0.0.3").is_ok());
-        assert!(gate.check_addr(&other, "10.0.0.3".parse().unwrap()).is_ok());
+        assert!(direction.connect(&mut gate, other, 2, SAME_SUBNET_IP).is_ok());
+        assert!(gate.check_addr(&other, SAME_SUBNET_IP.parse().unwrap()).is_ok());
     }
 
     /// A peer already counted, by a connection or a dial in flight, is let in again from its
@@ -1008,65 +1020,65 @@ mod tests {
     ) {
         let mut gate = subnet_limit_one();
         let peer = PeerId::random();
-        first.connect(&mut gate, peer, 0, "10.0.0.1").expect("let in");
+        first.connect(&mut gate, peer, 0, PUBLIC_IP).expect("let in");
 
-        assert!(Direction::Inbound.connect(&mut gate, peer, 1, "10.0.0.1").is_ok());
+        assert!(Direction::Inbound.connect(&mut gate, peer, 1, PUBLIC_IP).is_ok());
     }
 
     /// With one unprotected peer counted in a subnet, at a limit of 1, a new peer from it is let in
     /// once the counted one has neither a connection open nor a dial in flight, or is protected.
     #[rstest]
     #[case::closed(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
         close(gate, peer, 0, true, 0);
     }, true)]
     #[case::dial_failed(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Dial.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         fail_dial(gate, peer, 0);
     }, true)]
     #[case::dial_connected_then_closed(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Dial.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, false);
         close(gate, peer, 0, false, 0);
     }, true)]
     #[case::refused_by_another_behaviour(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         fail_inbound(gate, peer, 0);
     }, true)]
     #[case::protected(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
         gate.protect_peer(peer);
     }, true)]
     #[case::protected_then_closed(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
         gate.protect_peer(peer);
         close(gate, peer, 0, true, 0);
     }, true)]
     #[case::open(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
     }, false)]
     #[case::dial_connected(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Dial.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, false);
     }, false)]
     #[case::dial_failed_while_connected(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
-        Direction::Dial.connect(gate, peer, 1, "10.0.0.1").unwrap();
+        Direction::Dial.connect(gate, peer, 1, PUBLIC_IP).unwrap();
         fail_dial(gate, peer, 1);
     }, false)]
     #[case::closed_while_dialing(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Dial.connect(gate, peer, 0, "10.0.0.1").unwrap();
-        Direction::Inbound.connect(gate, peer, 1, "10.0.0.1").unwrap();
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        Direction::Inbound.connect(gate, peer, 1, PUBLIC_IP).unwrap();
         establish(gate, peer, 1, true);
         close(gate, peer, 1, true, 0);
     }, false)]
     #[case::refused_while_connected(|gate: &mut Behaviour, peer: PeerId| {
-        Direction::Inbound.connect(gate, peer, 0, "10.0.0.1").unwrap();
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
         fail_inbound(gate, peer, 1);
     }, false)]
@@ -1077,9 +1089,21 @@ mod tests {
         let mut gate = subnet_limit_one();
         events(&mut gate, PeerId::random());
 
-        let result = Direction::Inbound.connect(&mut gate, PeerId::random(), 9, "10.0.0.2");
+        let result = Direction::Inbound.connect(&mut gate, PeerId::random(), 9, SAME_SUBNET_IP);
 
         assert_eq!(result.is_ok(), freed, "{result:?}");
+    }
+
+    /// At a limit of 1 per subnet, new unprotected peers at addresses that aren't public, such as
+    /// loopback ones on a devnet, are let in, in either direction.
+    #[rstest]
+    fn test_non_public_peers_skip_the_subnet_limit(
+        #[values(Direction::Inbound, Direction::Dial)] direction: Direction,
+    ) {
+        let mut gate = subnet_limit_one();
+        for id in 0..3 {
+            assert!(direction.connect(&mut gate, PeerId::random(), id, LOOPBACK_IP).is_ok());
+        }
     }
 
     /// A gate that allows one unprotected peer per subnet.
