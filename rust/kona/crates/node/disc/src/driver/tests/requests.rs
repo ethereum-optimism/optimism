@@ -154,32 +154,41 @@ enum Unusable {
 #[case::without_tcp_address(Unusable::WithoutTcpAddress)]
 #[case::other_chain(Unusable::OtherChain)]
 fn test_unusable_records_are_left_out(#[case] unusable: Unusable) {
-    let mut record = public_enr(1, 1);
-    let mut reached_at = fixed_now();
+    let record = public_enr(1, 1);
+    let mut store = BootStore::in_memory();
+    let mut save_reached = |record: &Enr, at: SystemTime| {
+        store.add_enr(record.clone());
+        reach(&mut store, record, at);
+    };
     let mut request = request(1);
     let mut handed_out = HashMap::new();
     let mut bootnodes = Vec::new();
     match unusable {
-        Unusable::RejectedByGossip => request = PeerRequest::new(1, |_, _| false),
+        Unusable::RejectedByGossip => {
+            save_reached(&record, fixed_now());
+            request = PeerRequest::new(1, |_, _| false);
+        }
         Unusable::HandedOutLately => {
+            save_reached(&record, fixed_now());
             handed_out.insert(record.node_id(), fixed_now() - Duration::from_secs(30));
         }
-        Unusable::ReachedBeforeStart => reached_at = driver_started_at() - Duration::from_secs(60),
-        Unusable::ReachedADayAgo => {
-            reached_at = fixed_now() - REDIAL_MAX_AGE - Duration::from_secs(60);
+        Unusable::ReachedBeforeStart => {
+            save_reached(&record, driver_started_at() - Duration::from_secs(60));
         }
-        Unusable::CandidateWithoutSession => {}
+        Unusable::ReachedADayAgo => {
+            save_reached(&record, fixed_now() - REDIAL_MAX_AGE - Duration::from_secs(60));
+        }
+        Unusable::CandidateWithoutSession => {
+            store.add_enr(record);
+        }
         Unusable::WithoutTcpAddress => {
             bootnodes.push(enr_with(TEST_CHAIN_ID, |builder| {
                 builder.ip4(Ipv4Addr::new(1, 1, 1, 1)).udp4(9223);
             }));
         }
-        Unusable::OtherChain => record = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 1),
-    }
-    let mut store = BootStore::in_memory();
-    store.add_enr(record.clone());
-    if !matches!(unusable, Unusable::CandidateWithoutSession | Unusable::WithoutTcpAddress) {
-        reach(&mut store, &record, reached_at);
+        Unusable::OtherChain => {
+            save_reached(&enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 1), fixed_now());
+        }
     }
 
     let picked = pick_peers(

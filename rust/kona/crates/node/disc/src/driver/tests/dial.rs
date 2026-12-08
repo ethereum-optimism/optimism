@@ -213,18 +213,9 @@ async fn test_public_only_node_leaves_the_dial_to_a_private_session() {
     // L's bootstrap ends once it has N's record, which needs the session, and discv5 puts L in
     // N's table when the session starts, when it reports the session to N's driver.
     wait_until_started(&loopback).await;
-    let in_table = async {
-        while !node
-            .table_enrs()
-            .await
-            .expect("N runs")
-            .iter()
-            .any(|enr| enr.node_id() == loopback_id)
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), in_table).await.expect("L is in N's table");
+    wait_for_table(&node, |table| table.iter().any(|enr| enr.node_id() == loopback_id))
+        .await
+        .expect("L is in N's table");
     // N's driver takes the requests and events that are waiting in a random order, so after 20
     // requests, the chance it hasn't handled the session is a millionth.
     for _ in 0..20 {

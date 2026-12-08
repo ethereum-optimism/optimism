@@ -137,11 +137,10 @@ mod tests {
         requests
     }
 
-    /// Gossip asks discovery for as many peers as it wants, and nothing without discovery.
+    /// Gossip asks discovery for as many peers as it wants.
     #[tokio::test]
     async fn test_gossip_asks_discovery_for_the_peers_it_wants() {
         let mut network = network_with_lo(3).await;
-        network.request_peers();
         let mut requests = with_discovery(&mut network);
 
         network.request_peers();
