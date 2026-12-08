@@ -249,8 +249,8 @@ reproducible-prestate:
 cannon-prestates:
   cd rust && just build-kona-prestates-auto
 
-# Rebuilds Kona SP1 releases (registered, or tagged from 1.0.0-rc.1 on) and released
-# Cannon prestates, then compares both against one standard-prestates registry snapshot.
+# Rebuilds Kona SP1 releases (registered or tagged) and released Cannon prestates,
+# then compares both against one standard-prestates registry snapshot.
 verify-reproducibility:
   rm -rf ops/prestate-reproducibility/temp/states
   ./ops/prestate-reproducibility/build-prestates.sh

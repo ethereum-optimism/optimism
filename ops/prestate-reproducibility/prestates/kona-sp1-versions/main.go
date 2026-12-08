@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"golang.org/x/mod/semver"
-
 	"github.com/ethereum-optimism/optimism/ops/prestate-reproducibility/prestates"
 )
 
@@ -18,9 +16,14 @@ var hashPattern = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
 
 const tagPrefix = "kona-sp1-program/v"
 
-// firstRegisteredTag is the oldest release whose tag must have a registry entry; earlier
-// tags were never registered.
-const firstRegisteredTag = "1.0.0-rc.1"
+// unregisteredTags are releases tagged before registration was enforced; every other tag
+// must have a registry entry.
+var unregisteredTags = map[string]bool{
+	"0.0.2-rc.1": true,
+	"0.0.2-rc.3": true,
+	"0.1.0-rc.1": true,
+	"0.1.0-rc.2": true,
+}
 
 func main() {
 	output := flag.String("output", "", "Write the fetched registry snapshot here")
@@ -55,7 +58,7 @@ func main() {
 }
 
 // selectKonaSP1Versions returns the versions to rebuild: every kona-sp1 registry entry, plus
-// every tag from firstRegisteredTag on, so an unregistered tag fails verification.
+// every tag outside unregisteredTags, so an unregistered tag fails verification.
 func selectKonaSP1Versions(data []byte, tags []string) ([]string, error) {
 	registry, err := prestates.ParseReleases(data)
 	if err != nil {
@@ -83,10 +86,10 @@ func selectKonaSP1Versions(data []byte, tags []string) ([]string, error) {
 	}
 	for _, tag := range tags {
 		version, ok := strings.CutPrefix(tag, tagPrefix)
-		if !ok || !versionPattern.MatchString(version) || !semver.IsValid("v"+version) {
+		if !ok || !versionPattern.MatchString(version) {
 			return nil, fmt.Errorf("invalid kona-sp1-program tag %q", tag)
 		}
-		if semver.Compare("v"+version, "v"+firstRegisteredTag) >= 0 {
+		if !unregisteredTags[version] {
 			selected[version] = true
 		}
 	}
