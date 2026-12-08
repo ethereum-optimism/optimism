@@ -2158,17 +2158,17 @@ fn random_block(
     case
 }
 
-/// Whether a deposit writes the operator fee parameters after the reference rejected a
-/// transaction of a user in the checks of its sender, and before a transaction of a user passes
-/// them. The EVM of the reference reads the fee parameters before it checks the sender and keeps
-/// them for the block, and `op-evm2` reads them after, at the first transaction that passes. A
-/// transaction of a user that writes them is read in front of by both. Only a builder that skips
-/// a rejected transaction executes such a block.
-fn deposit_writes_fees_after_a_sender_rejection(specs: &[Spec], oracle: &Run) -> bool {
+/// The position of a deposit that writes the operator fee parameters after the reference
+/// rejected a transaction of a user in the checks of its sender, and before a transaction of a
+/// user passes them. The EVM of the reference reads the fee parameters before it checks the
+/// sender and keeps them for the block, and `op-evm2` reads them after, at the first transaction
+/// that passes. A transaction of a user that writes them is read in front of by both. Only a
+/// builder that skips a rejected transaction executes such a block.
+fn fee_write_after_a_sender_rejection(specs: &[Spec], oracle: &Run) -> Option<usize> {
     let mut rejected = false;
-    for (spec, run) in specs.iter().zip(&oracle.txs) {
+    for (position, (spec, run)) in specs.iter().zip(&oracle.txs).enumerate() {
         match (spec, run) {
-            (Spec::FeeDeposit(_), TxRun::Executed(_)) if rejected => return true,
+            (Spec::FeeDeposit(_), TxRun::Executed(_)) if rejected => return Some(position),
             (Spec::User { .. } | Spec::Create { .. }, TxRun::Failed(failure)) => {
                 rejected |= matches!(
                     &failure.kind,
@@ -2178,11 +2178,90 @@ fn deposit_writes_fees_after_a_sender_rejection(specs: &[Spec], oracle: &Run) ->
                     }
                 );
             }
-            (Spec::User { .. } | Spec::Create { .. }, _) => return false,
+            (Spec::User { .. } | Spec::Create { .. }, _) => return None,
             _ => {}
         }
     }
-    false
+    None
+}
+
+/// The transactions of `case` before `end`, without finishing the block.
+fn prefix(case: &BlockCase, end: usize) -> BlockCase {
+    let mut prefix = case.clone();
+    prefix.txs.truncate(end);
+    prefix.finish = false;
+    prefix
+}
+
+/// The block of the transactions of `case` that `oracle` committed, in their order, with the
+/// refunds of those that remain and none declined: the block that a builder skipping the others
+/// produces.
+fn committed_block(case: &BlockCase, oracle: &Run) -> BlockCase {
+    let committed: Vec<usize> = (0..case.txs.len())
+        .filter(|&position| matches!(oracle.txs.get(position), Some(TxRun::Executed(_))))
+        .collect();
+    let index_of = |position: u64| {
+        committed.iter().position(|&kept| kept as u64 == position).map(|index| index as u64)
+    };
+    let mut block = case.clone();
+    block.declined.clear();
+    match &case.mode {
+        Mode::Verify(payload) => {
+            let kept = payload
+                .gas_refund_entries
+                .iter()
+                .filter_map(|entry| Some(SDMGasEntry { index: index_of(entry.index)?, ..*entry }))
+                .collect::<Vec<_>>();
+            block.mode = Mode::Verify(self::payload(NUMBER, kept));
+        }
+        Mode::Produce(Some(refunds)) => {
+            let by_index = refunds
+                .by_index
+                .iter()
+                .filter_map(|(&index, &refund)| Some((index_of(index)?, refund)))
+                .collect();
+            block.mode = Mode::Produce(Some(Refunds { by_index, ..refunds.clone() }));
+        }
+        _ => {}
+    }
+    block.txs = committed
+        .iter()
+        .map(|&position| match (&block.mode, case.txs[position].inner()) {
+            (Mode::Verify(payload), OpTxEnvelope::PostExec(_)) => {
+                post_exec_tx(NUMBER, payload.gas_refund_entries.clone())
+            }
+            _ => case.txs[position].clone(),
+        })
+        .collect();
+    block
+}
+
+/// After the reference rejects a transaction in the checks of its sender, the operator fee
+/// parameters that a deposit writes reach the next transaction of a user in `op-evm2` only. The
+/// block runs like the reference up to the deposit, and without the rejected transaction.
+#[test]
+fn fee_write_after_a_sender_rejection_is_the_only_difference() {
+    let user = |from| Spec::User {
+        ty: Ty::Eip1559,
+        from,
+        to: LOGGER,
+        input: 0,
+        gas_limit: 60_000,
+        nonce_offset: 0,
+        tip: TIP,
+    };
+    let specs = [user(POOR), Spec::FeeDeposit(1), user(SENDER)];
+    let accounts = Accounts { empty: Vec::new(), with_storage: false, beneficiary: BENEFICIARY };
+    let case =
+        random_block(OpHardfork::Isthmus, 0, &accounts, &specs, &[], RefundMode::Disabled, &[]);
+
+    assert!(compare(&case).is_err());
+    let oracle = run_oracle(&case);
+    assert_eq!(fee_write_after_a_sender_rejection(&specs, &oracle), Some(1));
+    compare(&prefix(&case, 1)).unwrap();
+    let committed = committed_block(&case, &oracle);
+    assert_eq!(committed.txs, case.txs[1..]);
+    compare(&committed).unwrap();
 }
 
 proptest! {
@@ -2194,6 +2273,10 @@ proptest! {
     /// precompile, the fee vaults, the beneficiary and another address, with a random
     /// beneficiary, some verifying or producing random refunds and some with declined
     /// transactions, run like the reference.
+    ///
+    /// A block where [`fee_write_after_a_sender_rejection`] finds a deposit runs like the
+    /// reference before that deposit, and the block of the transactions that the reference
+    /// committed runs like the reference.
     #[test]
     fn random_blocks_run_like_the_reference(
         fork in select(OpHardfork::VARIANTS.to_vec()),
@@ -2207,8 +2290,16 @@ proptest! {
         let case =
             random_block(fork, position, &accounts, &specs, &refunds, refund_mode, &declined);
         if let Err(message) = compare(&case) {
-            prop_assume!(!deposit_writes_fees_after_a_sender_rejection(&specs, &run_oracle(&case)));
-            prop_assert!(false, "{message}");
+            let oracle = run_oracle(&case);
+            let Some(fee_write) = fee_write_after_a_sender_rejection(&specs, &oracle) else {
+                return Err(TestCaseError::fail(message));
+            };
+            if let Err(message) = compare(&prefix(&case, fee_write)) {
+                prop_assert!(false, "before the fee write at {fee_write}: {message}");
+            }
+            if let Err(message) = compare(&committed_block(&case, &oracle)) {
+                prop_assert!(false, "the committed transactions: {message}");
+            }
         }
     }
 }
