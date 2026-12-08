@@ -20,7 +20,7 @@
 use clap::Parser;
 use enr::CombinedKey;
 use kona_cli::{LogArgs, LogConfig};
-use kona_disc::{Discv5Builder, LocalNode};
+use kona_disc::{Discv5Builder, LocalNode, PeerRequest};
 use std::net::{IpAddr, Ipv4Addr};
 
 /// The discovery command.
@@ -75,7 +75,6 @@ impl DiscCommand {
         );
         let mut discovery = discovery_builder.build()?;
         discovery.interval = std::time::Duration::from_secs(self.interval);
-        discovery.forward = false;
         let (handler, mut enr_receiver) = discovery.start();
         tracing::info!(target: "discovery", "Discovery service started, receiving peers.");
 
@@ -93,6 +92,9 @@ impl DiscCommand {
                     }
                 }
                 _ = interval.tick() => {
+                    // Discovery hands over records only when asked, as gossip asks while it
+                    // needs peers.
+                    handler.request_peers(PeerRequest::new(16, |_, _| true));
                     let handler = handler.clone();
                     tokio::spawn(async move {
                         let metrics = handler.metrics().await;
