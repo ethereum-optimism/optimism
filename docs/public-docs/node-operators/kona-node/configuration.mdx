@@ -187,7 +187,7 @@ op-node applies `--p2p.netrestrict` only to discovery: it accepts gossip connect
 Gossip keeps at most 10 unprotected peers from one IPv4 /24 or IPv6 /56 subnet, so that one host can't fill the node's peer slots with many peer IDs. The peers that dialed the node, the peers it dialed, and the peers it is dialing all count.
 
 - A new peer from a full subnet is refused once its handshake completes, and `kona_node_gossip_inbound_connections_refused` counts the refusals with the reason `peers_per_subnet`. The node doesn't dial one either, and `kona_node_dial_peer_error` counts those dials with the type `peers_per_subnet`.
-- [Static peers](#static-peers) and peers protected with [`opp2p_protectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_protectpeer) don't count and are never refused for it. A peer unprotected with `opp2p_unprotectPeer` counts from its next connection on.
+- [Static peers](#static-peers) and peers protected with [`opp2p_protectPeer`](/node-operators/kona-node/rpc/p2p#opp2p_protectpeer) don't count and are never refused for it. A peer unprotected with `opp2p_unprotectPeer` counts from its next connection on, which is refused if its subnet is full by then.
 - Peers at addresses that aren't public, such as loopback and private ones (the ranges [discovery](#discovered-addresses) skips without `--p2p.discovery.private`), don't count, so a devnet may run any number of nodes on one subnet. A host on the internet can't connect from such an address.
 - An IPv4-mapped IPv6 address counts as the IPv4 address in it.
 

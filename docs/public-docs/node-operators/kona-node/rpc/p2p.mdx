@@ -276,7 +276,7 @@ Protects a peer: it doesn't count toward `--p2p.peers.lo`, `--p2p.peers.hi` or t
 
 ### `opp2p_unprotectPeer`
 
-Removes protection from a peer, allowing it to be disconnected by automatic pruning mechanisms. It counts toward the [peers per subnet](/node-operators/kona-node/configuration#peers-per-subnet) from its next connection on. A [static peer](/node-operators/kona-node/configuration#static-peers) stays protected.
+Removes protection from a peer, allowing it to be disconnected by automatic pruning mechanisms. It counts toward the [peers per subnet](/node-operators/kona-node/configuration#peers-per-subnet) from its next connection on, which is refused if its subnet is full by then. A [static peer](/node-operators/kona-node/configuration#static-peers) stays protected.
 
 | Client | Method invocation                                      |
 | ------ | ------------------------------------------------------ |

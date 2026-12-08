@@ -211,7 +211,8 @@ impl Behaviour {
     }
 
     /// Removes the protection of a peer. It counts toward its subnet's limit from its next
-    /// connection or dial on, not by the ones open now.
+    /// connection or dial on, not by the ones open now, so if its subnet is full by then, that
+    /// connection or dial is refused.
     pub fn unprotect_peer(&mut self, peer_id: &PeerId) {
         self.protected_peers.remove(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Unprotected peer");
@@ -1068,6 +1069,12 @@ mod tests {
         establish(gate, peer, 0, true);
         gate.protect_peer(peer);
     }, true)]
+    #[case::unprotected_while_connected(|gate: &mut Behaviour, peer: PeerId| {
+        gate.protect_peer(peer);
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        gate.unprotect_peer(&peer);
+    }, true)]
     #[case::protected_then_closed(|gate: &mut Behaviour, peer: PeerId| {
         Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
         establish(gate, peer, 0, true);
@@ -1121,6 +1128,28 @@ mod tests {
         for id in 0..3 {
             assert!(direction.connect(&mut gate, PeerId::random(), id, LOOPBACK_IP).is_ok());
         }
+    }
+
+    /// A peer unprotected while connected doesn't count by its open connection, so another peer
+    /// fills its subnet, and then its next connection is refused.
+    #[test]
+    fn test_an_unprotected_peer_counts_from_its_next_connection() {
+        let mut gate = subnet_limit_one();
+        let peer = PeerId::random();
+        gate.protect_peer(peer);
+        Direction::Inbound.connect(&mut gate, peer, 0, PUBLIC_IP).expect("let in");
+        establish(&mut gate, peer, 0, true);
+        gate.unprotect_peer(&peer);
+
+        let other = PeerId::random();
+        Direction::Inbound.connect(&mut gate, other, 1, SAME_SUBNET_IP).expect("let in");
+        establish(&mut gate, other, 1, true);
+        let refusal = Direction::Inbound.connect(&mut gate, peer, 2, PUBLIC_IP);
+
+        assert!(
+            matches!(refusal, Err(DialError::PeersPerSubnetLimit { limit: 1, .. })),
+            "{refusal:?}"
+        );
     }
 
     /// A gate that allows one unprotected peer per subnet.
