@@ -200,10 +200,14 @@ mod rpc_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy_consensus::TxLegacy;
-    use alloy_eips::eip2930::AccessListItem;
+    use alloy_consensus::{
+        Sealable, SignableTransaction, TxEip1559, TxEip2930, TxEip7702, TxLegacy,
+    };
+    use alloy_eips::{Encodable2718, eip2930::AccessListItem};
     use alloy_primitives::Address;
+    use op_alloy_consensus::{TxDeposit, build_post_exec_tx};
     use op_evm2::OpTypedTx;
+    use reth_evm::ExecutableTxParts;
 
     fn legacy(chain_id: Option<ChainId>) -> OpTxEnv {
         OpTxEnv(OpTx::unencoded(OpTypedTx::Legacy(TxLegacy { chain_id, ..Default::default() })))
@@ -214,6 +218,64 @@ mod tests {
             address: Address::with_last_byte(1),
             storage_keys: vec![B256::with_last_byte(2)],
         }])
+    }
+
+    /// A transaction of every type, signed and with its EIP-2718 encoding.
+    fn signed_transactions() -> Vec<(OpTransactionSigned, Bytes)> {
+        let signature = alloy_primitives::Signature::test_signature();
+        let input = Bytes::from_static(&[0x01, 0x00, 0x02]);
+        let to = TxKind::Call(Address::with_last_byte(2));
+        let txs: [OpTransactionSigned; 6] = [
+            TxLegacy { chain_id: Some(10), to, input: input.clone(), ..Default::default() }
+                .into_signed(signature)
+                .into(),
+            TxEip2930 { chain_id: 10, to, input: input.clone(), ..Default::default() }
+                .into_signed(signature)
+                .into(),
+            TxEip1559 { chain_id: 10, to, input: input.clone(), ..Default::default() }
+                .into_signed(signature)
+                .into(),
+            TxEip7702 { chain_id: 10, input: input.clone(), ..Default::default() }
+                .into_signed(signature)
+                .into(),
+            OpTransactionSigned::Deposit(TxDeposit { to, input, ..Default::default() }.seal_slow()),
+            OpTransactionSigned::PostExec(build_post_exec_tx(1, Vec::new()).seal_slow()),
+        ];
+        txs.into_iter()
+            .map(|tx| {
+                let encoded = tx.encoded_2718().into();
+                (tx, encoded)
+            })
+            .collect()
+    }
+
+    fn executable_env(
+        tx: impl ExecutableTxParts<Recovered<OpTxEnv>, OpTransactionSigned>,
+    ) -> Recovered<OpTxEnv> {
+        tx.into_parts().0
+    }
+
+    /// The L1 data fee, the operator fee and the DA footprint are computed from the encoding, so
+    /// each form in which reth hands a transaction to the block executor carries it.
+    #[test]
+    fn executable_transactions_carry_their_encoding() {
+        let signer = Address::with_last_byte(1);
+        for (tx, encoded) in signed_transactions() {
+            let recovered = Recovered::new_unchecked(tx.clone(), signer);
+            let envs: [(&str, Recovered<OpTxEnv>); 3] = [
+                ("Recovered<T>", executable_env(recovered.clone())),
+                ("Recovered<&T>", executable_env(Recovered::new_unchecked(&tx, signer))),
+                (
+                    "WithEncoded<Recovered<T>>",
+                    executable_env(WithEncoded::new(encoded.clone(), recovered)),
+                ),
+            ];
+            for (form, env) in envs {
+                assert_eq!(env.signer(), signer, "{form} of type {}", tx.ty());
+                assert_eq!(env.inner().0.encoded, encoded, "{form} of type {}", tx.ty());
+                assert_eq!(env.inner().0, OpTx::from(tx.clone()), "{form} of type {}", tx.ty());
+            }
+        }
     }
 
     #[test]
