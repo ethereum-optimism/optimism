@@ -410,7 +410,7 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
     /// Verifies the post-exec transaction `tx_index` with `payload`, which executes nothing:
     /// it carries the refunds of the block.
     fn execute_post_exec_tx(
-        &mut self,
+        &self,
         tx_index: u64,
         payload: &PostExecPayload,
     ) -> Result<OpTransactionResultWithState<X>, BlockExecutionError> {
