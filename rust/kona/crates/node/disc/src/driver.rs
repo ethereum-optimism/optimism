@@ -6,7 +6,7 @@ use discv5::{Config, Discv5, Enr, NodeContact, kbucket::NodeStatus};
 use enr::NodeId;
 use kona_peers::{
     AllowedSubnets, BootNode, BootNodes, BootStore, BootStoreError, CanonicalIp, EnrValidation,
-    enr_to_peer_id, peer_id_to_node_id,
+    enr_tcp_socket, enr_to_peer_id, peer_id_to_node_id,
 };
 use libp2p::{Multiaddr, multiaddr::Protocol};
 use rand::seq::SliceRandom;
@@ -694,12 +694,12 @@ impl discv5::Executor for CurrentSpanExecutor {
     }
 }
 
-/// Returns whether the TCP address gossip dials from `enr`, see [`kona_peers::enr_tcp_socket`], has
+/// Returns whether the TCP address gossip dials from `enr`, see [`enr_tcp_socket`], has
 /// `session_ip`, the IP that a session with the node came from. Then the session has confirmed the
 /// address gossip dials, which is also the one it dials after a restart, once the bootstore has
 /// saved the record.
 fn holds_session_ip(enr: &Enr, session_ip: IpAddr) -> bool {
-    kona_peers::enr_tcp_socket(enr)
+    enr_tcp_socket(enr)
         .is_some_and(|socket| socket.ip().to_canonical() == session_ip.to_canonical())
 }
 
@@ -940,8 +940,7 @@ fn pick_peers(
         if handed_out.contains_key(&enr.node_id()) {
             continue;
         }
-        let (Some(peer_id), Some(socket)) = (enr_to_peer_id(enr), kona_peers::enr_tcp_socket(enr))
-        else {
+        let (Some(peer_id), Some(socket)) = (enr_to_peer_id(enr), enr_tcp_socket(enr)) else {
             continue;
         };
         if !would_dial(peer_id, CanonicalIp::from(socket.ip())) {

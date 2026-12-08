@@ -100,10 +100,12 @@ pub enum HandlerRequest {
 /// It hands out only the records that `would_dial` accepts, which gossip builds to leave out the
 /// peers it would refuse to dial. It needn't check everything the gate does: a record it lets
 /// through that the gate then refuses costs a place in the answer, and comes back a minute later.
+#[derive(derive_more::Debug)]
 pub struct PeerRequest {
     /// How many records gossip wants.
     pub(crate) want: usize,
     /// Whether gossip would dial the peer at the IP of a record, see [`Self::new`].
+    #[debug(skip)]
     pub(crate) would_dial: Box<dyn FnMut(PeerId, CanonicalIp) -> bool + Send>,
 }
 
@@ -123,12 +125,6 @@ impl PeerRequest {
     /// Returns how many records gossip wants.
     pub const fn want(&self) -> usize {
         self.want
-    }
-}
-
-impl std::fmt::Debug for PeerRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PeerRequest").field("want", &self.want).finish_non_exhaustive()
     }
 }
 
