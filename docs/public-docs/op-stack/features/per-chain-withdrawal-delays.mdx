@@ -1,5 +1,5 @@
 ---
-title: "Per-chain withdrawal delays"
+title: "Fast withdrawals"
 description: "Understand how a chain can shorten its withdrawal delays to as little as one day, and the security risk of doing so."
 diataxis: explanation
 ---
@@ -18,18 +18,48 @@ Before Upgrade 22, every standard OP Stack chain waited the same fixed time befo
 The delays that make up that wait were constants in the shared contract implementations.
 Upgrade 22 brings [`op-contracts/v10.0.0`](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts%2Fv10.0.0) to production, and that release is what enables this capability: it moves the delays into each chain's own contracts.
 A chain can then set its own delays within bounds that the implementation fixes.
-With every delay at its lower bound, a withdrawal can finalize about one day after it is proven, which is why this feature is often called *1-day withdrawals*.
+With every delay lowered, a withdrawal can move to Ethereum faster.
 
 The upgrade itself does not shorten any delay.
 It carries each chain's current values into the new contracts unchanged.
 Shortening a delay is a separate, deliberate action by the chain's L1 ProxyAdmin owner.
 
+## Before you shorten a chain's delays
+
 <Warning>
   The withdrawal delays are the time your chain has to catch and stop an invalid withdrawal before it finalizes.
   Shortening them can shrink that time to as little as 12 hours.
-  It is strongly discouraged to shorten a chain's delays without [OP Enterprise security monitoring](#op-enterprise-security-monitoring) in place.
-  Read [Before you shorten a chain's delays](#before-you-shorten-a-chains-delays) first.
+  Chain Operators should not shorten a chain's delays without [OP Enterprise security monitoring](#op-enterprise-security-monitoring) in place.
 </Warning>
+
+The contracts are designed to reject every invalid withdrawal.
+The withdrawal delays exist for the case where that design fails, for example through a contract bug or an invalid dispute game that resolves as valid.
+During the delays, monitoring has time to notice the problem and the Guardian has time to pause withdrawals and blacklist or retire the game.
+Once an invalid withdrawal finalizes, the funds it takes are gone.
+
+With every delay at its lower bound, a withdrawal can finalize one day after it is proven, and as little as 12 hours after its dispute game resolves.
+If the problem only becomes visible when the game resolves, 12 hours is all the time there is to detect it and stop it, at any hour of the day.
+Shorter delays also only make sense when dispute games resolve quickly and predictably.
+See [How the delays set a withdrawal's wait](#how-the-delays-set-a-withdrawals-wait).
+
+{/* TODO(mds1): confirm the 12-hour framing. Derived from the finality delay lower bound (AnchorStateRegistry.isGameFinalized) and the 1DW detection-and-response FMA's time budget. */}
+
+Keep your chain's standard delays unless it runs with [OP Enterprise security monitoring](#op-enterprise-security-monitoring).
+A chain that shortens its delays without it takes on that risk itself, and needs its own security analysis, monitoring, and incident response to match.
+
+## OP Enterprise security monitoring
+
+<OpEnterpriseFeature availability="offered" />
+
+OP Labs has done extensive failure mode analysis and threat modeling of the contract changes, the monitoring, and the incident response process for shorter delays.
+That work is what gives OP Labs the confidence to offer shorter withdrawal delays through OP Enterprise.
+OP Enterprise customers who shorten their chain's delays get security monitoring as part of OP Enterprise.
+OP Enterprise security monitoring watches the contracts and accounts your chain depends on, including that every withdrawal proven on L1 was initiated on L2, and runs its critical monitors with redundancy.
+See [OP Enterprise security monitoring](/chain-operators/tools/chain-monitoring#op-enterprise-security-monitoring) for what it covers.
+
+If you are considering shorter withdrawal delays for your chain, [contact Optimism](https://optimism.io/op-enterprise?utm_source=docs&utm_medium=docs&utm_campaign=op-enterprise) before you change anything.
+
+{/* TODO(mds1): confirm the entitlement wording with the OP Enterprise team. The marker uses "offered" (not every tier); the sentence above says customers who shorten their delays get monitoring as part of OP Enterprise. */}
 
 ## The three delays
 
@@ -70,37 +100,6 @@ Chains using the permissionless fault dispute game are expected to keep a finali
 The bond withdrawal delay does not affect user withdrawals.
 It protects dispute game bonds instead: it is the time the L1 ProxyAdmin owner has to recover bonds from `DelayedWETH` if a game paid them to the wrong party.
 A Guardian pause also blocks bond withdrawals in the meantime.
-
-## Before you shorten a chain's delays
-
-The contracts are designed to reject every invalid withdrawal.
-The withdrawal delays exist for the case where that design fails, for example through a contract bug or an invalid dispute game that resolves as valid.
-During the delays, monitoring has time to notice the problem and the Guardian has time to pause withdrawals and blacklist or retire the game.
-Once an invalid withdrawal finalizes, the funds it takes are gone.
-
-With every delay at its lower bound, a withdrawal can finalize one day after it is proven, and as little as 12 hours after its dispute game resolves.
-If the problem only becomes visible when the game resolves, 12 hours is all the time there is to detect it and stop it, at any hour of the day.
-Shorter delays also only make sense when dispute games resolve quickly and predictably.
-See [How the delays set a withdrawal's wait](#how-the-delays-set-a-withdrawals-wait).
-
-{/* TODO(mds1): confirm the 12-hour framing. Derived from the finality delay lower bound (AnchorStateRegistry.isGameFinalized) and the 1DW detection-and-response FMA's time budget. */}
-
-Keep your chain's standard delays unless it runs with [OP Enterprise security monitoring](#op-enterprise-security-monitoring).
-A chain that shortens its delays without it takes on that risk itself, and needs its own security analysis, monitoring, and incident response to match.
-
-## OP Enterprise security monitoring
-
-<OpEnterpriseFeature availability="offered" />
-
-OP Labs has done extensive failure mode analysis and threat modeling of the contract changes, the monitoring, and the incident response process for shorter delays.
-That work is what gives OP Labs the confidence to offer shorter withdrawal delays through OP Enterprise.
-OP Enterprise customers who shorten their chain's delays get security monitoring as part of OP Enterprise.
-OP Enterprise security monitoring watches the contracts and accounts your chain depends on, including that every withdrawal proven on L1 was initiated on L2, and runs its critical monitors with redundancy.
-See [OP Enterprise security monitoring](/chain-operators/tools/chain-monitoring#op-enterprise-security-monitoring) for what it covers.
-
-If you are considering shorter withdrawal delays for your chain, [contact OP Enterprise](https://optimism.io/op-enterprise?utm_source=docs&utm_medium=docs&utm_campaign=op-enterprise) before you change anything.
-
-{/* TODO(mds1): confirm the entitlement wording with the OP Enterprise team. The marker uses "offered" (not every tier); the sentence above says customers who shorten their delays get monitoring as part of OP Enterprise. */}
 
 ## How a chain changes its delays
 
