@@ -14,9 +14,9 @@ pub struct NetworkHandler {
     pub discovery: Option<RunningDiscovery>,
     /// The peer score inspector. Is used to ban peers that are below a given threshold.
     pub peer_score_inspector: tokio::time::Interval,
-    /// When to ask discovery for peers to dial, if gossip wants more: at discovery's interval, or
-    /// `None` if discovery is disabled. The first tick is due at once, so that gossip asks for
-    /// peers as soon as it starts. A missed tick is delayed, not made up for.
+    /// When to ask discovery for peers to dial, if gossip wants more: at discovery's interval, at
+    /// most a minute, or `None` if discovery is disabled. The first tick is due at once, so that
+    /// gossip asks for peers as soon as it starts. A missed tick is delayed, not made up for.
     pub peer_requests: Option<tokio::time::Interval>,
 }
 
@@ -97,14 +97,13 @@ mod tests {
         time::Duration,
     };
 
-    /// A started network on loopback, without discovery, whose gossip wants up to `lo` peers.
-    async fn network_with_lo(lo: usize) -> NetworkHandler {
+    /// A network on loopback, with discovery and an in-memory bootstore.
+    fn loopback_network() -> NetworkBuilder {
         let CombinedKey::Secp256k1(secret_key) = CombinedKey::generate_secp256k1() else {
             unreachable!()
         };
         let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let gossip_addr: Multiaddr = "/ip4/127.0.0.1/tcp/0".parse().unwrap();
-        let limits = PeerLimits::new(lo, 10, Duration::from_secs(30)).expect("valid limits");
         NetworkBuilder::new(
             RollupConfig::default(),
             Address::random(),
@@ -113,13 +112,19 @@ mod tests {
             LocalNode::new(secret_key, loopback, 0, 0),
             ConfigBuilder::new(SocketAddr::new(loopback, 0).into()).build(),
         )
-        .with_discovery_enabled(false)
-        .with_peer_limits(limits)
-        .build()
-        .expect("the network builds")
-        .start()
-        .await
-        .expect("the network starts")
+    }
+
+    /// A started network on loopback, without discovery, whose gossip wants up to `lo` peers.
+    async fn network_with_lo(lo: usize) -> NetworkHandler {
+        let limits = PeerLimits::new(lo, 10, Duration::from_secs(30)).expect("valid limits");
+        loopback_network()
+            .with_discovery_enabled(false)
+            .with_peer_limits(limits)
+            .build()
+            .expect("the network builds")
+            .start()
+            .await
+            .expect("the network starts")
     }
 
     /// Gives `network` a stand-in for discovery, and returns the receiver of the requests sent to
@@ -168,5 +173,28 @@ mod tests {
         network.request_peers();
 
         assert!(requests.try_recv().is_err(), "gossip asked for peers at lo");
+    }
+
+    /// Gossip asks discovery for peers at discovery's interval, but at least once a minute, as
+    /// often as discovery handed over its saved records before gossip asked for them.
+    #[rstest::rstest]
+    #[case::discovery_interval(5, 5)]
+    #[case::at_most_a_minute(300, 60)]
+    #[tokio::test]
+    async fn test_gossip_asks_for_peers_at_least_once_a_minute(
+        #[case] discovery_secs: u64,
+        #[case] request_secs: u64,
+    ) {
+        let network = loopback_network()
+            .with_discovery_interval(Duration::from_secs(discovery_secs))
+            .build()
+            .expect("the network builds")
+            .start()
+            .await
+            .expect("the network starts");
+
+        let period = network.peer_requests.as_ref().map(tokio::time::Interval::period);
+
+        assert_eq!(period, Some(Duration::from_secs(request_secs)));
     }
 }

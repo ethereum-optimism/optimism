@@ -9,6 +9,11 @@ use crate::actors::network::handler::{NetworkHandler, RunningDiscovery};
 /// [`NetworkHandler::handle_peer_monitoring`], while peer monitoring is enabled.
 const PEER_SCORE_INSPECT_INTERVAL: Duration = Duration::from_secs(15);
 
+/// The longest gossip waits between requests for peers while it wants more, whatever discovery's
+/// interval: as often as discovery handed gossip its saved records before gossip asked for them,
+/// so that a slower lookup interval doesn't slow down redialing the peers gossip lost.
+const PEER_REQUEST_MAX_INTERVAL: Duration = Duration::from_secs(60);
+
 /// A network driver. This is the driver that is used to start the network.
 #[derive(Debug)]
 pub struct NetworkDriver {
@@ -32,8 +37,11 @@ pub enum NetworkDriverError {
 impl NetworkDriver {
     /// Starts the network.
     pub async fn start(self) -> Result<NetworkHandler, NetworkDriverError> {
-        // Gossip asks discovery for peers as often as discovery looks for them.
-        let peer_request_interval = self.discovery.as_ref().map(|discovery| discovery.interval);
+        // Gossip asks discovery for peers as often as discovery looks for them, or more often.
+        let peer_request_interval = self
+            .discovery
+            .as_ref()
+            .map(|discovery| discovery.interval.min(PEER_REQUEST_MAX_INTERVAL));
 
         // Start the libp2p Swarm.
         let gossip = self.gossip.start().await?;

@@ -244,8 +244,8 @@ pub struct P2PArgs {
 
     /// The interval in seconds to find peers using the discovery service: discovery looks up
     /// random nodes, and the node asks discovery for peers to dial while it wants more (see
-    /// `p2p.peers.lo`), at this interval. Defaults to 5 seconds, as often as op-node looks for
-    /// peers while it has fewer than its low tide.
+    /// `p2p.peers.lo`), at this interval, or every minute if it is longer. Defaults to 5 seconds,
+    /// as often as op-node looks for peers while it has fewer than its low tide.
     #[arg(
         long = "p2p.discovery.interval",
         default_value = "5",
