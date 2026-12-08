@@ -211,7 +211,8 @@ impl Discv5Builder {
         self
     }
 
-    /// Sets the interval to store the bootnodes to disk.
+    /// Sets how often the driver saves the bootstore and refreshes the sessions it holds, a minute
+    /// by default.
     pub const fn with_store_interval(mut self, store_interval: Duration) -> Self {
         self.store_interval = Some(store_interval);
         self

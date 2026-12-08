@@ -69,8 +69,7 @@ pub(crate) struct TestNetworkBuilder {
     /// The file the next node built saves its bootstore in. Without one, it keeps its bootstore
     /// only in memory.
     bootstore: Option<PathBuf>,
-    /// How often nodes save their bootstore, and hand its records to gossip again, if not the
-    /// default.
+    /// How often nodes save their bootstore and refresh the sessions it holds, if not the default.
     store_interval: Option<Duration>,
     /// The ID of the next node built, which prefixes its logs.
     next_node_id: usize,
@@ -183,8 +182,8 @@ impl TestNetworkBuilder {
         self
     }
 
-    /// Makes the nodes built from now on save their bootstore, and hand its records to gossip
-    /// again, every `interval`, instead of every minute.
+    /// Makes the nodes built from now on save their bootstore and refresh the sessions it holds
+    /// every `interval`, instead of every minute.
     pub(crate) const fn with_store_interval(mut self, interval: Duration) -> Self {
         self.store_interval = Some(interval);
         self

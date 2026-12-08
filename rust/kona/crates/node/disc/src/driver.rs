@@ -122,7 +122,8 @@ pub struct Discv5Driver {
     pub(crate) filter: RecordFilter,
     /// The interval to discovery random nodes.
     pub interval: Duration,
-    /// The interval at which to store the ENRs in the bootstore, a minute by default.
+    /// How often the driver saves the bootstore and refreshes the sessions it holds, a minute by
+    /// default.
     pub store_interval: Duration,
     /// The frequency at which to remove random nodes from the discovery table.
     /// This is not enabled (`None`) by default.

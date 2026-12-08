@@ -156,8 +156,8 @@ impl NetworkBuilder {
         Self { discovery: self.discovery.with_interval(interval), ..self }
     }
 
-    /// Sets how often the [`Discv5Builder`]'s driver saves the bootstore, and hands its records
-    /// to gossip again.
+    /// Sets how often the [`Discv5Builder`]'s driver saves the bootstore and refreshes the sessions
+    /// it holds.
     pub fn with_discovery_store_interval(self, interval: Duration) -> Self {
         Self { discovery: self.discovery.with_store_interval(interval), ..self }
     }
