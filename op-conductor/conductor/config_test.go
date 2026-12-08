@@ -14,15 +14,22 @@ import (
 )
 
 func TestNewConfigWithoutRegistry(t *testing.T) {
+	const upstream = "ws://localhost:9000/ws"
 	t.Run("defaults", func(t *testing.T) {
 		testConductorCLIConfig(t, nil, 1000, time.Second, "", nil)
 	})
 	t.Run("WebSocket upstream flag", func(t *testing.T) {
-		const upstream = "ws://localhost:9000/ws"
 		testConductorCLIConfig(t, []string{"--websocket.upstream-url", upstream}, 1000, time.Second, upstream, nil)
 	})
-	t.Run("WebSocket upstream environment variable", func(t *testing.T) {
-		const upstream = "ws://localhost:9000/ws"
+	t.Run("legacy WebSocket upstream flag", func(t *testing.T) {
+		testConductorCLIConfig(t, []string{"--rollupboost.ws-url", upstream}, 1000, time.Second, upstream, nil)
+	})
+	t.Run("legacy WebSocket upstream environment variable", func(t *testing.T) {
+		t.Setenv("OP_CONDUCTOR_ROLLUPBOOST_WS_URL", upstream)
+		testConductorCLIConfig(t, nil, 1000, time.Second, upstream, nil)
+	})
+	t.Run("WebSocket upstream environment variable takes precedence", func(t *testing.T) {
+		t.Setenv("OP_CONDUCTOR_ROLLUPBOOST_WS_URL", "ws://localhost:9001/ws")
 		t.Setenv("OP_CONDUCTOR_WEBSOCKET_UPSTREAM_URL", upstream)
 		testConductorCLIConfig(t, nil, 1000, time.Second, upstream, nil)
 	})

@@ -24,12 +24,12 @@ func TestOptionalFlagsDontSetRequired(t *testing.T) {
 func TestUniqueFlags(t *testing.T) {
 	seenCLI := make(map[string]struct{})
 	for _, flag := range Flags {
-		name := flag.Names()[0]
-		if _, ok := seenCLI[name]; ok {
-			t.Errorf("duplicate flag %s", name)
-			continue
+		for _, name := range flag.Names() {
+			if _, ok := seenCLI[name]; ok {
+				t.Errorf("duplicate flag %s", name)
+			}
+			seenCLI[name] = struct{}{}
 		}
-		seenCLI[name] = struct{}{}
 	}
 }
 
@@ -62,9 +62,8 @@ func TestHasEnvVar(t *testing.T) {
 			envFlagGetter, ok := flag.(interface {
 				GetEnvVars() []string
 			})
-			envFlags := envFlagGetter.GetEnvVars()
 			require.True(t, ok, "must be able to cast the flag to an EnvVar interface")
-			require.Equal(t, 1, len(envFlags), "flags should have exactly one env var")
+			require.NotEmpty(t, envFlagGetter.GetEnvVars(), "flags should have at least one env var")
 		})
 	}
 }
@@ -78,11 +77,12 @@ func TestEnvVarFormat(t *testing.T) {
 			envFlagGetter, ok := flag.(interface {
 				GetEnvVars() []string
 			})
-			envFlags := envFlagGetter.GetEnvVars()
 			require.True(t, ok, "must be able to cast the flag to an EnvVar interface")
-			require.Equal(t, 1, len(envFlags), "flags should have exactly one env var")
-			expectedEnvVar := opservice.FlagNameToEnvVarName(flagName, "OP_CONDUCTOR")
-			require.Equal(t, expectedEnvVar, envFlags[0])
+			envFlags := envFlagGetter.GetEnvVars()
+			require.Len(t, envFlags, len(flag.Names()))
+			for i, name := range flag.Names() {
+				require.Equal(t, opservice.FlagNameToEnvVarName(name, EnvVarPrefix), envFlags[i])
+			}
 		})
 	}
 }

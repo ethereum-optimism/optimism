@@ -146,8 +146,9 @@ var (
 	}
 	WebsocketUpstreamURL = &cli.StringFlag{
 		Name:    "websocket.upstream-url",
-		Usage:   "Upstream WebSocket URL to read the payload stream from.",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "WEBSOCKET_UPSTREAM_URL"),
+		Aliases: []string{"rollupboost.ws-url"},
+		Usage:   "Upstream WebSocket URL to read the payload stream from. The legacy flag and environment variable aliases are deprecated.",
+		EnvVars: []string{EnvVarPrefix + "_WEBSOCKET_UPSTREAM_URL", EnvVarPrefix + "_ROLLUPBOOST_WS_URL"},
 	}
 	WebsocketServerPort = &cli.IntFlag{
 		Name:    "websocket.server-port",
