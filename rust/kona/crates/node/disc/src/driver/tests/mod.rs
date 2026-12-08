@@ -18,6 +18,7 @@ mod bootstore;
 mod dial;
 mod lifecycle;
 mod local_enr;
+mod requests;
 
 /// The filter of an IPv4 driver whose discv5 was built with `table_filter`, that uses records
 /// only in `allowed_subnets`, or in any subnet if it is empty.
