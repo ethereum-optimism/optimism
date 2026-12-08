@@ -590,7 +590,7 @@ release-paths component:
             specs=("op-challenger/" "cannon/" "$kona_host" "$go_shared")
             ;;
         op-reth)
-            specs=("rust/{{ component }}/" "rust/Cargo.toml" "rust/op-alloy/" "rust/alloy-op-evm/" "rust/alloy-op-hardforks/")
+            specs=("rust/{{ component }}/" "rust/Cargo.toml" "rust/op-alloy/" "rust/op-evm2/" "rust/alloy-op-hardforks/")
             ;;
         kona-*|op-zk-proposer)
             specs=("rust/kona/" "rust/Cargo.toml" "rust/op-alloy/" "rust/alloy-op-evm/" "rust/alloy-op-hardforks/" "rust/op-revm/")
