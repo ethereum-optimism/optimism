@@ -28,3 +28,6 @@ pub use boot::BootInfo;
 
 mod consolidation;
 pub use consolidation::{ConsolidationError, SuperchainConsolidator};
+
+#[cfg(test)]
+mod test_util;

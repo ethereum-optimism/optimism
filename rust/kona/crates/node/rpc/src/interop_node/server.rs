@@ -6,7 +6,7 @@ use super::{
     errors::{engine_error, history_error},
 };
 use crate::{
-    InteropNodeApiServer, L1WatcherQuerySender, l1_watcher,
+    InteropNodeApiServer, l1_state,
     local_safe::{LocalSafeHistory, LocalSafeOutput},
 };
 use alloy_consensus::{Header, Sealed};
@@ -19,6 +19,7 @@ use jsonrpsee::{
 };
 use kona_engine::{BlockLogs, EngineClientError, EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
+use kona_protocol::BlockInfo;
 use kona_safedb::SafeDb;
 use std::sync::Arc;
 use tokio::sync::{Mutex, watch};
@@ -30,7 +31,8 @@ pub(super) const MAX_READ_ATTEMPTS: usize = 3;
 #[derive(Debug)]
 pub struct InteropNodeRpc {
     engine_state: watch::Receiver<EngineState>,
-    l1_watcher_sender: L1WatcherQuerySender,
+    /// The L1 block that derivation has reached, published by the derivation pipeline.
+    current_l1: watch::Receiver<Option<BlockInfo>>,
     rollup_config: Arc<RollupConfig>,
     history: LocalSafeHistory,
     /// The block read last. A verifier reads a block's further pages of executing messages, or
@@ -53,12 +55,12 @@ impl InteropNodeRpc {
     pub fn new(
         engine_client: EngineQueryClient,
         engine_state: watch::Receiver<EngineState>,
-        l1_watcher_sender: L1WatcherQuerySender,
+        current_l1: watch::Receiver<Option<BlockInfo>>,
         rollup_config: Arc<RollupConfig>,
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
         let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
-        Self { engine_state, l1_watcher_sender, rollup_config, history, last_read: Arc::default() }
+        Self { engine_state, current_l1, rollup_config, history, last_read: Arc::default() }
     }
 
     /// Local-safe block `number` with its executing messages, read once against `sync`. `None`
@@ -165,8 +167,8 @@ impl InteropNodeApiServer for InteropNodeRpc {
         let number = config.block_number_from_timestamp(timestamp);
         for attempt in 1..=MAX_READ_ATTEMPTS {
             // Derivation's L1 block is read before the view and again after it, see
-            // `l1_watcher::moved_back`.
-            let current_l1 = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
+            // `l1_state::moved_back`.
+            let current_l1 = l1_state::current_l1(&self.current_l1);
             let view = *self.engine_state.borrow();
             let block = if number > view.sync_state.local_safe_head().block_info.number {
                 None
@@ -181,10 +183,7 @@ impl InteropNodeApiServer for InteropNodeRpc {
             let now = *self.engine_state.borrow();
             if now.applied_epoch == view.applied_epoch &&
                 now.sync_state.local_safe_head() == view.sync_state.local_safe_head() &&
-                !l1_watcher::moved_back(
-                    current_l1,
-                    l1_watcher::current_l1(&self.l1_watcher_sender).await?,
-                )
+                !l1_state::moved_back(current_l1, l1_state::current_l1(&self.current_l1))
             {
                 return Ok(BlockAtTimestampResponse {
                     applied_epoch: view.applied_epoch,

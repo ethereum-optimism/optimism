@@ -2,7 +2,7 @@
 
 use discv5::{Config, Discv5, Enr, ListenConfig};
 use enr::k256;
-use kona_peers::{BootNodes, BootStore, BootStoreFile, OpStackEnr};
+use kona_peers::{AllowedSubnets, BootNodes, BootStore, BootStoreFile, OpStackEnr};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -181,6 +181,8 @@ pub struct Discv5Builder {
     store_interval: Option<Duration>,
     /// Whether to hand the saved records to the gossip layer, see [`Discv5Driver::forward`].
     forward: bool,
+    /// The subnets the driver uses records in.
+    allowed_subnets: AllowedSubnets,
 }
 
 impl Discv5Builder {
@@ -196,6 +198,7 @@ impl Discv5Builder {
             bootnodes: BootNodes::default(),
             store_interval: None,
             forward: true,
+            allowed_subnets: AllowedSubnets::default(),
         }
     }
 
@@ -239,6 +242,16 @@ impl Discv5Builder {
     /// saved records the driver dials at startup, see [`crate::public_only`].
     pub fn with_discovery_config(mut self, config: Config) -> Self {
         self.discovery_config = config;
+        self
+    }
+
+    /// Restricts the records the driver uses to those whose address discovery contacts is in
+    /// `allowed_subnets`, as op-node's `--p2p.netrestrict`: it neither keeps nor saves the
+    /// bootnodes outside them, nor dials nor saves the nodes outside them it has a session with,
+    /// and removes the saved records outside them at startup. By default, it uses records at any
+    /// address.
+    pub fn with_allowed_subnets(mut self, allowed_subnets: AllowedSubnets) -> Self {
+        self.allowed_subnets = allowed_subnets;
         self
     }
 
@@ -293,9 +306,16 @@ impl Discv5Builder {
         let interval = self.interval.unwrap_or(Duration::from_secs(5));
         let disc = Discv5::new(enr, key.into(), config)
             .map_err(|e| Discv5BuilderError::Discv5CreationFailed(e.to_string()))?;
-        let mut driver =
-            Discv5Driver::new(disc, table_filter, interval, chain_id, bootstore, self.bootnodes)
-                .map_err(|e| Discv5BuilderError::Discv5CreationFailed(e.to_string()))?;
+        let mut driver = Discv5Driver::new(
+            disc,
+            table_filter,
+            self.allowed_subnets,
+            interval,
+            chain_id,
+            bootstore,
+            self.bootnodes,
+        )
+        .map_err(|e| Discv5BuilderError::Discv5CreationFailed(e.to_string()))?;
         if let Some(store_interval) = self.store_interval {
             driver.store_interval = store_interval;
         }

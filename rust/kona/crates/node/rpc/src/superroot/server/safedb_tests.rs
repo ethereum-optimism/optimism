@@ -3,8 +3,8 @@ use crate::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, SuperRootApiServer,
     SuperRootAtTimestampResponse,
     test_utils::{
-        BlockOutput, GENESIS_TIME, l1_block, l1_watcher_answering, l1_watcher_at, l2_block,
-        query_client, recorded_query_client, timestamp_of,
+        BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block, l2_block,
+        recorded_query_client, recorded_transport, timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -16,7 +16,7 @@ use kona_interop::{OutputRootWithChain, SuperRoot};
 use kona_protocol::OutputRoot;
 use kona_safedb::{SafeDatabase, SafeDb, SafeHeadRecord};
 use rstest::rstest;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tempfile::TempDir;
 
 const CHAIN_ID: u64 = 901;
@@ -82,7 +82,7 @@ fn rpc(safe_db: Option<Arc<dyn SafeDb>>, timestamp: u64) -> SuperRootRpc {
     SuperRootRpc::new(
         recorded_query_client(config.clone(), block_output, record),
         state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        tokio::sync::watch::channel(Some(l1_block(CURRENT_L1))).1,
         config,
         safe_db,
     )
@@ -248,7 +248,7 @@ async fn an_output_read_failure_returns_an_internal_error() {
     let rpc = SuperRootRpc::new(
         engine.query_client(),
         state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        tokio::sync::watch::channel(Some(l1_block(CURRENT_L1))).1,
         config,
         database,
     );
@@ -260,75 +260,44 @@ async fn an_output_read_failure_returns_an_internal_error() {
     l2.assert_finished();
 }
 
-/// An undo right after the read of derivation's L1 block, and before the view, clears that L1
-/// block as it publishes the undone view. The query is done again, so the answer never pairs the
-/// undone local-safe head with derivation's L1 block from before the undo.
-#[tokio::test]
-async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
-    let config = rollup_config();
-    let (state_tx, state) = tokio::sync::watch::channel(engine_state());
-    let mut origin = Some(l1_block(CURRENT_L1));
-    // The undo lands as the first answer is on its way.
-    let l1_watcher = l1_watcher_answering(move || {
-        let current_l1 = origin;
-        if origin.take().is_some() {
-            state_tx.send_modify(|state| {
-                state.sync_state = state.sync_state.apply_update(EngineSyncStateUpdate {
-                    local_safe_head: Some(l2_block(FINALIZED)),
-                    safe_head: Some(l2_block(FINALIZED)),
-                    ..Default::default()
-                });
-            });
-        }
-        current_l1
-    });
-    let rpc = SuperRootRpc::new(query_client(config.clone()), state, l1_watcher, config, None);
-
-    let response = rpc.superroot_at_timestamp(U64::from(timestamp_of(LOCAL_SAFE))).await.unwrap();
-
-    assert!(response.data.is_none());
-    assert_eq!(response.current_local_safe_timestamp, timestamp_of(FINALIZED));
-    assert_eq!(response.current_l1, BlockNumHash::default());
-}
-
 /// Derivation's L1 block moving on during the query, as while a node catches up through L1
 /// blocks without batches, leaves the claim of the first read true, so that read is answered.
-/// One moving back has the query done again.
+/// One moved back or cleared, as an undo right before the view was read leaves it, has the query
+/// done again, so the answer never pairs a view with derivation's L1 block from before it.
 #[rstest]
-#[case::moving_on(CURRENT_L1 + 5, CURRENT_L1)]
-#[case::moving_back(CURRENT_L1 - 5, CURRENT_L1 - 5)]
-#[tokio::test]
+#[case::moving_on(Some(CURRENT_L1 + 5), Some(CURRENT_L1))]
+#[case::moving_back(Some(CURRENT_L1 - 5), Some(CURRENT_L1 - 5))]
+#[case::cleared(None, None)]
+#[tokio::test(start_paused = true)]
 async fn derivations_l1_block_moving_during_the_query(
-    #[case] moved_to: u64,
-    #[case] answered: u64,
+    #[case] moved_to: Option<u64>,
+    #[case] answered: Option<u64>,
 ) {
+    let (_directory, database) = recorded();
     let config = rollup_config();
+    let read = BlockOutput { block: l2_block(3), output: output(3) };
+    let record = database.as_ref().unwrap().l1_at_safe_head(3).unwrap();
+    let (engine, transport) = recorded_transport(config.clone(), None, None);
+    expect_slow_output_read(&transport, Some(read), Some(record), Duration::from_secs(1));
+    if answered != Some(CURRENT_L1) {
+        expect_output_read(&transport, Some(read), Some(record));
+    }
     let (_, state) = tokio::sync::watch::channel(engine_state());
-    let mut reads = 0;
-    let l1_watcher = l1_watcher_answering(move || {
-        reads += 1;
-        Some(l1_block(if reads == 1 { CURRENT_L1 } else { moved_to }))
+    let (current_l1_tx, current_l1) = tokio::sync::watch::channel(Some(l1_block(CURRENT_L1)));
+    let rpc = SuperRootRpc::new(engine, state, current_l1, config, database);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        current_l1_tx.send_replace(moved_to.map(l1_block));
     });
-    let rpc = SuperRootRpc::new(query_client(config.clone()), state, l1_watcher, config, None);
 
-    let response =
-        rpc.superroot_at_timestamp(U64::from(timestamp_of(LOCAL_SAFE + 1))).await.unwrap();
+    let response = rpc.superroot_at_timestamp(U64::from(timestamp_of(3))).await.unwrap();
 
-    assert!(response.data.is_none());
-    assert_eq!(response.current_l1, l1_block(answered).id());
-}
-
-#[tokio::test]
-async fn an_unavailable_l1_watcher_returns_an_internal_error() {
-    let config = rollup_config();
-    let (_, state) = tokio::sync::watch::channel(engine_state());
-    let (sender, receiver) = tokio::sync::mpsc::channel(1);
-    drop(receiver);
-    let rpc = SuperRootRpc::new(query_client(config.clone()), state, sender, config, None);
-
-    let error = rpc.superroot_at_timestamp(U64::from(timestamp_of(3))).await.unwrap_err();
-
-    assert_eq!(error.code(), ErrorCode::InternalError.code());
+    transport.assert_finished();
+    assert!(response.data.is_some());
+    assert_eq!(
+        response.current_l1,
+        answered.map(|number| l1_block(number).id()).unwrap_or_default()
+    );
 }
 
 mod distance_tests;

@@ -19,7 +19,7 @@ use kona_node_service::{
     EngineClientResult, IpVotes, NetworkActor, NetworkBuilder, NetworkConfig, NetworkEngineClient,
     NodeActor, SignerActor,
 };
-use kona_peers::{BootNode, BootStoreFile};
+use kona_peers::{AllowedSubnets, BootNode, BootStoreFile};
 use kona_rpc::P2pRpc;
 use kona_sources::BlockSignerHandler;
 use libp2p::{
@@ -76,6 +76,8 @@ pub(crate) struct TestNetworkBuilder {
     next_node_id: usize,
     /// The static peers of the next node built.
     static_peers: Vec<PeerAddr>,
+    /// The subnets the next node built is restricted to, as with `--p2p.netrestrict`.
+    allowed_subnets: AllowedSubnets,
     /// How old the gossip state the nodes' RPC answers from may be. Zero by default, so that
     /// each call sees the network as it is.
     snapshot_max_age: Duration,
@@ -105,6 +107,7 @@ impl TestNetworkBuilder {
             store_interval: None,
             next_node_id: 0,
             static_peers: Vec::new(),
+            allowed_subnets: AllowedSubnets::default(),
             snapshot_max_age: Duration::ZERO,
         }
     }
@@ -200,6 +203,12 @@ impl TestNetworkBuilder {
         self
     }
 
+    /// Restricts the next node built to `allowed_subnets`, as `--p2p.netrestrict` does.
+    pub(crate) fn with_next_allowed_subnets(mut self, allowed_subnets: AllowedSubnets) -> Self {
+        self.allowed_subnets = allowed_subnets;
+        self
+    }
+
     /// Makes every node built from now on accept, and relay, only blocks signed by `signer`.
     /// Nodes built before keep the signer they were built with.
     pub(crate) const fn with_unsafe_block_signer(mut self, signer: Address) -> Self {
@@ -282,7 +291,8 @@ impl TestNetworkBuilder {
         .with_discovery_enabled(self.discovery_enabled)
         .with_bootstore(self.bootstore.take().map(BootStoreFile::Custom))
         .with_bootnodes(bootnodes.into())
-        .with_static_peers(std::mem::take(&mut self.static_peers));
+        .with_static_peers(std::mem::take(&mut self.static_peers))
+        .with_allowed_subnets(std::mem::take(&mut self.allowed_subnets));
         if let Some(interval) = self.discovery_interval {
             builder = builder.with_discovery_interval(interval);
         }

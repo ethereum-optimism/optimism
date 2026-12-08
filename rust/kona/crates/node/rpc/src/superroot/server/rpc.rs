@@ -2,8 +2,7 @@
 
 use crate::{
     DecimalChainId, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
-    SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response,
-    l1_watcher::{self, L1WatcherQuerySender},
+    SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response, l1_state,
     local_safe::{HistoryError, LocalSafeHistory},
     safe_db_error::safe_db_error,
 };
@@ -17,7 +16,7 @@ use jsonrpsee::{
 use kona_engine::{EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
 use kona_interop::{OutputRootWithChain, SuperRoot};
-use kona_protocol::OutputRoot;
+use kona_protocol::{BlockInfo, OutputRoot};
 use kona_safedb::SafeDb;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -27,7 +26,8 @@ const MAX_HISTORY_READ_ATTEMPTS: usize = 3;
 #[derive(Debug)]
 pub struct SuperRootRpc {
     engine_state: tokio::sync::watch::Receiver<EngineState>,
-    l1_watcher_sender: L1WatcherQuerySender,
+    /// The L1 block that derivation has reached, published by the derivation pipeline.
+    current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
     rollup_config: Arc<RollupConfig>,
     history: LocalSafeHistory,
 }
@@ -37,12 +37,12 @@ impl SuperRootRpc {
     pub fn new(
         engine_client: EngineQueryClient,
         engine_state: tokio::sync::watch::Receiver<EngineState>,
-        l1_watcher_sender: L1WatcherQuerySender,
+        current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
         rollup_config: Arc<RollupConfig>,
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
         let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
-        Self { engine_state, l1_watcher_sender, rollup_config, history }
+        Self { engine_state, current_l1, rollup_config, history }
     }
 
     fn chain_id(&self) -> DecimalChainId {
@@ -137,14 +137,14 @@ impl SuperRootApiServer for SuperRootRpc {
         let block_number = config.block_number_from_timestamp(timestamp);
 
         // Derivation's L1 block is read before the view and again after it, see
-        // `l1_watcher::moved_back`.
+        // `l1_state::moved_back`.
         let mut read = None;
         for attempt in 1..=MAX_HISTORY_READ_ATTEMPTS {
-            let current_l1 = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
+            let current_l1 = l1_state::current_l1(&self.current_l1);
             let verified = self.verified_output(block_number).await?;
             let sync = self.engine_state.borrow().sync_state;
-            let after = l1_watcher::current_l1(&self.l1_watcher_sender).await?;
-            if !l1_watcher::moved_back(current_l1, after) {
+            let after = l1_state::current_l1(&self.current_l1);
+            if !l1_state::moved_back(current_l1, after) {
                 read = Some((current_l1.unwrap_or_default(), verified, sync));
                 break;
             }

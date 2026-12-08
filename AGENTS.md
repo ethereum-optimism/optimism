@@ -33,7 +33,7 @@ The rollup node software and associated services, including:
 - **op-conductor**: High-availability sequencer service
 - **op-supernode**: Multi-chain consensus-layer host that runs multiple OP Stack chains in a single process and performs in-process cross-chain safety verification
 
-The Go module depends on upstream go-ethereum, which knows nothing of the OP Stack: the OP Stack transaction, receipt, fee and chain-config code lives in `op-core/*`, and go-ethereum cannot decode an L2 block, so L2 bodies are read through `op-service/sources`. See [docs/ai/opgeth-decoupling.md](docs/ai/opgeth-decoupling.md).
+The Go module depends on upstream go-ethereum, which knows nothing of the OP Stack: the OP Stack transaction, receipt, fee and chain-config code lives in `op-core/*`, and go-ethereum cannot decode an L2 block, so L2 bodies are read through `op-service/sources`. See [docs/ai/upstream-go-ethereum.md](docs/ai/upstream-go-ethereum.md).
 
 ### Smart Contracts (`packages/contracts-bedrock`)
 
@@ -121,7 +121,7 @@ and the relevant language guide below. More detailed guidance for AI agents can 
 - [docs/ai/devfeatures.md](docs/ai/devfeatures.md) - The `DevFeatures` bitmap system gating in-development smart contract features: where the bitmap is supplied, composed, propagated, and read. Only relevant for contract development and op-deployer — not needed for client (op-node / op-reth / kona) work
 - [docs/ai/acceptance-tests.md](docs/ai/acceptance-tests.md) - Building and running acceptance tests locally
 - [docs/ai/writing-acceptance-tests.md](docs/ai/writing-acceptance-tests.md) - Writing new acceptance tests: DSL patterns, naming, what to avoid
-- [docs/ai/opgeth-decoupling.md](docs/ai/opgeth-decoupling.md) - How the monorepo runs on upstream go-ethereum without the op-geth fork: where OP Stack types, fees and chain config live (`op-core/*`), how to read L2 blocks and receipts (`op-service/sources`), which code executes OP blocks (op-reth only), and what pins the OP wire formats. Consult before touching OP Stack types or go-ethereum-facing code
+- [docs/ai/upstream-go-ethereum.md](docs/ai/upstream-go-ethereum.md) - OP Stack Go code on upstream go-ethereum: where OP Stack types, fees and chain config live (`op-core/*`), what go-ethereum cannot do with OP data, how to read L2 blocks and receipts (`op-service/sources`), which code executes OP blocks (op-reth only), what pins the OP wire formats, and what to check when bumping go-ethereum. Consult before touching OP Stack types or go-ethereum-facing code
 
 ## External References
 

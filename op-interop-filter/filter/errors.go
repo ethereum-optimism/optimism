@@ -9,6 +9,9 @@ import (
 // This is a sentinel error that can be checked with errors.Is.
 var ErrInvalidLog = errors.New("invalid executing message log")
 
+// ErrTooManyAccessEntries rejects a checkAccessList request over the configured entry cap.
+var ErrTooManyAccessEntries = errors.New("too many access entries")
+
 // IngesterErrorReason indicates why an ingester entered an error state.
 // These are ingestion-level errors (reorg, DB conflicts).
 type IngesterErrorReason int

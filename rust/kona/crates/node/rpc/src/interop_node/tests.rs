@@ -4,8 +4,8 @@ use super::*;
 use crate::{
     InteropNodeApiServer,
     test_utils::{
-        BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block,
-        l1_watcher_answering, l1_watcher_at, l2_block, l2_header, recorded_transport, timestamp_of,
+        BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block, l2_block,
+        l2_header, recorded_transport, timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -18,7 +18,7 @@ use kona_engine::{
 };
 use kona_genesis::{Predeploys, RollupConfig};
 use kona_interop::{ExecutingMessage, MessageIdentifier};
-use kona_protocol::{L2BlockInfo, OutputRoot};
+use kona_protocol::{BlockInfo, L2BlockInfo, OutputRoot};
 use kona_safedb::{SafeDatabase, SafeDb, SafeDbError, SafeHeadRecord};
 use serde_json::json;
 use std::{
@@ -151,6 +151,7 @@ struct Node {
     rpc: InteropNodeRpc,
     transport: RpcMock,
     state: watch::Sender<EngineState>,
+    current_l1: watch::Sender<Option<BlockInfo>>,
     _dir: TempDir,
 }
 
@@ -185,14 +186,9 @@ fn node_with(
     let (read, record) = read.unzip();
     let (query_client, transport) = recorded_transport(config.clone(), read, record);
     let (state, receiver) = watch::channel(engine_state(local_safe, Some(EPOCH)));
-    let rpc = InteropNodeRpc::new(
-        query_client,
-        receiver,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
-        config,
-        safe_db,
-    );
-    Node { rpc, transport, state, _dir: dir }
+    let (current_l1, current_l1_receiver) = watch::channel(Some(l1_block(CURRENT_L1)));
+    let rpc = InteropNodeRpc::new(query_client, receiver, current_l1_receiver, config, safe_db);
+    Node { rpc, transport, state, current_l1, _dir: dir }
 }
 
 /// Blocks 1, 3 and 5 became safe at L1 blocks 100, 110 and 120.
@@ -621,68 +617,52 @@ async fn an_undo_during_the_read_is_answered_from_the_view_after_it() {
     );
 }
 
-/// An undo right after the read of derivation's L1 block, and before the view, clears that L1
-/// block as it publishes the undone view. The read is done again, so the answer never pairs the
-/// new epoch with derivation's L1 block from before the undo.
-#[tokio::test]
-async fn an_undo_after_reading_derivations_l1_block_is_not_answered_with_it() {
-    let undone_epoch = B256::repeat_byte(0xe2);
-    let (state, receiver) = watch::channel(engine_state(l2_block(LOCAL_SAFE), Some(EPOCH)));
-    let mut origin = Some(l1_block(CURRENT_L1));
-    // The undo lands as the first answer is on its way.
-    let l1_watcher = l1_watcher_answering(move || {
-        let current_l1 = origin;
-        if origin.take().is_some() {
-            state.send_replace(engine_state(l2_block(FINALIZED), Some(undone_epoch)));
-        }
-        current_l1
-    });
-    let config = rollup_config();
-    let (query_client, transport) = recorded_transport(config.clone(), None, None);
-    let rpc = InteropNodeRpc::new(query_client, receiver, l1_watcher, config, None);
-
-    let response = rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE)).await.unwrap();
-
-    transport.assert_finished();
-    assert_eq!(
-        response,
-        BlockAtTimestampResponse {
-            applied_epoch: Some(undone_epoch),
-            current_l1: BlockNumHash::default(),
-            block: None,
-        }
-    );
-}
-
 /// Derivation's L1 block moving on during the read, as while a node catches up through L1 blocks
-/// without batches, leaves the claim of the first read true, so that read is answered. One moving
-/// back has the read done again.
+/// without batches, leaves the claim of the first read true, so that read is answered. One moved
+/// back or cleared, as an undo right before the view was read leaves it, has the read done
+/// again, so the answer never pairs a view with derivation's L1 block from before it.
 #[rstest::rstest]
-#[case::moving_on(CURRENT_L1 + 5, CURRENT_L1)]
-#[case::moving_back(CURRENT_L1 - 5, CURRENT_L1 - 5)]
-#[tokio::test]
-async fn derivations_l1_block_moving_during_the_read(#[case] moved_to: u64, #[case] answered: u64) {
-    let (_state, receiver) = watch::channel(engine_state(l2_block(LOCAL_SAFE), Some(EPOCH)));
-    let mut reads = 0;
-    let l1_watcher = l1_watcher_answering(move || {
-        reads += 1;
-        Some(l1_block(if reads == 1 { CURRENT_L1 } else { moved_to }))
-    });
-    let config = rollup_config();
-    let (query_client, transport) = recorded_transport(config.clone(), None, None);
-    let rpc = InteropNodeRpc::new(query_client, receiver, l1_watcher, config, None);
-
-    let response = rpc.block_at_timestamp(timestamp_of(LOCAL_SAFE + 1)).await.unwrap();
-
-    transport.assert_finished();
-    assert_eq!(
-        response,
-        BlockAtTimestampResponse {
-            applied_epoch: Some(EPOCH),
-            current_l1: l1_block(answered).id(),
-            block: None,
-        }
+#[case::moving_on(Some(CURRENT_L1 + 5), Some(CURRENT_L1))]
+#[case::moving_back(Some(CURRENT_L1 - 5), Some(CURRENT_L1 - 5))]
+#[case::cleared(None, None)]
+#[tokio::test(start_paused = true)]
+async fn derivations_l1_block_moving_during_the_read(
+    #[case] moved_to: Option<u64>,
+    #[case] answered: Option<u64>,
+) {
+    let node = node(l2_block(LOCAL_SAFE), &recorded(), None);
+    let header = l2_header(3);
+    let hash = header.hash_slow();
+    expect_output_read(&node.transport, Some(output(3)), Some(record_of_block_3()));
+    node.transport.expect_params(
+        "eth_getBlockByHash",
+        json!([hash, false]),
+        rpc_block_with_hashes(header, vec![]),
     );
+    node.transport.expect_with_delay(
+        "eth_getBlockReceipts",
+        Vec::<op_alloy_rpc_types::OpTransactionReceipt>::new(),
+        Duration::from_secs(1),
+    );
+    if answered != Some(CURRENT_L1) {
+        // Only the block's output is read again: its logs come from the read before.
+        expect_output_read(&node.transport, Some(output(3)), Some(record_of_block_3()));
+    }
+    let current_l1 = node.current_l1.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        current_l1.send_replace(moved_to.map(l1_block));
+    });
+
+    let response = node.rpc.block_at_timestamp(timestamp_of(3)).await.unwrap();
+
+    node.transport.assert_finished();
+    assert_eq!(response.applied_epoch, Some(EPOCH));
+    assert_eq!(
+        response.current_l1,
+        answered.map(|number| l1_block(number).id()).unwrap_or_default()
+    );
+    assert_eq!(response.block.unwrap().header, l2_header(3));
 }
 
 /// A node whose epoch changes during every read answers an error to retry, never an answer

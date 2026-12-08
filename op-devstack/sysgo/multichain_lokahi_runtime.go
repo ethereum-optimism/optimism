@@ -44,7 +44,9 @@ func NewTwoL2LokahiRuntimeWithoutInterop(t devtest.T) *MultiChainRuntime {
 }
 
 func newTwoL2LokahiRuntime(t devtest.T, enableInterop bool, delaySeconds uint64) *MultiChainRuntime {
-	runtime := newMultiL2LokahiRuntime(t, enableInterop, delaySeconds, PresetConfig{}, lokahiChainsConfig{}, []runtimeChainSpec{
+	// The tests of this runtime send invalid executing messages through the txpool.
+	cfg := PresetConfig{PermissiveInteropFilter: true}
+	runtime := newMultiL2LokahiRuntime(t, enableInterop, delaySeconds, cfg, lokahiChainsConfig{}, []runtimeChainSpec{
 		{Name: "l2a", ID: DefaultL2AID},
 		{Name: "l2b", ID: DefaultL2BID},
 	})
@@ -175,11 +177,14 @@ func startLokahiChains(
 
 	els := make([]*OpReth, len(l2Nets))
 	var interopFilter *InteropFilter
-	if cfg.UseInteropFilter {
+	// filterELOpts points op-reth ELs at the interop filter, if one runs.
+	var filterELOpts []OpRethOption
+	if !cfg.PermissiveInteropFilter && lagoonScheduled(l2Nets) {
 		filterProxy := tcpproxy.New(t.Logger().New("proxy", "interop-filter"))
 		require.NoError(filterProxy.Start())
 		t.Cleanup(func() { filterProxy.Close() })
 		filterRPC := "http://" + filterProxy.Addr()
+		filterELOpts = []OpRethOption{OpRethWithInteropURL(filterRPC)}
 		rollupConfigs := make(map[eth.ChainID]*rollup.Config, len(l2Nets))
 		l2RPCs := make([]string, len(l2Nets))
 		for i, l2Net := range l2Nets {
@@ -188,7 +193,8 @@ func startLokahiChains(
 			rollupConfigs[l2Net.ChainID()] = l2Net.RollupConfig()
 			l2RPCs[i] = els[i].UserRPC()
 		}
-		interopFilter = startInteropFilter(t, "interop-filter", l2RPCs, rollupConfigs)
+		interopFilter = startInteropFilter(t, "interop-filter", l2RPCs, rollupConfigs,
+			cfg.MessageExpiryWindow)
 		filterProxy.SetUpstream(ProxyAddr(require, interopFilter.HTTPEndpoint()))
 	} else {
 		for i, l2Net := range l2Nets {
@@ -232,7 +238,7 @@ func startLokahiChains(
 		batchCL, batchEL := L2CLNode(cl), L2ELNode(el)
 		if chainsCfg.lightSequencer {
 			chain.EL, chain.CL = startLightLokahiSequencer(t, runtime, jwtPath, jwtSecret, cfg, l2Net, runtimeDepSet, cl, el,
-				chainsCfg.bootstrapSequencer)
+				chainsCfg.bootstrapSequencer, filterELOpts...)
 			if !chainsCfg.bootstrapSequencer {
 				batchCL, batchEL = chain.CL, chain.EL
 			}
@@ -263,11 +269,12 @@ func startLokahiChains(
 // takes its safe and finalized labels from the deriving kona-node verifierCL, and it is peered
 // with that node and its op-reth verifierEL: gossip carries the unsafe blocks both ways, and its
 // op-reth fetches from verifierEL the blocks only derivation produces, such as the replacement of
-// a denied block. With stopped, it starts stopped, for a test to start it.
+// a denied block. With stopped, it starts stopped, for a test to start it. elOpts are options of
+// its op-reth on top of the resolved ones.
 func startLightLokahiSequencer(t devtest.T, runtime *MultiChainRuntime, jwtPath string, jwtSecret [32]byte,
 	cfg PresetConfig, l2Net *L2Network, depSet depset.DependencySet, verifierCL L2CLNode, verifierEL L2ELNode,
-	stopped bool) (L2ELNode, L2CLNode) {
-	el := startSequencerEL(t, l2Net, jwtPath, jwtSecret, ResolveMixedL2ELOpts(t)...)
+	stopped bool, elOpts ...OpRethOption) (L2ELNode, L2CLNode) {
+	el := startSequencerEL(t, l2Net, jwtPath, jwtSecret, append(ResolveMixedL2ELOpts(t), elOpts...)...)
 	cl := startMixedKonaNode(t, runtime.Keys, runtime.L1Network, l2Net, runtime.L1EL, runtime.L1CL, el,
 		"sequencer", "sequencer", konaNodeStartConfig{
 			InOpReth:         ResolveMixedL2CLKind(t) == MixedL2CLOpReth,
@@ -318,6 +325,8 @@ func newSingleChainLokahiRuntime(t devtest.T, lagoonAtGenesis bool, cfg PresetCo
 		L1CL:          l1CL,
 		TimeTravel:    timeTravelClock,
 	}
+	// As in the single-chain supernode runtime, no op-interop-filter runs.
+	cfg.PermissiveInteropFilter = true
 	startLokahiChains(t, runtime, jwtPath, jwtSecret, cfg, lokahiChainsConfig{testControl: true},
 		[]runtimeChainSpec{{Name: "l2a", ID: l2Net.ChainID()}}, []*L2Network{l2Net}, depSet)
 	return runtime

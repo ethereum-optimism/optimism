@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -485,6 +486,17 @@ func buildMixedOpRethNode(
 		)
 	}
 
+	interopURLs := opRethCfg.InteropURLs
+	filterInExtraArgs := slices.ContainsFunc(opRethCfg.ExtraArgs, func(arg string) bool {
+		return strings.HasPrefix(arg, "--rollup.interop-http")
+	})
+	// Gate on the genesis op-reth boots from, not the rollup config, which may be overridden alone.
+	if len(interopURLs) == 0 && !filterInExtraArgs && l2Net.genesis.Config.LagoonTime != nil {
+		interopURLs = []string{startPermissiveInteropFilter(t)}
+	}
+	for _, url := range interopURLs {
+		args = append(args, "--rollup.interop-http="+url)
+	}
 	args = append(args, opRethCfg.ExtraArgs...)
 
 	node := &OpReth{
