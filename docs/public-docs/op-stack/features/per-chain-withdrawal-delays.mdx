@@ -1,6 +1,6 @@
 ---
 title: "Fast withdrawals"
-description: "Understand how a chain can shorten its withdrawal delays to as little as one day, and the security risk of doing so."
+description: "Understand how a chain can shorten its withdrawal delays, and the security risk of doing so."
 diataxis: explanation
 ---
 
@@ -11,8 +11,6 @@ import { OpEnterpriseFeature } from "/snippets/op-enterprise-feature.mdx"
   It is non-functional until the upgrade is approved by governance and its applicable Mainnet execution completes.
   See the [Upgrade 22 notice](/notices/upgrade-22#per-chain-withdrawal-delays).
 </Warning>
-
-{/* TODO(mds1): confirm the page's scope. At the 2026-11-25 protocol office hours the group leaned towards no public docs for this feature beyond the notice. This draft follows the middle path proposed afterwards: describe the feature, recommend that chains keep the standard delays, and point chains that want shorter delays to OP Enterprise. It deliberately has no step-by-step instructions for shortening a delay. */}
 
 Before Upgrade 22, every standard OP Stack chain waited the same fixed time before a withdrawal could finalize on L1.
 The delays that make up that wait were constants in the shared contract implementations.
@@ -42,8 +40,6 @@ If the problem only becomes visible when the game resolves, 12 hours is all the 
 Shorter delays also only make sense when dispute games resolve quickly and predictably.
 See [How the delays set a withdrawal's wait](#how-the-delays-set-a-withdrawals-wait).
 
-{/* TODO(mds1): confirm the 12-hour framing. Derived from the finality delay lower bound (AnchorStateRegistry.isGameFinalized) and the 1DW detection-and-response FMA's time budget. */}
-
 Keep your chain's standard delays unless it runs with [OP Enterprise security monitoring](#op-enterprise-security-monitoring).
 A chain that shortens its delays without it takes on that risk itself, and needs its own security analysis, monitoring, and incident response to match.
 
@@ -59,8 +55,6 @@ See [OP Enterprise security monitoring](/chain-operators/tools/chain-monitoring#
 
 If you are considering shorter withdrawal delays for your chain, [contact Optimism](https://optimism.io/op-enterprise?utm_source=docs&utm_medium=docs&utm_campaign=op-enterprise) before you change anything.
 
-{/* TODO(mds1): confirm the entitlement wording with the OP Enterprise team. The marker uses "offered" (not every tier); the sentence above says customers who shorten their delays get monitoring as part of OP Enterprise. */}
-
 ## The three delays
 
 | Delay | Contract | What it holds back | Lower bound | Upper bound |
@@ -73,9 +67,6 @@ For the proof maturity and finality delays, the upper bounds are the standard va
 The lower bounds are chosen so that a chain using every minimum still has a one-day withdrawal time.
 The bounds are immutables of the contract implementations.
 Moving them requires deploying new implementations, which for a governed chain means a governance-approved upgrade.
-
-{/* TODO(mds1): op-deployer's standard.WithdrawalDelaySeconds (the DelayedWETH delay for a new deployment) is 302400 (3.5 days), while the PRR describes the bond lockup as 7 days today and MaxWithdrawalDelaySeconds is 604800. Confirm the pre-U22 bond delay so the page can say what the 7-day upper bound means for it. */}
-{/* TODO(mds1): should the page say what happens if a chain's current delay is outside the new bounds at upgrade time? initialize() reverts on an out-of-bounds value. Are all governed chains known to be within bounds? */}
 
 The [configurability specification](https://specs.optimism.io/protocol/configurability.html) lists these ranges as the standard values for each parameter.
 
@@ -94,8 +85,6 @@ How long a game takes to resolve depends on the game type, not on these delays.
 
 Lowering the delays is intended for chains whose games resolve on a fixed, short schedule: permissioned chains and chains using the [ZK dispute game](/op-stack/zk-proofs/zk-dispute-game).
 Chains using the permissionless fault dispute game are expected to keep a finality delay of 3.5 days, so that the game clock and the finality delay still total 7 days.
-
-{/* TODO(mds1): confirm the eligible game types. Sources: the PRR ("chains whose games resolve on a fixed schedule (ZK, SuperPermissionedDisputeGame)") and the configurability spec note on FaultDisputeGame. Should the page say anything about how the permissioned game's clock has to be configured for a one-day total? */}
 
 The bond withdrawal delay does not affect user withdrawals.
 It protects dispute game bonds instead: it is the time the L1 ProxyAdmin owner has to recover bonds from `DelayedWETH` if a game paid them to the wrong party.
