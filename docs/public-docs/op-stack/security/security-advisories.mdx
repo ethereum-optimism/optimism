@@ -24,6 +24,43 @@ To get new advisories as they are published, subscribe to the [RSS feed](https:/
 ## Advisories
 
 <Update
+  label="proxyd malformed batch request"
+  description="A malformed JSON-RPC batch request can take all of proxyd's RPC nodes out of service"
+  tags={["High", "proxyd"]}
+  rss={{
+    title: "High: A malformed JSON-RPC batch request can take all of proxyd's RPC nodes out of service",
+    description: "In proxyd v4.41.0 and earlier with consensus_aware routing, an unauthenticated, malformed JSON-RPC batch request could make proxyd take all of its RPC nodes out of service. Upgrade to proxyd v4.42.0 or later."
+  }}
+>
+
+**Affected.**
+proxyd v4.41.0 and earlier, with `consensus_aware` routing.
+
+**Patched.**
+[proxyd v4.42.0](https://github.com/ethereum-optimism/infra/releases/tag/proxyd/v4.42.0) and later.
+
+**Summary.**
+A malformed JSON-RPC batch request, sent without authentication, could make proxyd take all of its RPC nodes out of service.
+The request contained an element with an `id` that some execution clients, including op-reth, silently ignore.
+proxyd treated the incomplete reply as a backend failure on every node.
+The RPC endpoint could stay unavailable for a few minutes after the traffic stopped, and repeated requests could keep it down.
+
+**Impact.**
+Operators running proxyd with `consensus_aware` routing.
+Block production and funds were not affected.
+There is no evidence that this vulnerability was exploited.
+
+**Patches.**
+proxyd v4.42.0 rejects request IDs that op-reth does not accept, and no longer counts a short batch reply against a backend's health.
+Requests with boolean, negative, fractional, exponent, or out-of-range integer IDs now get an `invalid ID` error from proxyd.
+The upgrade needs no config changes.
+
+**Workarounds.**
+None. Upgrade to proxyd v4.42.0 or later.
+
+</Update>
+
+<Update
   label="op-reth state root"
   description="op-reth can accept a block with an incorrect state root"
   tags={["High", "op-reth"]}
@@ -97,5 +134,40 @@ To make withdrawals succeed on the first attempt:
 
 1. If you initiate withdrawals from L2 to L1, add 105,000 to the `minGasLimit` argument you pass to the `L2StandardBridge` or `L2CrossDomainMessenger`.
 2. If you finalize withdrawals on L1, estimate gas with `tx.origin` set to `0x0000000000000000000000000000000000000001`. The call then reverts if the call from the `L1CrossDomainMessenger` does not complete.
+
+</Update>
+
+<Update
+  label="op-reth deposit minting"
+  description="op-reth accepts a deposit transaction encoded as a bare RLP body in a batch"
+  tags={["High", "op-reth"]}
+  rss={{
+    title: "High: op-reth accepts a deposit transaction encoded as a bare RLP body in a batch",
+    description: "In op-reth v2.4.2 and earlier, a party holding the batcher key could include a deposit transaction in a batch and mint unbacked ETH on L2. Upgrade to op-reth v2.4.3 or later."
+  }}
+>
+
+**Affected.**
+op-reth v2.4.2 and earlier.
+
+**Patched.**
+[op-reth v2.4.3](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.4.3) and later.
+
+**Summary.**
+op-reth accepted a deposit transaction (type `0x7E`) encoded as a bare RLP body inside a batch.
+A party holding the batcher key could use this to mint unbacked ETH on L2.
+
+**Impact.**
+Chains running op-reth as the execution client.
+Exploitation requires the batcher key.
+
+**Patches.**
+op-reth v2.4.3 rejects deposit transactions presented as a bare RLP body.
+
+**Workarounds.**
+None. Upgrade to op-reth v2.4.3 or later.
+
+**Credit.**
+Reported through the Optimism bug bounty program on Immunefi.
 
 </Update>
