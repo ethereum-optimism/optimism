@@ -59,8 +59,9 @@
 //!
 //! Discovery hands over the record of any node that starts a session with ours, so a node that
 //! isn't connected yet can still get itself dialed while a slot is free, and then counts as a peer
-//! the node dialed. Limits on dials per subnet, and dialing verified records first, are left to
-//! later changes.
+//! the node dialed. The gate limits the unprotected peers per subnet, those being dialed included,
+//! see [`kona_peers::PeersPerSubnet`], so one host's records can only take so many slots. Dialing
+//! verified records first is left to a later change.
 
 use crate::InvalidPeerLimits;
 use libp2p::PeerId;

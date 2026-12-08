@@ -257,7 +257,7 @@ Returns a list of all blocked IP subnets.
 
 ### `opp2p_protectPeer`
 
-Protects a peer: it doesn't count toward `--p2p.peers.lo` or `--p2p.peers.hi`, isn't closed to stay under `--p2p.peers.hi`, and is exempt from the redial limit (`--p2p.redial`). Unlike in op-node, protected peers come on top of the peer limits rather than counting toward them. It can still be banned for a low score.
+Protects a peer: it doesn't count toward `--p2p.peers.lo`, `--p2p.peers.hi` or the [peers per subnet](/node-operators/kona-node/configuration#peers-per-subnet), isn't closed to stay under `--p2p.peers.hi`, and is exempt from the redial limit (`--p2p.redial`). Unlike in op-node, protected peers come on top of the peer limits rather than counting toward them. It can still be banned for a low score.
 
 | Client | Method invocation                                    |
 | ------ | ---------------------------------------------------- |
@@ -276,7 +276,7 @@ Protects a peer: it doesn't count toward `--p2p.peers.lo` or `--p2p.peers.hi`, i
 
 ### `opp2p_unprotectPeer`
 
-Removes protection from a peer, allowing it to be disconnected by automatic pruning mechanisms. A [static peer](/node-operators/kona-node/configuration#static-peers) stays protected.
+Removes protection from a peer, allowing it to be disconnected by automatic pruning mechanisms. It counts toward the [peers per subnet](/node-operators/kona-node/configuration#peers-per-subnet) from its next connection on. A [static peer](/node-operators/kona-node/configuration#static-peers) stays protected.
 
 | Client | Method invocation                                      |
 | ------ | ------------------------------------------------------ |

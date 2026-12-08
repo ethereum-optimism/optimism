@@ -65,8 +65,8 @@ impl Metrics {
 
     /// Identifier for the counter of inbound connections the gate refused, by reason:
     /// `blocked_peer`, `banned_peer`, `blocked_address`, `blocked_subnet`,
-    /// `outside_allowed_subnets`, `inbound_handshakes`, `inbound_peers` or
-    /// `inbound_connections_per_peer`. op-node counts its
+    /// `outside_allowed_subnets`, `inbound_handshakes`, `inbound_peers`,
+    /// `inbound_connections_per_peer` or `peers_per_subnet`. op-node counts its
     /// gater's decisions in `op_node_default_p2p_accepts`, by whether it allowed them.
     pub const INBOUND_CONNECTIONS_REFUSED: &str = "kona_node_gossip_inbound_connections_refused";
 
@@ -249,6 +249,7 @@ impl Metrics {
             "inbound_handshakes",
             "inbound_peers",
             "inbound_connections_per_peer",
+            "peers_per_subnet",
         ] {
             metrics::counter!(Self::INBOUND_CONNECTIONS_REFUSED, "reason" => reason).absolute(0);
         }
