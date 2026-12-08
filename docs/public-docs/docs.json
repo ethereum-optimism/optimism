@@ -4551,6 +4551,7 @@
                   "ko/op-stack/protocol/privileged-roles",
                   "ko/op-stack/security/faq-sec-model",
                   "ko/op-stack/security/security-policy",
+                  "ko/op-stack/security/security-advisories",
                   "ko/op-stack/security/audit-reports",
                   "ko/op-stack/security/pause",
                   "ko/op-stack/security/exchanges-and-bridges",
