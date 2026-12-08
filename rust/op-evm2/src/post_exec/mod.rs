@@ -5,8 +5,8 @@
 //! [`RefundObserver`] proposes the refunds of a producer; verification and settlement never run
 //! one.
 use crate::{AsOpTx, OpEvmTypes, OpTx};
-use alloc::{string::String, vec::Vec};
-use alloy_primitives::{Address, B256, U256};
+use alloc::string::String;
+use alloy_primitives::{Address, U256};
 use evm2::{Inspector, block::BlockExecutionError};
 use op_alloy_consensus::PostExecPayload;
 
@@ -62,46 +62,6 @@ pub struct PostExecTxContext {
     pub tx_index: u64,
     /// The classification of the transaction.
     pub kind: PostExecTxKind,
-}
-
-/// The category that a [`RefundObserver`] attributes a refund to.
-///
-/// The categories are shared vocabulary for diagnostics. The amount of each is a property of the
-/// observer that granted it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PostExecRefundKind {
-    /// A refund for an account that an earlier transaction of the block touched.
-    WarmAccount,
-    /// A refund for reading a storage slot that an earlier transaction of the block read.
-    WarmSload,
-    /// A refund for writing a storage slot that an earlier transaction of the block touched.
-    WarmSstore,
-}
-
-/// The attribution of one refund that a [`RefundObserver`] granted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PostExecRefundEvent {
-    /// The index of the transaction that claimed the refund.
-    pub claiming_tx_index: u64,
-    /// The category of the refund.
-    pub kind: PostExecRefundKind,
-    /// The refunded gas.
-    pub amount: u64,
-    /// The account that the refund is for.
-    pub address: Address,
-    /// The storage slot that the refund is for, if any.
-    pub slot: Option<B256>,
-    /// The index of the transaction that first warmed the account or slot.
-    pub first_warmed_by_tx_index: u64,
-}
-
-/// What a [`RefundObserver`] proposes for the transaction it last observed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PostExecExecutedTx {
-    /// The gas to refund to the transaction.
-    pub refund_total: u64,
-    /// The attribution of the refund, for diagnostics. It may be empty.
-    pub refund_events: Vec<PostExecRefundEvent>,
 }
 
 /// A refund observer could not undo the block-scoped changes made since its checkpoint, so its
@@ -164,8 +124,9 @@ pub trait RefundObserver<X: AsOpTx = OpTx>: Inspector<OpEvmTypes<X>> {
     /// transaction that accesses the account may.
     fn note_account_touch(&mut self, address: Address);
 
-    /// Ends the current transaction and returns the proposal for it.
-    fn finish_tx(&mut self) -> PostExecExecutedTx;
+    /// Ends the current transaction and returns the gas that it proposes to refund to the
+    /// transaction.
+    fn finish_tx(&mut self) -> u64;
 
     /// Marks the block-scoped state, and invalidates the checkpoint before.
     fn checkpoint(&mut self);
@@ -179,8 +140,7 @@ pub trait RefundObserver<X: AsOpTx = OpTx>: Inspector<OpEvmTypes<X>> {
     fn revert_to_checkpoint(&mut self) -> Result<(), RevertToCheckpointError>;
 }
 
-/// The balance changes that settle the post-execution refund of a transaction, and what led to
-/// them.
+/// The balance changes that settle the post-execution refund of a transaction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PostExecAdjustment {
     /// The refunded gas.
@@ -193,30 +153,6 @@ pub struct PostExecAdjustment {
     pub base_fee_balance_delta: U256,
     /// The amount taken back from the operator fee vault.
     pub operator_fee_balance_delta: U256,
-    /// The attribution of the refund, for diagnostics.
-    pub refund_events: Vec<PostExecRefundEvent>,
-}
-
-/// Why a block executor did not take the refund of a [`RefundObserver`] as proposed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefundCorrection {
-    /// The transaction is a deposit, which gets no refund.
-    IneligibleTransaction,
-    /// The refund is above the gas that the transaction spent, and is discarded.
-    ExceedsGasSpent,
-    /// The refund is above the gas that it saves, and is clipped to that.
-    ExceedsNetSaving,
-}
-
-impl RefundCorrection {
-    /// Returns the name of the correction, for metrics and logs.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::IneligibleTransaction => "ineligible_transaction",
-            Self::ExceedsGasSpent => "exceeds_gas_spent",
-            Self::ExceedsNetSaving => "exceeds_net_saving",
-        }
-    }
 }
 
 #[cfg(test)]

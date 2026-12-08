@@ -8,6 +8,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use alloy_consensus::Transaction;
+use alloy_eips::Encodable2718;
 use alloy_primitives::{Address, U256};
 use evm2::{
     block::{BlockExecutionError, map_database_error},
@@ -16,17 +17,16 @@ use evm2::{
 use op_alloy_consensus::OpTxEnvelope;
 
 impl<X: AsOpTx> OpBlockExecutor<'_, X> {
-    /// Returns the balance changes that settle the refund of `refund` gas to a transaction
-    /// that is neither a deposit nor a post-exec transaction.
+    /// Returns the balance changes that settle the refund of `refund` gas to the signed
+    /// transaction `tx`, which is neither a deposit nor a post-exec transaction.
     ///
     /// The EVM charged the sender and paid the fee recipients for `evm_gas_used`. The settlement
     /// moves the fees of the refunded gas back, the operator fee with the parameters of
-    /// [`Self::settlement_l1_block_info`]. `encoded` is the encoding that the EVM computed the
-    /// operator fee from: an empty one pays no operator fee, so its refund moves none.
+    /// [`Self::settlement_l1_block_info`] and the encoding of `tx`, even if the EVM input of the
+    /// transaction had another encoding: one that pays no operator fee still has it moved back.
     pub(super) fn settlement_deltas(
         &mut self,
         tx: &OpTxEnvelope,
-        encoded: &[u8],
         evm_gas_used: u64,
         refund: u64,
     ) -> Result<PostExecAdjustment, BlockExecutionError> {
@@ -42,6 +42,8 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
         let beneficiary_gas_price = effective_gas_price.saturating_sub(basefee);
 
         let spec = self.evm.config_spec_id();
+        let encoded = tx.encoded_2718();
+        let encoded = encoded.as_slice();
         let l1_block_info = self.settlement_l1_block_info()?;
         let operator_fee_balance_delta = l1_block_info
             .operator_fee_charge(encoded, U256::from(evm_gas_used), spec)
@@ -59,7 +61,6 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
             beneficiary_balance_delta: refund_gas.saturating_mul(beneficiary_gas_price),
             base_fee_balance_delta: refund_gas.saturating_mul(basefee),
             operator_fee_balance_delta,
-            refund_events: Vec::new(),
         })
     }
 

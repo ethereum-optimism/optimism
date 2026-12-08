@@ -148,6 +148,50 @@ fn finish_reports_every_unconsumed_entry() {
     );
 }
 
+/// Executes the deposit and the call that the entry `(1, 1)` refunds, and then the post-exec
+/// transaction, which the caller declines with the commit condition or by dropping its result.
+fn decline_post_exec_tx(dropped: bool) -> (OpBlockExecutor<'static>, Recovered<OpTxEnvelope>) {
+    let entries = vec![entry(1, 1)];
+    let mut executor = executor(OpHardfork::Lagoon, verify(entries.clone()));
+    executor.apply_pre_execution_changes().unwrap();
+    executor.execute_transaction(&deposit()).unwrap();
+    executor.execute_transaction(&call(0)).unwrap();
+    let tx = post_exec(entries);
+    if dropped {
+        drop(executor.execute_transaction_without_commit(&tx).unwrap());
+    } else {
+        let declined = executor
+            .execute_transaction_with_commit_condition(&tx, |_, _| CommitChanges::No)
+            .unwrap();
+        assert!(declined.is_none());
+    }
+    (executor, tx)
+}
+
+/// A post-exec transaction that was executed and not committed is not in the block: it can be
+/// executed again.
+#[rstest]
+fn declined_post_exec_tx_can_be_retried(#[values(false, true)] dropped: bool) {
+    let (mut executor, tx) = decline_post_exec_tx(dropped);
+
+    executor.execute_transaction(&tx).unwrap();
+
+    executor.finish().unwrap();
+}
+
+/// A block whose post-exec transaction was executed and not committed lacks it.
+#[rstest]
+fn declined_post_exec_tx_is_missing_from_the_block(#[values(false, true)] dropped: bool) {
+    let (executor, _) = decline_post_exec_tx(dropped);
+
+    let Err(err) = executor.finish() else { panic!("the block lacks its post-exec tx") };
+
+    assert_eq!(
+        invalid_payload_reason(&err),
+        "post-exec payload present but block carries no post-exec tx"
+    );
+}
+
 /// A post-exec transaction executes nothing: its result is a success that uses no gas and changes
 /// no state, and an inspector of the caller sees no instruction of it.
 #[rstest]

@@ -9727,7 +9727,6 @@ dependencies = [
  "evm2",
  "once_cell",
  "op-alloy-consensus",
- "op-alloy-rpc-types-engine",
  "op-revm",
  "proptest",
  "revm",

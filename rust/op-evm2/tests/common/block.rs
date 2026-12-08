@@ -4,9 +4,9 @@
 
 use crate::common::{Invalid, State, evm2_invalid, revm_invalid};
 use alloy_consensus::{Header, TxReceipt, proofs::calculate_receipt_root, transaction::Recovered};
-use alloy_eips::eip7685::Requests;
+use alloy_eips::{Encodable2718, eip7685::Requests};
 use alloy_evm::{
-    EvmFactory,
+    EvmFactory, FromTxWithEncoded,
     block::{
         BlockExecutionError as OracleError, BlockExecutor as OracleExecutor,
         BlockValidationError as OracleValidation, CommitChanges as OracleCommit,
@@ -16,10 +16,9 @@ use alloy_op_evm::{
     OpEvmFactory, OpTxError,
     block::{OpAlloyReceiptBuilder, OpBlockExecutionError as OracleOpError},
     post_exec::{
-        NullRefundPolicy, PostExecExecutedTx as OracleExecutedTx,
-        PostExecRefundEvent as OracleEvent, PostExecRefundInspector,
-        PostExecRefundKind as OracleKind, PostExecRefundPolicyFactory,
-        PostExecTxContext as OracleTxContext, RevertToCheckpointError as OracleRevertError,
+        NullRefundPolicy, PostExecExecutedTx as OracleExecutedTx, PostExecRefundInspector,
+        PostExecRefundPolicyFactory, PostExecTxContext as OracleTxContext,
+        RevertToCheckpointError as OracleRevertError,
     },
 };
 use alloy_op_hardforks::{ForkCondition, OpChainHardforks, OpHardfork, OpHardforks};
@@ -28,13 +27,13 @@ use core::any::Any;
 use evm2::{
     AccountInfo as Evm2AccountInfo, Inspector,
     block::{
-        AccountUpdate, BlockExecutionError as NewError, BlockExecutor as NewExecutor,
+        AccountUpdate, BlockExecutionError as NewError, BlockExecutor as NewExecutor, BlockState,
         BlockTransactionResult, BlockValidationError as NewValidation, BundleState as NewBundle,
-        CommitChanges as NewCommit,
+        CommitChanges as NewCommit, TransactionChanges,
         bundle_state::{AccountInfoRevert as NewInfoRevert, RevertToSlot as NewSlotRevert},
     },
     bytecode::Bytecode as Evm2Bytecode,
-    evm::{InMemoryDB, TxStateChanges},
+    evm::{InMemoryDB, StateChangeSource, TxStateChanges},
     registry::HandlerError,
 };
 use op_alloy_consensus::{
@@ -44,11 +43,7 @@ use op_evm2::{
     OpBlockExecutionCtx, OpBlockExecutionError as NewOpError, OpEvmEnv, OpEvmTypes, RefundObserver,
     constants::{BASE_FEE_RECIPIENT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
     op_precompiles,
-    post_exec::{
-        PostExecExecutedTx as NewExecutedTx, PostExecRefundEvent as NewEvent,
-        PostExecRefundKind as NewKind, PostExecTxContext as NewTxContext,
-        RevertToCheckpointError as NewRevertError,
-    },
+    post_exec::{PostExecTxContext as NewTxContext, RevertToCheckpointError as NewRevertError},
 };
 use revm::{
     database::{
@@ -59,6 +54,7 @@ use revm::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -114,18 +110,15 @@ impl Producer {
         self.current = Some(tx_index);
     }
 
-    /// The proposed refund of the current transaction and its single attribution event.
-    fn finish(&mut self) -> (u64, Option<(u64, u64)>) {
+    /// The proposed refund of the current transaction.
+    fn finish(&mut self) -> u64 {
         let index = self.current.take().expect("a transaction began");
         let refund = self.refunds.by_index.get(&index).copied().unwrap_or_default() +
             self.refunds.growing * self.seen;
         self.seen += 1;
-        (refund, (refund > 0).then_some((index, refund)))
+        refund
     }
 }
-
-/// The attribution event that a [`Producer`] reports for a refund.
-const EVENT_ADDRESS: Address = Address::repeat_byte(0xee);
 
 /// The refund policy of the reference.
 #[derive(Clone, Debug)]
@@ -149,21 +142,7 @@ impl PostExecRefundInspector for OraclePolicy {
     fn note_account_touch(&mut self, _: Address) {}
 
     fn finish_tx(&mut self) -> OracleExecutedTx {
-        let (refund_total, event) = self.0.finish();
-        OracleExecutedTx {
-            refund_total,
-            refund_events: event
-                .map(|(index, amount)| OracleEvent {
-                    claiming_tx_index: index,
-                    kind: OracleKind::WarmSload,
-                    amount,
-                    address: EVENT_ADDRESS,
-                    slot: Some(B256::with_last_byte(index as u8)),
-                    first_warmed_by_tx_index: 0,
-                })
-                .into_iter()
-                .collect(),
-        }
+        OracleExecutedTx { refund_total: self.0.finish(), refund_events: Vec::new() }
     }
 
     fn inspect_step<CTX>(&mut self, _: &mut revm::interpreter::Interpreter, _: &mut CTX)
@@ -229,22 +208,8 @@ impl RefundObserver for Observer {
 
     fn note_account_touch(&mut self, _: Address) {}
 
-    fn finish_tx(&mut self) -> NewExecutedTx {
-        let (refund_total, event) = self.0.finish();
-        NewExecutedTx {
-            refund_total,
-            refund_events: event
-                .map(|(index, amount)| NewEvent {
-                    claiming_tx_index: index,
-                    kind: NewKind::WarmSload,
-                    amount,
-                    address: EVENT_ADDRESS,
-                    slot: Some(B256::with_last_byte(index as u8)),
-                    first_warmed_by_tx_index: 0,
-                })
-                .into_iter()
-                .collect(),
-        }
+    fn finish_tx(&mut self) -> u64 {
+        self.0.finish()
     }
 
     fn checkpoint(&mut self) {
@@ -283,6 +248,9 @@ pub struct BlockCase {
     pub txs: Vec<Recovered<OpTxEnvelope>>,
     /// Positions whose transaction a commit condition declines.
     pub declined: BTreeSet<usize>,
+    /// Positions whose transaction the executors get with an EVM input of an empty encoding,
+    /// next to the signed transaction.
+    pub unencoded: BTreeSet<usize>,
     /// Resumes the block at this transaction index instead of applying the pre-execution
     /// changes. `txs` then starts at that index.
     pub resume_at: Option<u64>,
@@ -311,6 +279,7 @@ impl BlockCase {
             state: State::new(),
             txs: Vec::new(),
             declined: BTreeSet::new(),
+            unencoded: BTreeSet::new(),
             resume_at: None,
             finish: true,
         }
@@ -327,6 +296,15 @@ impl BlockCase {
             mix_hash: B256::repeat_byte(0x33),
             parent_beacon_block_root: self.parent_beacon_block_root,
             ..Default::default()
+        }
+    }
+
+    /// The encoding of the EVM input of the transaction at `position`.
+    fn evm_encoding(&self, position: usize) -> Bytes {
+        if self.unencoded.contains(&position) {
+            Bytes::new()
+        } else {
+            self.txs[position].inner().encoded_2718().into()
         }
     }
 
@@ -355,7 +333,7 @@ impl BlockCase {
             .collect();
         format!(
             "block {} at {} (parent at {}), {:?}, gas limit {}, base fee {}, mode {:?}, declined \
-             {:?}, resume at {:?}\ntxs:\n  {}\nstate: {:?}",
+             {:?}, unencoded {:?}, resume at {:?}\ntxs:\n  {}\nstate: {:?}",
             self.number,
             self.timestamp,
             self.parent_timestamp,
@@ -364,6 +342,7 @@ impl BlockCase {
             self.base_fee,
             self.mode,
             self.declined,
+            self.unencoded,
             self.resume_at,
             txs.join("\n  "),
             self.state,
@@ -425,18 +404,6 @@ pub struct Adjustment {
     pub beneficiary: U256,
     pub base_fee: U256,
     pub operator_fee: U256,
-    pub events: Vec<Event>,
-}
-
-/// A refund attribution event.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub claiming_tx_index: u64,
-    pub kind: String,
-    pub amount: u64,
-    pub address: Address,
-    pub slot: Option<B256>,
-    pub first_warmed_by_tx_index: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -552,7 +519,6 @@ pub struct Run {
     pub txs: Vec<TxRun>,
     /// The refund entries that a producer collected.
     pub produced: Vec<SDMGasEntry>,
-    pub events: Vec<Vec<Event>>,
     /// `None` if the pre-execution changes failed.
     pub output: Option<Result<Output, Failure>>,
 }
@@ -676,10 +642,6 @@ pub fn state_after_updates(
     state
 }
 
-fn event_kind(kind: impl core::fmt::Debug) -> String {
-    format!("{kind:?}")
-}
-
 // ---------------------------------------------------------------------------------------------
 // The reference: `alloy-op-evm` on `op-revm`.
 // ---------------------------------------------------------------------------------------------
@@ -763,17 +725,6 @@ fn oracle_failure(err: &OracleError) -> Failure {
         OracleError::Internal(error) => FailureKind::Other(error.to_string()),
     };
     Failure { kind, invalid_payload: alloy_op_evm::block::is_invalid_payload_error(err) }
-}
-
-fn oracle_event(event: &OracleEvent) -> Event {
-    Event {
-        claiming_tx_index: event.claiming_tx_index,
-        kind: event_kind(event.kind),
-        amount: event.amount,
-        address: event.address,
-        slot: event.slot,
-        first_warmed_by_tx_index: event.first_warmed_by_tx_index,
-    }
 }
 
 const fn oracle_info(info: &AccountInfo) -> Info {
@@ -897,21 +848,19 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
     }
     .map_err(|err| oracle_failure(&err));
     if pre_execution.is_err() {
-        return Run {
-            pre_execution,
-            txs: Vec::new(),
-            produced: Vec::new(),
-            events: Vec::new(),
-            output: None,
-        };
+        return Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
     }
 
     let mut txs = Vec::new();
     for (position, tx) in case.txs.iter().enumerate() {
+        let evm_tx = || {
+            let encoded = case.evm_encoding(position);
+            (alloy_op_evm::OpTx::from_encoded_tx(tx.inner(), tx.signer(), encoded), tx)
+        };
         if case.declined.contains(&position) {
             let mut seen = None;
             let accounts = settling_accounts(tx.signer(), case.beneficiary);
-            let run = match executor.execute_transaction_with_commit_condition(tx, |result| {
+            let run = match executor.execute_transaction_with_commit_condition(evm_tx(), |result| {
                 seen = Some(oracle_seen(&result.inner.result, accounts));
                 OracleCommit::No
             }) {
@@ -924,7 +873,7 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
         }
         let checkpoint = producing.then(|| executor.evm.refund_checkpoint());
         let accounts = settling_accounts(tx.signer(), case.beneficiary);
-        match executor.execute_transaction_without_commit(tx) {
+        match executor.execute_transaction_without_commit(evm_tx()) {
             Ok(result) => {
                 let mut info = TxInfo {
                     is_deposit: result.is_deposit,
@@ -935,14 +884,17 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
                     // The reference reports no regular gas: the gas that its block gas limit
                     // counts is the gas that the EVM used.
                     regular_gas_used: result.evm_gas_used,
-                    adjustment: result.post_exec.as_ref().map(|adjustment| Adjustment {
-                        refund: adjustment.refund,
-                        sender: adjustment.sender_balance_delta,
-                        beneficiary: adjustment.beneficiary_balance_delta,
-                        base_fee: adjustment.base_fee_balance_delta,
-                        operator_fee: adjustment.operator_fee_balance_delta,
-                        events: adjustment.refund_events.iter().map(oracle_event).collect(),
-                    }),
+                    // The reference also reports a refund that its policy attributed and the
+                    // executor discarded, with no balance change.
+                    adjustment: result.post_exec.as_ref().filter(|a| a.refund > 0).map(
+                        |adjustment| Adjustment {
+                            refund: adjustment.refund,
+                            sender: adjustment.sender_balance_delta,
+                            beneficiary: adjustment.beneficiary_balance_delta,
+                            base_fee: adjustment.base_fee_balance_delta,
+                            operator_fee: adjustment.operator_fee_balance_delta,
+                        },
+                    ),
                     pending: oracle_seen(&result.inner.result, accounts),
                 };
                 info.tx_gas_used = executor.commit_transaction(result).tx_gas_used();
@@ -958,15 +910,6 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
     }
 
     let produced = executor.take_post_exec_entries();
-    let events = executor.take_refund_events_by_tx();
-    // The oracle lists the empty attribution of every transaction in every mode, `op-evm2` only
-    // the attributions of a producer.
-    let events = if producing {
-        events.iter().map(|events| events.iter().map(oracle_event).collect()).collect()
-    } else {
-        assert!(events.iter().all(Vec::is_empty), "the oracle attributes refunds it never grants");
-        Vec::new()
-    };
     let output = if case.finish {
         match executor.finish() {
             Ok((evm, result)) => {
@@ -987,7 +930,7 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
         drop(executor);
         Ok(oracle_output(receipts, gas_used, blob_gas_used, Requests::default(), &mut db))
     };
-    Run { pre_execution, txs, produced, events, output: Some(output) }
+    Run { pre_execution, txs, produced, output: Some(output) }
 }
 
 /// Runs `case` on the reference executor, with the refunds of its mode.
@@ -1080,17 +1023,6 @@ fn new_failure(err: &NewError) -> Failure {
         NewError::Internal(error) => FailureKind::Other(error.to_string()),
     };
     Failure { kind, invalid_payload: op_evm2::is_invalid_payload_error(err) }
-}
-
-fn new_event(event: &NewEvent) -> Event {
-    Event {
-        claiming_tx_index: event.claiming_tx_index,
-        kind: event_kind(event.kind),
-        amount: event.amount,
-        address: event.address,
-        slot: event.slot,
-        first_warmed_by_tx_index: event.first_warmed_by_tx_index,
-    }
 }
 
 const fn new_info(info: &Evm2AccountInfo) -> Info {
@@ -1199,7 +1131,7 @@ pub fn new_executor(case: &BlockCase) -> op_evm2::OpBlockExecutor<'static> {
 
 /// Runs `case` on the `op-evm2` executor.
 pub fn run_new(case: &BlockCase) -> Run {
-    run_new_on(case, new_executor(case))
+    run_new_on(case, new_executor(case), None).0
 }
 
 fn new_update(update: &AccountUpdate) -> Update {
@@ -1214,6 +1146,22 @@ fn new_update(update: &AccountUpdate) -> Update {
 /// Runs `case` on the `op-evm2` executor with a state hook, and returns the run and what the
 /// hook saw, in order.
 pub fn run_new_hooked(case: &BlockCase) -> (Run, Vec<Update>) {
+    let (run, updates, _) = run_new_detaching(case);
+    (run, updates)
+}
+
+/// The state changes of a committed transaction, as its result has them before the commit and
+/// as the state hook saw the commit.
+pub struct Detached {
+    pub position: usize,
+    /// The changes of the result, committed alone into an empty block state.
+    pub bundle: Bundle,
+    /// The positions in the hook's updates of those of the commit.
+    pub updates: Range<usize>,
+}
+
+/// [`run_new_hooked`], and the state changes of each committed transaction.
+pub fn run_new_detaching(case: &BlockCase) -> (Run, Vec<Update>, Vec<Detached>) {
     let updates = Arc::new(Mutex::new(Vec::new()));
     let sink = updates.clone();
     let mut executor = new_executor(case);
@@ -1221,47 +1169,65 @@ pub fn run_new_hooked(case: &BlockCase) -> (Run, Vec<Update>) {
         sink.lock().unwrap().extend(update.accounts.iter().map(new_update));
     });
     assert!(hooked, "the executor takes a state hook");
-    let run = run_new_on(case, executor);
+    let (run, detached) = run_new_on(case, executor, Some(&updates));
     let updates = std::mem::take(&mut *updates.lock().unwrap());
-    (run, updates)
+    (run, updates, detached)
 }
 
-fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>) -> Run {
+/// The changes of `result` committed alone into an empty block state, like the state of a
+/// transaction that a tracer computes from its result.
+fn detached_bundle(result: &op_evm2::OpTransactionResultWithState) -> Bundle {
+    let mut changes = TransactionChanges::default();
+    let Ok(()) = result.result().pending_state.visit(&mut changes);
+    let mut state = BlockState::default();
+    state.commit(&changes);
+    new_bundle(&state.into_bundle())
+}
+
+fn run_new_on(
+    case: &BlockCase,
+    mut executor: op_evm2::OpBlockExecutor<'static>,
+    hooked: Option<&Mutex<Vec<Update>>>,
+) -> (Run, Vec<Detached>) {
+    let hooked_len = || hooked.map_or(0, |updates| updates.lock().unwrap().len());
+    let mut detached = Vec::new();
     let pre_execution = match case.resume_at {
         Some(index) => executor.resume_at_tx_index(index),
         None => executor.apply_pre_execution_changes(),
     }
     .map_err(|err| new_failure(&err));
     if pre_execution.is_err() {
-        return Run {
-            pre_execution,
-            txs: Vec::new(),
-            produced: Vec::new(),
-            events: Vec::new(),
-            output: None,
-        };
+        let run = Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
+        return (run, detached);
     }
 
     let mut txs = Vec::new();
     for (position, tx) in case.txs.iter().enumerate() {
+        let evm_tx = || {
+            let evm_tx =
+                op_evm2::OpTx::from_encoded(tx.inner().clone(), case.evm_encoding(position));
+            (Recovered::new_unchecked(evm_tx, tx.signer()), tx.inner())
+        };
         if case.declined.contains(&position) {
             let mut seen = None;
             let accounts = settling_accounts(tx.signer(), case.beneficiary);
-            let run =
-                match executor.execute_transaction_with_commit_condition(tx, |result, state| {
+            let run = match executor.execute_transaction_with_commit_condition(
+                evm_tx(),
+                |result, state| {
                     seen = Some(new_seen(result.tx_gas_used(), state, accounts));
                     NewCommit::No
-                }) {
-                    Ok(None) => TxRun::Declined(seen.expect("the condition ran")),
-                    Ok(Some(_)) => panic!("a declined transaction was committed"),
-                    Err(err) => TxRun::Failed(new_failure(&err)),
-                };
+                },
+            ) {
+                Ok(None) => TxRun::Declined(seen.expect("the condition ran")),
+                Ok(Some(_)) => panic!("a declined transaction was committed"),
+                Err(err) => TxRun::Failed(new_failure(&err)),
+            };
             txs.push(run);
             continue;
         }
         executor.refund_checkpoint();
         let accounts = settling_accounts(tx.signer(), case.beneficiary);
-        let result = match executor.execute_transaction_without_commit(tx) {
+        let result = match executor.execute_transaction_without_commit(evm_tx()) {
             Ok(result) => result,
             Err(err) => {
                 executor.revert_refund_checkpoint().expect("the observer reverts");
@@ -1282,7 +1248,6 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
                 beneficiary: adjustment.beneficiary_balance_delta,
                 base_fee: adjustment.base_fee_balance_delta,
                 operator_fee: adjustment.operator_fee_balance_delta,
-                events: adjustment.refund_events.iter().map(new_event).collect(),
             }),
             pending: {
                 let pending = &result.result().result;
@@ -1290,22 +1255,22 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
                 new_seen(pending.tx_gas_used(), state, accounts)
             },
         };
+        let bundle = hooked.map(|_| detached_bundle(&result));
+        let start = hooked_len();
         match executor.commit_transaction(result) {
             Ok(gas) => {
                 info.tx_gas_used = gas.tx_gas_used();
                 info.regular_gas_used = gas.regular_gas_used();
                 txs.push(TxRun::Executed(info));
+                if let Some(bundle) = bundle {
+                    detached.push(Detached { position, bundle, updates: start..hooked_len() });
+                }
             }
             Err(err) => txs.push(TxRun::Failed(new_failure(&err))),
         }
     }
 
     let produced = executor.take_post_exec_entries();
-    let events = executor
-        .take_refund_events_by_tx()
-        .iter()
-        .map(|events| events.iter().map(new_event).collect())
-        .collect();
     let output = if case.finish {
         executor
             .finish()
@@ -1326,7 +1291,7 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
         let bundle = executor.into_state();
         Ok(new_output(&receipts, gas_used, blob_gas_used, Requests::default(), &bundle))
     };
-    Run { pre_execution, txs, produced, events, output: Some(output) }
+    (Run { pre_execution, txs, produced, output: Some(output) }, detached)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1413,12 +1378,6 @@ pub fn diff(new: &Run, oracle: &Run) -> Vec<String> {
             new.produced, oracle.produced
         ));
     }
-    if new.events != oracle.events {
-        out.push(format!(
-            "refund events:\n    new    {:?}\n    oracle {:?}",
-            new.events, oracle.events
-        ));
-    }
     match (&new.output, &oracle.output) {
         (Some(Ok(n)), Some(Ok(o))) => {
             if n.receipts.len() != o.receipts.len() {
@@ -1463,32 +1422,99 @@ pub fn diff(new: &Run, oracle: &Run) -> Vec<String> {
 }
 
 /// Runs `case` on `op-evm2` with a state hook and lists what differs from `new`, its run without
-/// one: the run itself, and the accounts that the updates of the hook leave in another state than
-/// the bundle does. The reference reports its state changes in another form, so the updates
-/// compare with it through the bundle.
+/// one: the run itself, the accounts that the updates of the hook leave in another state than
+/// the bundle does, and those of [`diff_detached`]. The reference reports its state changes in
+/// another form, so the updates compare with it through the bundle.
 fn diff_updates(case: &BlockCase, new: &Run) -> Vec<String> {
     let (hooked, updates) = run_new_hooked(case);
     let mut out = Vec::new();
     if hooked != *new {
         out.push(format!("run with a state hook:\n    hooked {hooked:?}\n    plain  {new:?}"));
     }
-    let Some(Ok(output)) = &new.output else { return out };
-    let by_bundle = state_after(&case.state, &output.bundle);
-    let by_updates = state_after_updates(&case.state, &updates, &output.bundle.contracts);
-    let addresses: BTreeSet<&Address> = by_bundle.keys().chain(by_updates.keys()).collect();
-    for address in addresses {
-        let (b, u) = (by_bundle.get(address), by_updates.get(address));
-        if b != u {
-            out.push(format!("state of {address}:\n    updates {u:?}\n    bundle  {b:?}"));
+    if let Some(Ok(output)) = &new.output {
+        let by_bundle = state_after(&case.state, &output.bundle);
+        let by_updates = state_after_updates(&case.state, &updates, &output.bundle.contracts);
+        out.extend(diff_states(("updates", &by_updates), ("bundle", &by_bundle)));
+    }
+    out.extend(diff_detached(case));
+    out
+}
+
+/// Runs the transactions of `case` on `op-evm2` and lists those whose result has other state
+/// changes than their commit: the accounts that the changes of the result, committed alone,
+/// leave in another state than the updates of the commit, from the state before the
+/// transaction.
+pub fn diff_detached(case: &BlockCase) -> Vec<String> {
+    let unfinished = BlockCase { finish: false, ..case.clone() };
+    let (run, updates, detached) = run_new_detaching(&unfinished);
+    let Some(Ok(output)) = &run.output else { return Vec::new() };
+    let contracts = &output.bundle.contracts;
+    let mut out = Vec::new();
+    for tx in detached {
+        let before = state_after_updates(&case.state, &updates[..tx.updates.start], contracts);
+        let by_result = state_after(&before, &tx.bundle);
+        let by_commit = state_after_updates(&before, &updates[tx.updates], contracts);
+        for difference in diff_states(("result", &by_result), ("commit", &by_commit)) {
+            out.push(format!("transaction {}: {difference}", tx.position));
         }
     }
     out
 }
 
+/// The accounts that two states hold differently.
+fn diff_states((name, state): (&str, &State), (other_name, other): (&str, &State)) -> Vec<String> {
+    let addresses: BTreeSet<&Address> = state.keys().chain(other.keys()).collect();
+    addresses
+        .into_iter()
+        .filter(|&address| state.get(address) != other.get(address))
+        .map(|address| {
+            let (account, other_account) = (state.get(address), other.get(address));
+            format!(
+                "state of {address}:\n    {name:<7} {account:?}\n    {other_name:<7} {other_account:?}"
+            )
+        })
+        .collect()
+}
+
+/// The reason that a verifier fails a block without its post-exec transaction for.
+pub const MISSING_POST_EXEC_TX: &str =
+    "post-exec payload present but block carries no post-exec tx";
+
+/// Makes the run of the reference on `case` that of a reference that counts a post-exec
+/// transaction as in the block only once it is committed, as `op-evm2` does.
+///
+/// The reference marks the post-exec transaction of the payload that it verifies when it
+/// executes it. After a post-exec transaction that a commit condition declined, and none
+/// committed, it finishes the block, which then lacks its post-exec transaction.
+pub fn count_only_committed_post_exec_txs(case: &BlockCase, oracle: &mut Run) {
+    let post_exec_runs = || {
+        case.txs
+            .iter()
+            .zip(&oracle.txs)
+            .filter(|(tx, _)| tx.inner().is_post_exec())
+            .map(|(_, run)| run)
+    };
+    let declined = post_exec_runs().any(|run| matches!(run, TxRun::Declined(_)));
+    let committed = post_exec_runs().any(|run| matches!(run, TxRun::Executed(_)));
+    if matches!(case.mode, Mode::Verify(_)) &&
+        case.finish &&
+        declined &&
+        !committed &&
+        matches!(oracle.output, Some(Ok(_)))
+    {
+        oracle.output = Some(Err(Failure {
+            kind: FailureKind::InvalidPostExecPayload(MISSING_POST_EXEC_TX.into()),
+            invalid_payload: true,
+        }));
+    }
+}
+
 /// Runs `case` on both executors and returns the runs, or what differs between them. If they
-/// agree, the state updates of `op-evm2` must agree with them too.
+/// agree, the state updates of `op-evm2` must agree with them too. The run of the reference
+/// counts only committed post-exec transactions, see [`count_only_committed_post_exec_txs`].
 pub fn compare(case: &BlockCase) -> Result<(Run, Run), String> {
-    let (new, oracle) = (run_new(case), run_oracle(case));
+    let (new, mut oracle) = (run_new(case), run_oracle(case));
+    count_only_committed_post_exec_txs(case, &mut oracle);
     let mut differences = diff(&new, &oracle);
     if differences.is_empty() {
         differences = diff_updates(case, &new);

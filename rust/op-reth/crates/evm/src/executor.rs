@@ -15,8 +15,7 @@ use evm2::{
 use op_alloy_consensus::SDMGasEntry;
 use op_evm2::{
     OpBlockExecutionCtx, OpEvm, OpPrecompileCache, OpSpecId, OpTransactionResultWithState,
-    PostExecMode,
-    post_exec::{PostExecRefundEvent, RefundObserver},
+    PostExecMode, post_exec::RefundObserver,
 };
 use reth_evm::{
     BlockExecutionError, BlockExecutionOutput, BlockExecutor, BlockExecutorFactory, BundleState,
@@ -202,11 +201,6 @@ impl<'a> OpBlockExecutor<'a> {
         self.inner.take_post_exec_entries()
     }
 
-    /// See [`op_evm2::OpBlockExecutor::take_refund_events_by_tx`].
-    pub fn take_refund_events_by_tx(&mut self) -> Vec<Vec<PostExecRefundEvent>> {
-        self.inner.take_refund_events_by_tx()
-    }
-
     /// See [`op_evm2::OpBlockExecutor::resume_at_tx_index`].
     pub fn resume_at_tx_index(&mut self, first_tx_index: u64) -> Result<(), BlockExecutionError> {
         self.inner.resume_at_tx_index(first_tx_index)
@@ -329,7 +323,7 @@ mod tests {
     use op_evm2::{
         constants::L1_BLOCK_CONTRACT,
         op_precompile_map,
-        post_exec::{PostExecExecutedTx, PostExecTxContext, RevertToCheckpointError},
+        post_exec::{PostExecTxContext, RevertToCheckpointError},
     };
     use reth_evm::{
         ConfigureEvm, database::StateProviderDatabase, precompile_cache::PrecompileCacheMap,
@@ -360,10 +354,10 @@ mod tests {
 
         fn note_account_touch(&mut self, _: Address) {}
 
-        fn finish_tx(&mut self) -> PostExecExecutedTx {
-            let refund_total = if self.observed_txs == 0 { REFUND } else { 0 };
+        fn finish_tx(&mut self) -> u64 {
+            let refund = if self.observed_txs == 0 { REFUND } else { 0 };
             self.observed_txs += 1;
-            PostExecExecutedTx { refund_total, refund_events: Vec::new() }
+            refund
         }
 
         fn checkpoint(&mut self) {

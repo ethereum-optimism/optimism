@@ -1,8 +1,5 @@
 //! Contains the result of a transaction that the OP block executor has not committed.
-use crate::{
-    AsOpTx, OpEvmTypes, OpTx,
-    post_exec::{PostExecAdjustment, RefundCorrection},
-};
+use crate::{AsOpTx, OpEvmTypes, OpTx, post_exec::PostExecAdjustment};
 use alloc::vec::Vec;
 use alloy_primitives::Address;
 use evm2::{TxResultWithState, block::BlockTransactionResult};
@@ -19,7 +16,6 @@ pub struct OpTransactionResultWithState<X: AsOpTx = OpTx> {
     pub(super) da_footprint: u64,
     pub(super) depositor_nonce: Option<u64>,
     pub(super) post_exec: Option<PostExecAdjustment>,
-    pub(super) refund_correction: Option<RefundCorrection>,
     /// The accounts that the transaction created and the settlement of its refund changed.
     pub(super) settled_created: Vec<Address>,
 }
@@ -59,14 +55,9 @@ impl<X: AsOpTx> OpTransactionResultWithState<X> {
     }
 
     /// Returns the settlement of the post-execution refund of the transaction, if it has a
-    /// refund or its refund observer attributed one.
+    /// refund.
     pub const fn post_exec(&self) -> Option<&PostExecAdjustment> {
         self.post_exec.as_ref()
-    }
-
-    /// Returns why the refund is not the one that the refund observer proposed, if it is not.
-    pub const fn refund_correction(&self) -> Option<RefundCorrection> {
-        self.refund_correction
     }
 }
 
@@ -76,10 +67,14 @@ impl<X: AsOpTx> BlockTransactionResult<OpEvmTypes<X>> for OpTransactionResultWit
     /// [`BlockExecutor::commit_transaction`](evm2::block::BlockExecutor::commit_transaction)
     /// commits. The gas that the EVM used is the gas of the result plus its
     /// [`post_exec_refund`](crate::OpTxResultExt::post_exec_refund).
+    ///
+    /// The state changes do not mark an account that the transaction created as created if the
+    /// settlement changed it, as the block's beneficiary. The commit marks it.
     fn result(&self) -> &TxResultWithState<OpEvmTypes<X>> {
         &self.result
     }
 
+    /// Returns the result of [`Self::result`], with the same state changes.
     fn into_result(self) -> TxResultWithState<OpEvmTypes<X>> {
         self.result
     }

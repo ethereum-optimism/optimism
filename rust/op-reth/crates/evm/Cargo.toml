@@ -79,7 +79,6 @@ std = [
 	"reth-execution-errors/std",
 	"reth-execution-types/std",
 	"op-evm2/std",
-	"op-evm2/engine",
 	"alloy-eip7928/std",
 	"reth-evm/std",
 	"op-alloy-rpc-types-engine/std",

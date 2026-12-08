@@ -19,11 +19,15 @@ use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, h
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
 use block::{
-    BASE_FEE, BENEFICIARY, BlockCase, CHAIN_ID, Failure, FailureKind, Mode, Refunds, Run, TxRun,
-    assert_block_parity, compare, diff, hardforks, payload, post_exec_tx, run_new, run_new_hooked,
-    run_oracle, state_after, state_after_updates,
+    BASE_FEE, BENEFICIARY, BlockCase, CHAIN_ID, Failure, FailureKind, MISSING_POST_EXEC_TX, Mode,
+    Refunds, Run, TxRun, assert_block_parity, compare, diff, hardforks, payload, post_exec_tx,
+    run_new, run_new_hooked, run_oracle, state_after, state_after_updates,
 };
 use common::{Account, Invalid, State};
+use evm2::{
+    block::{BlockExecutor, BlockTransactionResult},
+    evm::{AccountChangeRef, StateChangeSink, StateChangeSource},
+};
 use op_alloy_consensus::{OpTxEnvelope, SDMGasEntry, TxDeposit};
 use op_evm2::{
     constants::{BASE_FEE_RECIPIENT, L1_BLOCK_CONTRACT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
@@ -958,6 +962,63 @@ fn invalid_post_exec_payloads_fail_the_block(
     assert!(invalid_payload.count() > 0, "{run:?}");
 }
 
+/// A refunded transaction whose EVM input has an empty encoding pays no L1 data fee and no
+/// operator fee, and the settlement of its refund still takes back from the operator fee vault
+/// the operator fee of the refunded gas, computed from the encoding of the signed transaction,
+/// like in the reference. From Isthmus that fails the transaction if the vault holds less.
+#[rstest]
+fn refund_of_a_tx_with_an_unencoded_evm_input_settles_like_the_reference(
+    #[values(false, true)] declined: bool,
+    #[values(false, true)] vault_funded: bool,
+) {
+    let runs = assert_all(SDM_FORKS.map(|fork| {
+        let mut case = sdm_block(fork, &[(1, 5_000)]);
+        case.unencoded.insert(1);
+        if declined {
+            case.declined.insert(1);
+        }
+        if vault_funded {
+            let vault = Account::with_balance(U256::from(10u64.pow(12)));
+            case.state.insert(OPERATOR_FEE_RECIPIENT, vault);
+        }
+        (format!("{fork:?}"), case)
+    }));
+    for (name, run) in runs.iter().filter(|_| !declined) {
+        let isthmus = !name.starts_with("Canyon") && !name.starts_with("Holocene");
+        if isthmus && !vault_funded {
+            let underflow = |failure: &Failure| {
+                matches!(
+                    failure.kind,
+                    FailureKind::SettlementUnderflow { address: OPERATOR_FEE_RECIPIENT, .. }
+                )
+            };
+            assert!(run.failures().iter().any(|(i, f)| *i == 1 && underflow(f)), "{name}");
+        } else {
+            let operator_fee = run.executed(1).adjustment.as_ref().map(|a| a.operator_fee);
+            assert_eq!(operator_fee.is_some_and(|fee| !fee.is_zero()), isthmus, "{name}");
+        }
+    }
+}
+
+/// A verifier counts the post-exec transaction as in the block once it is committed: after a
+/// commit condition declined it, the block lacks it. The reference finishes that block.
+#[rstest]
+fn declined_post_exec_tx_leaves_the_block_without_it(
+    #[values(OpHardfork::Isthmus, OpHardfork::Lagoon)] fork: OpHardfork,
+) {
+    let mut case = sdm_block(fork, &[(1, 5_000)]);
+    case.declined.insert(case.txs.len() - 1);
+
+    let run = assert_block_parity(&case);
+
+    let missing = Failure {
+        kind: FailureKind::InvalidPostExecPayload(MISSING_POST_EXEC_TX.into()),
+        invalid_payload: true,
+    };
+    assert_eq!(run.output, Some(Err(missing)));
+    assert!(matches!(run_oracle(&case).output, Some(Ok(_))), "the reference finishes the block");
+}
+
 const FEE_VAULTS: [Address; 3] = [BASE_FEE_RECIPIENT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT];
 
 /// Refunds settle like in the reference when the beneficiary is the sender or a fee vault, and
@@ -1106,6 +1167,45 @@ fn creation_over_storage_reads_like_the_reference(
     }
 }
 
+/// The accounts that a source of state changes marks as created.
+#[derive(Default)]
+struct Created(Vec<Address>);
+
+impl StateChangeSink for Created {
+    type Error = core::convert::Infallible;
+
+    fn account(&mut self, change: AccountChangeRef<'_>) -> Result<(), Self::Error> {
+        if change.created {
+            self.0.push(change.address);
+        }
+        Ok(())
+    }
+}
+
+/// The result of a transaction that creates a contract does not mark it as created if the
+/// settlement of its refund changed the contract as the block's beneficiary: the settlement
+/// writes the account anew. Committing the result marks it, and the state changes of the result
+/// alone are still those of the commit.
+#[rstest]
+fn refunded_creation_of_the_beneficiary_is_unmarked_in_its_result(
+    #[values(false, true)] refunded: bool,
+    #[values(false, true)] beneficiary: bool,
+) {
+    let created = FACTORY.create2(B256::ZERO, keccak256(LOGGING_INIT_CODE));
+    for (name, case) in creation_over_storage(refunded, beneficiary) {
+        let mut executor = block::new_executor(&case);
+        executor.apply_pre_execution_changes().unwrap();
+        executor.execute_transaction(&case.txs[0]).unwrap();
+
+        let result = executor.execute_transaction_without_commit(&case.txs[1]).unwrap();
+
+        let mut marked = Created::default();
+        let Ok(()) = result.result().pending_state.visit(&mut marked);
+        assert_eq!(marked.0.contains(&created), !(refunded && beneficiary), "{name}");
+        assert_eq!(block::diff_detached(&case), Vec::<String>::new(), "{name}");
+    }
+}
+
 /// Before Cancun, a contract with storage self-destructs, and a refunded transaction re-creates
 /// it with `CREATE2` as the block's beneficiary. A later call reads the slot that the new
 /// constructor wrote and one that only the destroyed contract held, like in the reference.
@@ -1206,8 +1306,8 @@ fn verify_produced(case: &BlockCase, producer: &Run) {
 
 /// A producer takes, clips or discards the refunds of its source like the reference: it
 /// discards the refund of a deposit and one above the gas spent, and clips one above the net
-/// saving under the EIP-3529 cap and the EIP-7623 floor. Its entries, refund events and block
-/// match, and a verifier of either producer's block accepts it.
+/// saving under the EIP-3529 cap and the EIP-7623 floor. Its entries and block match, and a
+/// verifier of either producer's block accepts it.
 #[test]
 fn produced_refunds_match_and_verify() {
     let cases = PRODUCE_FORKS.map(|fork| {
@@ -1818,7 +1918,7 @@ fn executed_mut(run: &mut Run, index: usize) -> &mut block::TxInfo {
 #[test]
 fn comparison_reports_every_difference() {
     type Perturbation = (&'static str, fn(&mut Run));
-    let perturbations: [Perturbation; 17] = [
+    let perturbations: [Perturbation; 16] = [
         ("pre-execution", |run| {
             run.pre_execution =
                 Err(Failure { kind: FailureKind::BlockGasExceeded, invalid_payload: true });
@@ -1837,7 +1937,6 @@ fn comparison_reports_every_difference() {
             });
         }),
         ("produced", |run| run.produced.push(SDMGasEntry { index: 1, gas_refund: 1 })),
-        ("events", |run| run.events.push(Vec::new())),
         ("receipts", |run| output_mut(run).receipts.swap(1, 2)),
         ("receipts root", |run| output_mut(run).receipts_root = B256::ZERO),
         ("gas used", |run| output_mut(run).gas_used += 1),
@@ -2102,17 +2201,17 @@ fn random_block(
     case
 }
 
-/// Whether a deposit writes the operator fee parameters after the reference rejected a
-/// transaction of a user in the checks of its sender, and before a transaction of a user passes
-/// them. The EVM of the reference reads the fee parameters before it checks the sender and keeps
-/// them for the block, and `op-evm2` reads them after, at the first transaction that passes. A
-/// transaction of a user that writes them is read in front of by both. Only a builder that skips
-/// a rejected transaction executes such a block.
-fn deposit_writes_fees_after_a_sender_rejection(specs: &[Spec], oracle: &Run) -> bool {
+/// The position of a deposit that writes the operator fee parameters after the reference
+/// rejected a transaction of a user in the checks of its sender, and before a transaction of a
+/// user passes them. The EVM of the reference reads the fee parameters before it checks the
+/// sender and keeps them for the block, and `op-evm2` reads them after, at the first transaction
+/// that passes. A transaction of a user that writes them is read in front of by both. Only a
+/// builder that skips a rejected transaction executes such a block.
+fn fee_write_after_a_sender_rejection(specs: &[Spec], oracle: &Run) -> Option<usize> {
     let mut rejected = false;
-    for (spec, run) in specs.iter().zip(&oracle.txs) {
+    for (position, (spec, run)) in specs.iter().zip(&oracle.txs).enumerate() {
         match (spec, run) {
-            (Spec::FeeDeposit(_), TxRun::Executed(_)) if rejected => return true,
+            (Spec::FeeDeposit(_), TxRun::Executed(_)) if rejected => return Some(position),
             (Spec::User { .. } | Spec::Create { .. }, TxRun::Failed(failure)) => {
                 rejected |= matches!(
                     &failure.kind,
@@ -2122,11 +2221,90 @@ fn deposit_writes_fees_after_a_sender_rejection(specs: &[Spec], oracle: &Run) ->
                     }
                 );
             }
-            (Spec::User { .. } | Spec::Create { .. }, _) => return false,
+            (Spec::User { .. } | Spec::Create { .. }, _) => return None,
             _ => {}
         }
     }
-    false
+    None
+}
+
+/// The transactions of `case` before `end`, without finishing the block.
+fn prefix(case: &BlockCase, end: usize) -> BlockCase {
+    let mut prefix = case.clone();
+    prefix.txs.truncate(end);
+    prefix.finish = false;
+    prefix
+}
+
+/// The block of the transactions of `case` that `oracle` committed, in their order, with the
+/// refunds of those that remain and none declined: the block that a builder skipping the others
+/// produces.
+fn committed_block(case: &BlockCase, oracle: &Run) -> BlockCase {
+    let committed: Vec<usize> = (0..case.txs.len())
+        .filter(|&position| matches!(oracle.txs.get(position), Some(TxRun::Executed(_))))
+        .collect();
+    let index_of = |position: u64| {
+        committed.iter().position(|&kept| kept as u64 == position).map(|index| index as u64)
+    };
+    let mut block = case.clone();
+    block.declined.clear();
+    match &case.mode {
+        Mode::Verify(payload) => {
+            let kept = payload
+                .gas_refund_entries
+                .iter()
+                .filter_map(|entry| Some(SDMGasEntry { index: index_of(entry.index)?, ..*entry }))
+                .collect::<Vec<_>>();
+            block.mode = Mode::Verify(self::payload(NUMBER, kept));
+        }
+        Mode::Produce(Some(refunds)) => {
+            let by_index = refunds
+                .by_index
+                .iter()
+                .filter_map(|(&index, &refund)| Some((index_of(index)?, refund)))
+                .collect();
+            block.mode = Mode::Produce(Some(Refunds { by_index, ..refunds.clone() }));
+        }
+        _ => {}
+    }
+    block.txs = committed
+        .iter()
+        .map(|&position| match (&block.mode, case.txs[position].inner()) {
+            (Mode::Verify(payload), OpTxEnvelope::PostExec(_)) => {
+                post_exec_tx(NUMBER, payload.gas_refund_entries.clone())
+            }
+            _ => case.txs[position].clone(),
+        })
+        .collect();
+    block
+}
+
+/// After the reference rejects a transaction in the checks of its sender, the operator fee
+/// parameters that a deposit writes reach the next transaction of a user in `op-evm2` only. The
+/// block runs like the reference up to the deposit, and without the rejected transaction.
+#[test]
+fn fee_write_after_a_sender_rejection_is_the_only_difference() {
+    let user = |from| Spec::User {
+        ty: Ty::Eip1559,
+        from,
+        to: LOGGER,
+        input: 0,
+        gas_limit: 60_000,
+        nonce_offset: 0,
+        tip: TIP,
+    };
+    let specs = [user(POOR), Spec::FeeDeposit(1), user(SENDER)];
+    let accounts = Accounts { empty: Vec::new(), with_storage: false, beneficiary: BENEFICIARY };
+    let case =
+        random_block(OpHardfork::Isthmus, 0, &accounts, &specs, &[], RefundMode::Disabled, &[]);
+
+    assert!(compare(&case).is_err());
+    let oracle = run_oracle(&case);
+    assert_eq!(fee_write_after_a_sender_rejection(&specs, &oracle), Some(1));
+    compare(&prefix(&case, 1)).unwrap();
+    let committed = committed_block(&case, &oracle);
+    assert_eq!(committed.txs, case.txs[1..]);
+    compare(&committed).unwrap();
 }
 
 proptest! {
@@ -2138,6 +2316,10 @@ proptest! {
     /// precompile, the fee vaults, the beneficiary and another address, with a random
     /// beneficiary, some verifying or producing random refunds and some with declined
     /// transactions, run like the reference.
+    ///
+    /// A block where [`fee_write_after_a_sender_rejection`] finds a deposit runs like the
+    /// reference before that deposit, and the block of the transactions that the reference
+    /// committed runs like the reference.
     #[test]
     fn random_blocks_run_like_the_reference(
         fork in select(OpHardfork::VARIANTS.to_vec()),
@@ -2151,8 +2333,16 @@ proptest! {
         let case =
             random_block(fork, position, &accounts, &specs, &refunds, refund_mode, &declined);
         if let Err(message) = compare(&case) {
-            prop_assume!(!deposit_writes_fees_after_a_sender_rejection(&specs, &run_oracle(&case)));
-            prop_assert!(false, "{message}");
+            let oracle = run_oracle(&case);
+            let Some(fee_write) = fee_write_after_a_sender_rejection(&specs, &oracle) else {
+                return Err(TestCaseError::fail(message));
+            };
+            if let Err(message) = compare(&prefix(&case, fee_write)) {
+                prop_assert!(false, "before the fee write at {fee_write}: {message}");
+            }
+            if let Err(message) = compare(&committed_block(&case, &oracle)) {
+                prop_assert!(false, "the committed transactions: {message}");
+            }
         }
     }
 }

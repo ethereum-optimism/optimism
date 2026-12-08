@@ -13,7 +13,7 @@ extern crate alloc;
 
 use alloc::{string::ToString, sync::Arc};
 use alloy_consensus::{BlockHeader, Header};
-use alloy_primitives::B256;
+use alloy_primitives::{B256, U256};
 use core::fmt::Debug;
 use evm2::Precompiles;
 use op_alloy_consensus::{
@@ -57,10 +57,7 @@ pub use executor::{
 pub use op_evm2::{
     OpBlockExecutionCtx, OpTransactionResultWithState, PostExecMode, RefundObserver,
     block::is_invalid_payload_error,
-    post_exec::{
-        PostExecAdjustment, PostExecExecutedTx, PostExecRefundEvent, PostExecRefundKind,
-        PostExecTxContext, PostExecTxKind, RefundCorrection, RevertToCheckpointError,
-    },
+    post_exec::{PostExecAdjustment, PostExecTxContext, PostExecTxKind, RevertToCheckpointError},
 };
 pub mod l1;
 pub use l1::*;
@@ -354,16 +351,23 @@ impl ConfigureEvm for OpEvmConfig {
 /// signer.
 #[cfg(feature = "std")]
 impl ConfigureEngineEvm<OpExecutionData> for OpEvmConfig {
+    /// A base fee above `u64::MAX` is `u64::MAX`.
     fn evm_env_for_payload(
         &self,
         payload: &OpExecutionData,
     ) -> Result<EvmEnvFor<Self>, Self::Error> {
-        Ok(op_evm2::OpEvmEnv::for_payload(
-            &payload.payload,
-            self.chain_spec(),
-            self.chain_spec().chain().id(),
-        )
-        .into())
+        let payload = payload.payload.as_v1();
+        let block = evm2::env::BlockEnv::<op_evm2::OpEvmTypes> {
+            number: U256::from(payload.block_number),
+            beneficiary: payload.fee_recipient,
+            timestamp: U256::from(payload.timestamp),
+            gas_limit: U256::from(payload.gas_limit),
+            basefee: U256::from(payload.base_fee_per_gas.saturating_to::<u64>()),
+            prevrandao: payload.prev_randao.into(),
+            ..Default::default()
+        };
+        let chain_id = self.chain_spec().chain().id();
+        Ok(op_evm2::OpEvmEnv::new(block, self.chain_spec(), chain_id).into())
     }
 
     fn context_for_payload<'a>(
@@ -639,6 +643,72 @@ mod tests {
                     assert_eq!(error.to_string(), expected_reason);
                 }
             }
+        }
+    }
+
+    fn payload(header: Header) -> OpExecutionData {
+        let block: Block<OpTransactionSigned> = Block { header, body: BlockBody::default() };
+        let (payload, sidecar) = OpExecutionPayload::from_block_slow(&block);
+        OpExecutionData::new(payload, sidecar)
+    }
+
+    fn payload_header() -> Header {
+        Header {
+            beneficiary: Address::repeat_byte(0x22),
+            number: 42,
+            timestamp: 1_234,
+            mix_hash: B256::repeat_byte(0x11),
+            difficulty: U256::from(123),
+            gas_limit: 30_000_000,
+            base_fee_per_gas: Some(1_000_000_000),
+            ..Default::default()
+        }
+    }
+
+    fn chain_spec_with(fork: reth_optimism_forks::OpHardfork) -> Arc<OpChainSpec> {
+        let builder = OpChainSpecBuilder::default().chain(10.into()).genesis(Genesis::default());
+        let builder = match fork {
+            reth_optimism_forks::OpHardfork::Bedrock => builder.bedrock_activated(),
+            reth_optimism_forks::OpHardfork::Canyon => builder.canyon_activated(),
+            reth_optimism_forks::OpHardfork::Ecotone => builder.ecotone_activated(),
+            fork => unimplemented!("{fork:?}"),
+        };
+        Arc::new(builder.build())
+    }
+
+    #[test]
+    fn payload_environment_is_the_environment_of_its_block() {
+        use reth_optimism_forks::OpHardfork;
+        let header = payload_header();
+        for fork in [OpHardfork::Bedrock, OpHardfork::Canyon, OpHardfork::Ecotone] {
+            let evm_config = OpEvmConfig::optimism(chain_spec_with(fork));
+
+            let from_payload = evm_config.evm_env_for_payload(&payload(header.clone())).unwrap();
+
+            let from_block = evm_config.evm_env(&header).unwrap();
+            assert_eq!(from_payload.spec(), from_block.spec(), "{fork:?}");
+            assert_eq!(from_payload.chain_id(), from_block.chain_id(), "{fork:?}");
+            assert_eq!(from_payload.block, from_block.block, "{fork:?}");
+        }
+    }
+
+    /// A base fee above `u64::MAX` saturates, the randomness is the payload's and the difficulty
+    /// zero, and the blob base fee is pinned from Ecotone.
+    #[test]
+    fn payload_environment_saturates_the_base_fee() {
+        use reth_optimism_forks::OpHardfork;
+        let mut payload = payload(payload_header());
+        payload.payload.as_v1_mut().base_fee_per_gas = U256::MAX;
+
+        for (fork, blob_basefee) in [(OpHardfork::Bedrock, 0), (OpHardfork::Ecotone, 1)] {
+            let evm_config = OpEvmConfig::optimism(chain_spec_with(fork));
+
+            let env = evm_config.evm_env_for_payload(&payload).unwrap();
+
+            assert_eq!(env.block.basefee, U256::from(u64::MAX), "{fork:?}");
+            assert_eq!(env.block.prevrandao, U256::from_be_bytes([0x11; 32]), "{fork:?}");
+            assert_eq!(env.block.difficulty, U256::ZERO, "{fork:?}");
+            assert_eq!(env.block.blob_basefee, U256::from(blob_basefee), "{fork:?}");
         }
     }
 

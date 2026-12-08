@@ -272,7 +272,7 @@ mod tests {
             ];
             for (form, env) in envs {
                 assert_eq!(env.signer(), signer, "{form} of type {}", tx.ty());
-                assert_eq!(env.inner().0.encoded, encoded, "{form} of type {}", tx.ty());
+                assert_eq!(env.inner().0.encoded(), &encoded, "{form} of type {}", tx.ty());
                 assert_eq!(env.inner().0, OpTx::from(tx.clone()), "{form} of type {}", tx.ty());
             }
         }

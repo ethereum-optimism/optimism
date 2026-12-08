@@ -6,11 +6,10 @@ use crate::{
     AsOpTx, L1BlockInfo, OpEvm, OpEvmTypes, OpSpecId, OpTx, OpTxResult,
     constants::{BASE_FEE_RECIPIENT, L1_BLOCK_CONTRACT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
     post_exec::{
-        PostExecAdjustment, PostExecExecutedTx, PostExecMode, PostExecRefundEvent, PostExecState,
-        PostExecTxContext, PostExecTxKind, RefundCorrection, RefundObserver,
+        PostExecMode, PostExecState, PostExecTxContext, PostExecTxKind, RefundObserver,
         sanitize_producer_refund,
     },
-    transaction::{encoded_tx_da_footprint, tx_da_footprint},
+    transaction::tx_da_footprint,
 };
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use alloy_consensus::{Eip658Value, Receipt, Transaction, transaction::Recovered};
@@ -128,7 +127,6 @@ pub struct OpBlockExecutor<'a, X: AsOpTx = OpTx> {
     da_footprint_used: u64,
     post_exec: PostExecState,
     refund_observer: Option<Box<dyn RefundObserver<X> + 'a>>,
-    refund_events_by_tx: Vec<Vec<PostExecRefundEvent>>,
     first_tx_index: u64,
     /// The fee parameters that settle refunds, once the first refund of the block read them.
     settlement_l1_block_info: Option<L1BlockInfo>,
@@ -170,7 +168,6 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
             da_footprint_used: 0,
             post_exec,
             refund_observer: None,
-            refund_events_by_tx: Vec::new(),
             first_tx_index: 0,
             settlement_l1_block_info: None,
         }
@@ -235,20 +232,14 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
         self.post_exec.take_entries()
     }
 
-    /// Takes the refund attribution of each committed transaction other than a post-exec
-    /// transaction, in the order of their receipts. Empty unless the executor produces refunds.
-    pub fn take_refund_events_by_tx(&mut self) -> Vec<Vec<PostExecRefundEvent>> {
-        core::mem::take(&mut self.refund_events_by_tx)
-    }
-
     /// Resumes the block at the transaction index `first_tx_index`, after a prefix that another
     /// executor ran.
     ///
     /// The caller supplies the state after the prefix as the state of this executor's EVM and
     /// does not call [`BlockExecutor::apply_pre_execution_changes`], which the prefix applied.
     /// In [`PostExecMode::Verify`] the payload's entries for indexes below `first_tx_index` count
-    /// as applied, so the prefix must have run against exactly those entries. The receipts, the
-    /// refund events and the gas totals, including the block gas and DA footprint budgets, cover
+    /// as applied, so the prefix must have run against exactly those entries. The receipts and the
+    /// gas totals, including the block gas and DA footprint budgets, cover
     /// only the transactions that this executor runs.
     ///
     /// # Errors
@@ -383,10 +374,10 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
         })
         .map_err(map_database_error)?
         .into();
-        Ok(if evm_tx.encoded.is_empty() {
+        Ok(if evm_tx.encoded().is_empty() {
             tx_da_footprint(tx, scalar)
         } else {
-            encoded_tx_da_footprint(&evm_tx.encoded, scalar)
+            evm_tx.da_footprint(scalar)
         })
     }
 
@@ -419,7 +410,7 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
     /// Verifies the post-exec transaction `tx_index` with `payload`, which executes nothing:
     /// it carries the refunds of the block.
     fn execute_post_exec_tx(
-        &mut self,
+        &self,
         tx_index: u64,
         payload: &PostExecPayload,
     ) -> Result<OpTransactionResultWithState<X>, BlockExecutionError> {
@@ -436,7 +427,6 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
             da_footprint: 0,
             depositor_nonce: None,
             post_exec: None,
-            refund_correction: None,
             settled_created: Vec::new(),
         })
     }
@@ -461,31 +451,27 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
     }
 
     /// Returns the refund of the transaction `tx_index` with the EVM result `result`: in
-    /// [`PostExecMode::Produce`] the refund that `proposal` proposes, with the correction if it
-    /// is not taken as proposed, and the attribution; otherwise the refund that the payload to
-    /// verify grants.
+    /// [`PostExecMode::Produce`] the refund `proposed` as far as it is valid, otherwise the
+    /// refund that the payload to verify grants.
     fn select_refund(
         &self,
         tx_index: u64,
         tx_type: OpTxType,
         result: &OpTxResult,
-        proposal: PostExecExecutedTx,
-    ) -> Result<(u64, Option<RefundCorrection>, Vec<PostExecRefundEvent>), BlockExecutionError>
-    {
+        proposed: u64,
+    ) -> Result<u64, BlockExecutionError> {
         if !self.post_exec.is_producing() {
-            let refund = self.verifier_refund(tx_index, tx_type, result.tx_gas_used())?;
-            return Ok((refund, None, Vec::new()));
+            return self.verifier_refund(tx_index, tx_type, result.tx_gas_used());
         }
         // The observer only proposes: a faulty one is contained here, before its refund changes
         // gas, balances, the receipt or the block's payload.
         let max_refund_quotient = self.evm.version().gas_params.get(GasId::MaxRefundQuotient);
-        let (refund, correction) = sanitize_producer_refund(
-            proposal.refund_total,
+        Ok(sanitize_producer_refund(
+            proposed,
             result,
             max_refund_quotient,
             tx_type == OpTxType::Deposit,
-        );
-        Ok((refund, correction, proposal.refund_events))
+        ))
     }
 
     /// Returns the nonce that the sender of a deposit had before it, which the receipt of the
@@ -508,16 +494,16 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
 
     /// Executes a transaction in the EVM. In [`PostExecMode::Produce`] the refund observer
     /// inspects the execution next to the inspector of the EVM, if it has one, and proposes the
-    /// refund.
+    /// refund that this returns, which is zero without an observer.
     fn transact(
         &mut self,
         tx: &Recovered<X>,
         tx_index: u64,
         is_deposit: bool,
-    ) -> (HandlerResult<TxResultWithState<OpEvmTypes<X>>>, PostExecExecutedTx) {
+    ) -> (HandlerResult<TxResultWithState<OpEvmTypes<X>>>, u64) {
         let Some(observer) = self.refund_observer.as_deref_mut() else {
             let result = self.evm.transact(tx).map(ExecutedTx::detach);
-            return (result, PostExecExecutedTx::default());
+            return (result, 0);
         };
 
         observer.begin_tx(PostExecTxContext {
@@ -670,6 +656,9 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
     /// transaction fails or `f` declines it, so that a transaction that is not in the block
     /// leaves no trace in the refunds of later ones. A failed revert outranks the error of the
     /// transaction.
+    ///
+    /// `f` sees the state changes of the [`OpTransactionResultWithState`] of the transaction,
+    /// which do not mark a created account that the settlement changed as created.
     fn execute_transaction_with_commit_condition(
         &mut self,
         tx: impl ExecutableTx<Self>,
@@ -743,21 +732,18 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             0
         };
 
-        let (result, proposal) = self.transact(&evm_tx, tx_index, is_deposit);
+        let (result, proposed) = self.transact(&evm_tx, tx_index, is_deposit);
         let mut result = result.map_err(|err| map_transaction_error(err, tx.tx_hash()))?;
 
         let evm_gas_used = result.result.tx_gas_used();
-        let (refund, refund_correction, refund_events) =
-            self.select_refund(tx_index, tx_type, &result.result, proposal)?;
+        let refund = self.select_refund(tx_index, tx_type, &result.result, proposed)?;
         let canonical_gas_used = evm_gas_used.saturating_sub(refund);
 
-        let encoded = &evm_tx.inner().op_tx().encoded;
-        let deltas = self.settlement_deltas(tx, encoded, evm_gas_used, refund)?;
+        let deltas = self.settlement_deltas(tx, evm_gas_used, refund)?;
         let sender = evm_tx.signer();
         let settled_created = self.settle(&mut result.pending_state, sender, &deltas)?;
         apply_refund_to_result(&mut result.result, &deltas);
-        let post_exec = (refund > 0 || !refund_events.is_empty())
-            .then_some(PostExecAdjustment { refund_events, ..deltas });
+        let post_exec = (refund > 0).then_some(deltas);
 
         let depositor_nonce = if self.rules.regolith && is_deposit {
             Some(self.depositor_nonce(&result.pending_state, sender)?)
@@ -773,18 +759,23 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             da_footprint,
             depositor_nonce,
             post_exec,
-            refund_correction,
             settled_created,
         })
     }
 
     /// Returns the gas that the receipt accounts for as the gas of the transaction, and the gas
     /// that the EVM used before a post-execution refund as its regular gas.
+    ///
+    /// A post-exec transaction counts as in the block once it is committed. Committing a second
+    /// one of a block that verifies a payload fails.
     fn commit_transaction(
         &mut self,
         output: Self::TransactionResultWithState,
     ) -> Result<GasOutput, BlockExecutionError> {
         let tx_index = self.next_tx_index();
+        if output.tx_type == OpTxType::PostExec {
+            self.post_exec.commit_post_exec_tx(tx_index).map_err(invalid_post_exec_payload)?;
+        }
         let OpTransactionResultWithState {
             result: TxResultWithState { result, pending_state, .. },
             tx_type,
@@ -793,20 +784,15 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
             da_footprint,
             depositor_nonce,
             post_exec,
-            refund_correction: _,
             settled_created,
         } = output;
-        let (refund, refund_events) =
-            post_exec.map_or_else(Default::default, |deltas| (deltas.refund, deltas.refund_events));
+        let refund = post_exec.map_or(0, |deltas| deltas.refund);
 
         if refund > 0 {
             if let Some(entries) = self.post_exec.produced_entries_mut() {
                 entries.push(SDMGasEntry { index: tx_index, gas_refund: refund });
             }
             self.post_exec.consume_verifier_entry(tx_index);
-        }
-        if self.post_exec.is_producing() && tx_type != OpTxType::PostExec {
-            self.refund_events_by_tx.push(refund_events);
         }
 
         // A deposit before Regolith reports its whole gas limit and skips the gas check, so the

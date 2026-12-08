@@ -6,8 +6,8 @@ use evm2::{
     interpreter::{Interpreter, Message, MessageResult},
 };
 use reth_optimism_evm::{
-    OpRethEvmTypes, OpTxEnv, PostExecExecutedTx, PostExecTxContext, RefundObserver,
-    RefundObserverFactory, RevertToCheckpointError,
+    OpRethEvmTypes, OpTxEnv, PostExecTxContext, RefundObserver, RefundObserverFactory,
+    RevertToCheckpointError,
 };
 
 /// A deterministic fixture policy that refunds one gas per committed normal transaction.
@@ -73,11 +73,8 @@ impl RefundObserver<OpTxEnv> for FixedRefundPolicy {
 
     fn note_account_touch(&mut self, _address: Address) {}
 
-    fn finish_tx(&mut self) -> PostExecExecutedTx {
-        PostExecExecutedTx {
-            refund_total: core::mem::take(&mut self.current_refund),
-            refund_events: Vec::new(),
-        }
+    fn finish_tx(&mut self) -> u64 {
+        core::mem::take(&mut self.current_refund)
     }
 
     fn checkpoint(&mut self) {}
@@ -102,7 +99,7 @@ mod tests {
         ] {
             policy.begin_tx(PostExecTxContext { tx_index: 3, kind });
             policy.note_account_touch(Address::ZERO);
-            assert_eq!(policy.finish_tx().refund_total, expected);
+            assert_eq!(policy.finish_tx(), expected);
         }
     }
 
