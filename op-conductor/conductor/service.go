@@ -937,7 +937,7 @@ func (oc *OpConductor) stopAndTransfer() error {
 
 	selection, err := oc.selectTransferTargets(oc.shutdownCtx)
 	if err != nil {
-		return oc.recordTransferResult(err)
+		return err
 	}
 	if len(selection.Targets) == 0 && !selection.AllowRaftFallback {
 		oc.reportNoTransferTargets("no leadership transfer targets selected, keeping sequencer active")
@@ -955,7 +955,7 @@ func (oc *OpConductor) stopAndTransfer() error {
 // transferLeader tries to transfer leadership to another server.
 func (oc *OpConductor) transferLeader() error {
 	oc.log.Info("transferring leadership", "server", oc.cons.ServerID())
-	return oc.recordTransferResult(oc.executeTransfer(oc.shutdownCtx, true))
+	return oc.executeTransfer(oc.shutdownCtx, true)
 }
 
 func (oc *OpConductor) recordTransferResult(err error) error {
@@ -1000,18 +1000,24 @@ func (oc *OpConductor) setNoTransferTargets(blocked bool) {
 }
 
 func (oc *OpConductor) executeTransfer(ctx context.Context, healthDriven bool) error {
+	var transferErr error
 	if oc.transferStrategy == nil {
-		return oc.cons.TransferLeader()
+		transferErr = oc.cons.TransferLeader()
+	} else {
+		selection, err := oc.selectTransferTargets(ctx)
+		if err != nil {
+			return err
+		}
+		if healthDriven && (len(selection.Targets) > 0 || selection.AllowRaftFallback) {
+			oc.setNoTransferTargets(false)
+		}
+		transferErr = oc.executeTransferTargets(selection, false)
 	}
 
-	selection, err := oc.selectTransferTargets(ctx)
-	if err != nil {
-		return err
+	if healthDriven {
+		return oc.recordTransferResult(transferErr)
 	}
-	if healthDriven && (len(selection.Targets) > 0 || selection.AllowRaftFallback) {
-		oc.setNoTransferTargets(false)
-	}
-	return oc.executeTransferTargets(selection, false)
+	return transferErr
 }
 
 func (oc *OpConductor) executeTransferTargets(selection TransferTargets, policyHandoff bool) error {

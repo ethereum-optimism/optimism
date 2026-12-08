@@ -1613,6 +1613,7 @@ func TestHealthDrivenTransferSelectsBeforeStop(t *testing.T) {
 			transferStrategy: strategy,
 			shutdownCtx:      t.Context(),
 			prevState:        NewState(true, true, true),
+			actionCh:         make(chan struct{}, 1),
 			retryBackoff:     func() time.Duration { return 0 },
 		}
 		oc.leader.Store(true)
@@ -1642,24 +1643,51 @@ func TestHealthDrivenTransferSelectsBeforeStop(t *testing.T) {
 		require.False(t, oc.leader.Load())
 	})
 
+	t.Run("stop failure still attempts transfer", func(t *testing.T) {
+		strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return TransferTargets{Targets: membership.Servers[1:2]}, nil
+		})
+		oc, cons, ctrl := newConductor(t, strategy)
+		metricer := &transferRecordingMetrics{}
+		oc.metrics = metricer
+		stopErr := errors.New("stop failed")
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once(),
+			ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, stopErr).Once(),
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(nil).Once(),
+		)
+		require.ErrorIs(t, oc.stopAndTransfer(), stopErr)
+		require.Equal(t, []bool{true}, metricer.transfers)
+		require.False(t, oc.leader.Load())
+	})
+
 	for _, tc := range []struct {
-		name string
-		err  error
+		name       string
+		active     bool
+		err        error
+		wantQueued int
 	}{
-		{name: "empty list"},
-		{name: "selection error", err: errors.New("selection failed")},
+		{name: "empty list keeps sequencing", active: true},
+		{name: "selection error retries while active", active: true, err: errors.New("selection failed"), wantQueued: 1},
+		{name: "selection error retries while stopped", err: errors.New("selection failed"), wantQueued: 1},
 	} {
-		t.Run(tc.name+" keeps sequencing", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
 				return TransferTargets{}, tc.err
 			})
 			oc, cons, _ := newConductor(t, strategy)
+			metricer := &transferRecordingMetrics{}
+			oc.metrics = metricer
+			oc.seqActive.Store(tc.active)
 			cons.EXPECT().ServerID().Return("seq1")
 			cons.EXPECT().ClusterMembership().Return(membership, nil).Once()
 
 			oc.action()
-			require.True(t, oc.seqActive.Load())
+			require.Equal(t, tc.active, oc.seqActive.Load())
 			require.True(t, oc.leader.Load())
+			require.Len(t, oc.actionCh, tc.wantQueued)
+			require.Empty(t, metricer.transfers)
 		})
 	}
 
