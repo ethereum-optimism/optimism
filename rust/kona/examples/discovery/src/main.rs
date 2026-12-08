@@ -76,7 +76,7 @@ impl DiscCommand {
         let mut discovery = discovery_builder.build()?;
         discovery.interval = std::time::Duration::from_secs(self.interval);
         let (handler, mut enr_receiver) = discovery.start();
-        tracing::info!(target: "discovery", "Discovery service started, receiving peers.");
+        tracing::info!(target: "discovery", "Discovery service started, asking for peers every 5 seconds.");
 
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(5));
         loop {
