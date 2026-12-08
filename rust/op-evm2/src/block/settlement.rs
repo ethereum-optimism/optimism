@@ -61,7 +61,6 @@ impl<X: AsOpTx> OpBlockExecutor<'_, X> {
             beneficiary_balance_delta: refund_gas.saturating_mul(beneficiary_gas_price),
             base_fee_balance_delta: refund_gas.saturating_mul(basefee),
             operator_fee_balance_delta,
-            refund_events: Vec::new(),
         })
     }
 

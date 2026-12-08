@@ -16,10 +16,9 @@ use alloy_op_evm::{
     OpEvmFactory, OpTxError,
     block::{OpAlloyReceiptBuilder, OpBlockExecutionError as OracleOpError},
     post_exec::{
-        NullRefundPolicy, PostExecExecutedTx as OracleExecutedTx,
-        PostExecRefundEvent as OracleEvent, PostExecRefundInspector,
-        PostExecRefundKind as OracleKind, PostExecRefundPolicyFactory,
-        PostExecTxContext as OracleTxContext, RevertToCheckpointError as OracleRevertError,
+        NullRefundPolicy, PostExecExecutedTx as OracleExecutedTx, PostExecRefundInspector,
+        PostExecRefundPolicyFactory, PostExecTxContext as OracleTxContext,
+        RevertToCheckpointError as OracleRevertError,
     },
 };
 use alloy_op_hardforks::{ForkCondition, OpChainHardforks, OpHardfork, OpHardforks};
@@ -44,11 +43,7 @@ use op_evm2::{
     OpBlockExecutionCtx, OpBlockExecutionError as NewOpError, OpEvmEnv, OpEvmTypes, RefundObserver,
     constants::{BASE_FEE_RECIPIENT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
     op_precompiles,
-    post_exec::{
-        PostExecExecutedTx as NewExecutedTx, PostExecRefundEvent as NewEvent,
-        PostExecRefundKind as NewKind, PostExecTxContext as NewTxContext,
-        RevertToCheckpointError as NewRevertError,
-    },
+    post_exec::{PostExecTxContext as NewTxContext, RevertToCheckpointError as NewRevertError},
 };
 use revm::{
     database::{
@@ -114,18 +109,15 @@ impl Producer {
         self.current = Some(tx_index);
     }
 
-    /// The proposed refund of the current transaction and its single attribution event.
-    fn finish(&mut self) -> (u64, Option<(u64, u64)>) {
+    /// The proposed refund of the current transaction.
+    fn finish(&mut self) -> u64 {
         let index = self.current.take().expect("a transaction began");
         let refund = self.refunds.by_index.get(&index).copied().unwrap_or_default() +
             self.refunds.growing * self.seen;
         self.seen += 1;
-        (refund, (refund > 0).then_some((index, refund)))
+        refund
     }
 }
-
-/// The attribution event that a [`Producer`] reports for a refund.
-const EVENT_ADDRESS: Address = Address::repeat_byte(0xee);
 
 /// The refund policy of the reference.
 #[derive(Clone, Debug)]
@@ -149,21 +141,7 @@ impl PostExecRefundInspector for OraclePolicy {
     fn note_account_touch(&mut self, _: Address) {}
 
     fn finish_tx(&mut self) -> OracleExecutedTx {
-        let (refund_total, event) = self.0.finish();
-        OracleExecutedTx {
-            refund_total,
-            refund_events: event
-                .map(|(index, amount)| OracleEvent {
-                    claiming_tx_index: index,
-                    kind: OracleKind::WarmSload,
-                    amount,
-                    address: EVENT_ADDRESS,
-                    slot: Some(B256::with_last_byte(index as u8)),
-                    first_warmed_by_tx_index: 0,
-                })
-                .into_iter()
-                .collect(),
-        }
+        OracleExecutedTx { refund_total: self.0.finish(), refund_events: Vec::new() }
     }
 
     fn inspect_step<CTX>(&mut self, _: &mut revm::interpreter::Interpreter, _: &mut CTX)
@@ -229,22 +207,8 @@ impl RefundObserver for Observer {
 
     fn note_account_touch(&mut self, _: Address) {}
 
-    fn finish_tx(&mut self) -> NewExecutedTx {
-        let (refund_total, event) = self.0.finish();
-        NewExecutedTx {
-            refund_total,
-            refund_events: event
-                .map(|(index, amount)| NewEvent {
-                    claiming_tx_index: index,
-                    kind: NewKind::WarmSload,
-                    amount,
-                    address: EVENT_ADDRESS,
-                    slot: Some(B256::with_last_byte(index as u8)),
-                    first_warmed_by_tx_index: 0,
-                })
-                .into_iter()
-                .collect(),
-        }
+    fn finish_tx(&mut self) -> u64 {
+        self.0.finish()
     }
 
     fn checkpoint(&mut self) {
@@ -439,18 +403,6 @@ pub struct Adjustment {
     pub beneficiary: U256,
     pub base_fee: U256,
     pub operator_fee: U256,
-    pub events: Vec<Event>,
-}
-
-/// A refund attribution event.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub claiming_tx_index: u64,
-    pub kind: String,
-    pub amount: u64,
-    pub address: Address,
-    pub slot: Option<B256>,
-    pub first_warmed_by_tx_index: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -566,7 +518,6 @@ pub struct Run {
     pub txs: Vec<TxRun>,
     /// The refund entries that a producer collected.
     pub produced: Vec<SDMGasEntry>,
-    pub events: Vec<Vec<Event>>,
     /// `None` if the pre-execution changes failed.
     pub output: Option<Result<Output, Failure>>,
 }
@@ -690,10 +641,6 @@ pub fn state_after_updates(
     state
 }
 
-fn event_kind(kind: impl core::fmt::Debug) -> String {
-    format!("{kind:?}")
-}
-
 // ---------------------------------------------------------------------------------------------
 // The reference: `alloy-op-evm` on `op-revm`.
 // ---------------------------------------------------------------------------------------------
@@ -777,17 +724,6 @@ fn oracle_failure(err: &OracleError) -> Failure {
         OracleError::Internal(error) => FailureKind::Other(error.to_string()),
     };
     Failure { kind, invalid_payload: alloy_op_evm::block::is_invalid_payload_error(err) }
-}
-
-fn oracle_event(event: &OracleEvent) -> Event {
-    Event {
-        claiming_tx_index: event.claiming_tx_index,
-        kind: event_kind(event.kind),
-        amount: event.amount,
-        address: event.address,
-        slot: event.slot,
-        first_warmed_by_tx_index: event.first_warmed_by_tx_index,
-    }
 }
 
 const fn oracle_info(info: &AccountInfo) -> Info {
@@ -911,13 +847,7 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
     }
     .map_err(|err| oracle_failure(&err));
     if pre_execution.is_err() {
-        return Run {
-            pre_execution,
-            txs: Vec::new(),
-            produced: Vec::new(),
-            events: Vec::new(),
-            output: None,
-        };
+        return Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
     }
 
     let mut txs = Vec::new();
@@ -953,14 +883,17 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
                     // The reference reports no regular gas: the gas that its block gas limit
                     // counts is the gas that the EVM used.
                     regular_gas_used: result.evm_gas_used,
-                    adjustment: result.post_exec.as_ref().map(|adjustment| Adjustment {
-                        refund: adjustment.refund,
-                        sender: adjustment.sender_balance_delta,
-                        beneficiary: adjustment.beneficiary_balance_delta,
-                        base_fee: adjustment.base_fee_balance_delta,
-                        operator_fee: adjustment.operator_fee_balance_delta,
-                        events: adjustment.refund_events.iter().map(oracle_event).collect(),
-                    }),
+                    // The reference also reports a refund that its policy attributed and the
+                    // executor discarded, with no balance change.
+                    adjustment: result.post_exec.as_ref().filter(|a| a.refund > 0).map(
+                        |adjustment| Adjustment {
+                            refund: adjustment.refund,
+                            sender: adjustment.sender_balance_delta,
+                            beneficiary: adjustment.beneficiary_balance_delta,
+                            base_fee: adjustment.base_fee_balance_delta,
+                            operator_fee: adjustment.operator_fee_balance_delta,
+                        },
+                    ),
                     pending: oracle_seen(&result.inner.result, accounts),
                 };
                 info.tx_gas_used = executor.commit_transaction(result).tx_gas_used();
@@ -976,15 +909,6 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
     }
 
     let produced = executor.take_post_exec_entries();
-    let events = executor.take_refund_events_by_tx();
-    // The oracle lists the empty attribution of every transaction in every mode, `op-evm2` only
-    // the attributions of a producer.
-    let events = if producing {
-        events.iter().map(|events| events.iter().map(oracle_event).collect()).collect()
-    } else {
-        assert!(events.iter().all(Vec::is_empty), "the oracle attributes refunds it never grants");
-        Vec::new()
-    };
     let output = if case.finish {
         match executor.finish() {
             Ok((evm, result)) => {
@@ -1005,7 +929,7 @@ pub fn run_oracle_with<F: PostExecRefundPolicyFactory>(case: &BlockCase, factory
         drop(executor);
         Ok(oracle_output(receipts, gas_used, blob_gas_used, Requests::default(), &mut db))
     };
-    Run { pre_execution, txs, produced, events, output: Some(output) }
+    Run { pre_execution, txs, produced, output: Some(output) }
 }
 
 /// Runs `case` on the reference executor, with the refunds of its mode.
@@ -1098,17 +1022,6 @@ fn new_failure(err: &NewError) -> Failure {
         NewError::Internal(error) => FailureKind::Other(error.to_string()),
     };
     Failure { kind, invalid_payload: op_evm2::is_invalid_payload_error(err) }
-}
-
-fn new_event(event: &NewEvent) -> Event {
-    Event {
-        claiming_tx_index: event.claiming_tx_index,
-        kind: event_kind(event.kind),
-        amount: event.amount,
-        address: event.address,
-        slot: event.slot,
-        first_warmed_by_tx_index: event.first_warmed_by_tx_index,
-    }
 }
 
 const fn new_info(info: &Evm2AccountInfo) -> Info {
@@ -1251,13 +1164,7 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
     }
     .map_err(|err| new_failure(&err));
     if pre_execution.is_err() {
-        return Run {
-            pre_execution,
-            txs: Vec::new(),
-            produced: Vec::new(),
-            events: Vec::new(),
-            output: None,
-        };
+        return Run { pre_execution, txs: Vec::new(), produced: Vec::new(), output: None };
     }
 
     let mut txs = Vec::new();
@@ -1307,7 +1214,6 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
                 beneficiary: adjustment.beneficiary_balance_delta,
                 base_fee: adjustment.base_fee_balance_delta,
                 operator_fee: adjustment.operator_fee_balance_delta,
-                events: adjustment.refund_events.iter().map(new_event).collect(),
             }),
             pending: {
                 let pending = &result.result().result;
@@ -1326,11 +1232,6 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
     }
 
     let produced = executor.take_post_exec_entries();
-    let events = executor
-        .take_refund_events_by_tx()
-        .iter()
-        .map(|events| events.iter().map(new_event).collect())
-        .collect();
     let output = if case.finish {
         executor
             .finish()
@@ -1351,7 +1252,7 @@ fn run_new_on(case: &BlockCase, mut executor: op_evm2::OpBlockExecutor<'static>)
         let bundle = executor.into_state();
         Ok(new_output(&receipts, gas_used, blob_gas_used, Requests::default(), &bundle))
     };
-    Run { pre_execution, txs, produced, events, output: Some(output) }
+    Run { pre_execution, txs, produced, output: Some(output) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1436,12 +1337,6 @@ pub fn diff(new: &Run, oracle: &Run) -> Vec<String> {
         out.push(format!(
             "produced entries:\n    new    {:?}\n    oracle {:?}",
             new.produced, oracle.produced
-        ));
-    }
-    if new.events != oracle.events {
-        out.push(format!(
-            "refund events:\n    new    {:?}\n    oracle {:?}",
-            new.events, oracle.events
         ));
     }
     match (&new.output, &oracle.output) {

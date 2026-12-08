@@ -1263,8 +1263,8 @@ fn verify_produced(case: &BlockCase, producer: &Run) {
 
 /// A producer takes, clips or discards the refunds of its source like the reference: it
 /// discards the refund of a deposit and one above the gas spent, and clips one above the net
-/// saving under the EIP-3529 cap and the EIP-7623 floor. Its entries, refund events and block
-/// match, and a verifier of either producer's block accepts it.
+/// saving under the EIP-3529 cap and the EIP-7623 floor. Its entries and block match, and a
+/// verifier of either producer's block accepts it.
 #[test]
 fn produced_refunds_match_and_verify() {
     let cases = PRODUCE_FORKS.map(|fork| {
@@ -1875,7 +1875,7 @@ fn executed_mut(run: &mut Run, index: usize) -> &mut block::TxInfo {
 #[test]
 fn comparison_reports_every_difference() {
     type Perturbation = (&'static str, fn(&mut Run));
-    let perturbations: [Perturbation; 17] = [
+    let perturbations: [Perturbation; 16] = [
         ("pre-execution", |run| {
             run.pre_execution =
                 Err(Failure { kind: FailureKind::BlockGasExceeded, invalid_payload: true });
@@ -1894,7 +1894,6 @@ fn comparison_reports_every_difference() {
             });
         }),
         ("produced", |run| run.produced.push(SDMGasEntry { index: 1, gas_refund: 1 })),
-        ("events", |run| run.events.push(Vec::new())),
         ("receipts", |run| output_mut(run).receipts.swap(1, 2)),
         ("receipts root", |run| output_mut(run).receipts_root = B256::ZERO),
         ("gas used", |run| output_mut(run).gas_used += 1),

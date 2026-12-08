@@ -31,7 +31,6 @@ fn producer_without_an_observer_refunds_nothing() {
     }
 
     assert!(executor.post_exec_entries().is_empty());
-    assert_eq!(executor.take_refund_events_by_tx(), [vec![], vec![]]);
     let output = executor.finish().unwrap();
     assert_eq!(output.result, plain.result);
     assert_eq!(output.state, plain.state);
@@ -54,9 +53,6 @@ fn produced_block_verifies() {
     // The deposit gets no refund, whatever the observer proposes.
     let entries = producer.take_post_exec_entries();
     assert_eq!(entries, [entry(1, REFUND), entry(2, REFUND)]);
-    let events = producer.take_refund_events_by_tx();
-    assert_eq!(events.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1]);
-    assert_eq!(events[2][0].claiming_tx_index, 2);
     producer.execute_transaction(&post_exec(entries.clone())).unwrap();
     let produced = producer.finish().unwrap();
 
@@ -87,8 +83,8 @@ fn produced_block_verifies() {
     assert_eq!(produced.state, verified.state);
 }
 
-/// The observer's refund is a proposal: one above the gas that it saves is clipped, and the
-/// reason is reported with the result.
+/// The observer's refund is a proposal: a deposit gets none, one above the gas spent is
+/// discarded and one above the gas that it saves is clipped.
 #[test]
 fn producer_contains_the_refund_of_its_observer() {
     let (observer, _) = TestObserver::new(Proposal::Fixed(u64::MAX));
@@ -97,14 +93,13 @@ fn producer_contains_the_refund_of_its_observer() {
     producer.apply_pre_execution_changes().unwrap();
 
     let deposit = producer.execute_transaction_without_commit(&deposit()).unwrap();
-    assert_eq!(deposit.refund_correction(), Some(RefundCorrection::IneligibleTransaction));
     assert_eq!(deposit.canonical_gas_used(), deposit.evm_gas_used());
-    assert_eq!(deposit.post_exec().map(|deltas| deltas.refund), Some(0));
+    assert!(deposit.post_exec().is_none());
     producer.commit_transaction(deposit).unwrap();
 
     let call = producer.execute_transaction_without_commit(&call(0)).unwrap();
-    assert_eq!(call.refund_correction(), Some(RefundCorrection::ExceedsGasSpent));
     assert_eq!(call.canonical_gas_used(), call.evm_gas_used());
+    assert!(call.post_exec().is_none());
     producer.commit_transaction(call).unwrap();
 
     assert!(producer.post_exec_entries().is_empty());
@@ -114,8 +109,8 @@ fn producer_contains_the_refund_of_its_observer() {
     let (mut producer, _) = observing(&block, jovian_db(0), Proposal::Fixed(7));
     let transfer = legacy_call(0, Address::repeat_byte(0x33), 50_000, 0);
     let transfer = producer.execute_transaction_without_commit(&transfer).unwrap();
-    assert_eq!(transfer.refund_correction(), Some(RefundCorrection::ExceedsNetSaving));
     assert_eq!(transfer.canonical_gas_used(), transfer.evm_gas_used());
+    assert!(transfer.post_exec().is_none());
 }
 
 /// An inspector of the caller keeps observing while the refund observer is active, comes back

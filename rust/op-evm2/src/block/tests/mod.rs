@@ -7,7 +7,7 @@ use crate::{
         ECOTONE_L1_FEE_SCALARS_SLOT, L1_BASE_FEE_SLOT, OPERATOR_FEE_SCALARS_SLOT,
     },
     op_precompiles,
-    post_exec::RevertToCheckpointError,
+    post_exec::{PostExecAdjustment, RevertToCheckpointError},
     test_utils::hardforks,
     transaction::estimate_tx_compressed_size,
 };
@@ -594,12 +594,12 @@ impl RefundObserver for TestObserver {
         }
     }
 
-    fn finish_tx(&mut self) -> PostExecExecutedTx {
+    fn finish_tx(&mut self) -> u64 {
         let mut observed = self.observed.borrow_mut();
         observed.finished += 1;
         observed.block_finished += 1;
         let tx = self.tx.take().expect("a transaction began");
-        let refund_total = match self.proposal {
+        match self.proposal {
             Proposal::Fixed(refund) => refund,
             Proposal::ByKind { user, deposit } => match tx.kind {
                 PostExecTxKind::Normal => user,
@@ -608,19 +608,7 @@ impl RefundObserver for TestObserver {
             },
             Proposal::Hooks => self.hooks,
             Proposal::Finished => observed.block_finished,
-        };
-        let refund_events = match self.proposal {
-            Proposal::Fixed(refund) if refund > 0 => vec![PostExecRefundEvent {
-                claiming_tx_index: tx.tx_index,
-                kind: crate::post_exec::PostExecRefundKind::WarmSload,
-                amount: refund,
-                address: CONTRACT,
-                slot: Some(B256::ZERO),
-                first_warmed_by_tx_index: 0,
-            }],
-            _ => Vec::new(),
-        };
-        PostExecExecutedTx { refund_total, refund_events }
+        }
     }
 
     fn checkpoint(&mut self) {

@@ -1,6 +1,6 @@
 //! Contains the post-execution refund state of a block in execution, and the containment of
 //! the refunds that a [`RefundObserver`](super::RefundObserver) proposes.
-use super::{PostExecMode, RefundCorrection};
+use super::PostExecMode;
 use crate::OpTxResult;
 use alloc::{format, string::String, vec::Vec};
 use op_alloy_consensus::{PostExecPayload, SDMGasEntry};
@@ -17,30 +17,23 @@ fn gas_used_with_spend_discount(gas: &OpTxResult, discount: u64, max_refund_quot
 }
 
 /// Contains a refund that a [`RefundObserver`](super::RefundObserver) proposes for a transaction
-/// with the result `gas`. Returns the refund to apply, and the correction if it is not the proposed
-/// one.
+/// with the result `gas`, and returns the refund to apply: none for a deposit and for a refund
+/// above the gas spent, and at most the gas that the refund saves otherwise.
 pub(crate) fn sanitize_producer_refund(
     refund: u64,
     gas: &OpTxResult,
     max_refund_quotient: u64,
     is_deposit: bool,
-) -> (u64, Option<RefundCorrection>) {
-    if is_deposit && refund > 0 {
-        return (0, Some(RefundCorrection::IneligibleTransaction));
-    }
-    if refund > gas.total_gas_spent {
-        return (0, Some(RefundCorrection::ExceedsGasSpent));
+) -> u64 {
+    if is_deposit || refund > gas.total_gas_spent {
+        return 0;
     }
     let net_saving = gas.tx_gas_used().saturating_sub(gas_used_with_spend_discount(
         gas,
         refund,
         max_refund_quotient,
     ));
-    if refund > net_saving {
-        (net_saving, Some(RefundCorrection::ExceedsNetSaving))
-    } else {
-        (refund, None)
-    }
+    refund.min(net_saving)
 }
 
 /// Checks the refund entries of a payload to verify: there is one, each refunds gas, and their
@@ -385,36 +378,24 @@ mod tests {
     /// A refund within the gas it saves passes unchanged.
     #[test]
     fn refund_within_its_net_saving_is_kept() {
-        assert_eq!(
-            sanitize_producer_refund(2_000, &result(50_000, 0, 21_000), 5, false),
-            (2_000, None)
-        );
-        assert_eq!(sanitize_producer_refund(0, &result(50_000, 0, 21_000), 5, true), (0, None));
+        assert_eq!(sanitize_producer_refund(2_000, &result(50_000, 0, 21_000), 5, false), 2_000);
+        assert_eq!(sanitize_producer_refund(0, &result(50_000, 0, 21_000), 5, true), 0);
     }
 
     #[test]
     fn refund_of_a_deposit_is_discarded() {
-        assert_eq!(
-            sanitize_producer_refund(1, &result(50_000, 0, 0), 5, true),
-            (0, Some(RefundCorrection::IneligibleTransaction))
-        );
+        assert_eq!(sanitize_producer_refund(1, &result(50_000, 0, 0), 5, true), 0);
     }
 
     #[test]
     fn refund_above_the_gas_spent_is_discarded() {
-        assert_eq!(
-            sanitize_producer_refund(50_001, &result(50_000, 0, 0), 5, false),
-            (0, Some(RefundCorrection::ExceedsGasSpent))
-        );
+        assert_eq!(sanitize_producer_refund(50_001, &result(50_000, 0, 0), 5, false), 0);
     }
 
     /// The calldata floor bounds the saving: gas below the floor cannot be refunded.
     #[test]
     fn refund_is_clipped_to_the_calldata_floor() {
-        assert_eq!(
-            sanitize_producer_refund(10_000, &result(50_000, 0, 45_000), 5, false),
-            (5_000, Some(RefundCorrection::ExceedsNetSaving))
-        );
+        assert_eq!(sanitize_producer_refund(10_000, &result(50_000, 0, 45_000), 5, false), 5_000);
     }
 
     /// A lower spend lowers the EIP-3529 cap of the execution refund, so a refund saves less
@@ -423,60 +404,29 @@ mod tests {
     fn refund_is_clipped_to_the_saving_under_the_refund_cap() {
         // Spent 50_000 with the execution refund at its cap of 10_000: 40_000 used. Spending
         // 10_000 less caps the execution refund at 8_000: 32_000 used, 8_000 saved.
-        assert_eq!(
-            sanitize_producer_refund(10_000, &result(50_000, 10_000, 0), 5, false),
-            (8_000, Some(RefundCorrection::ExceedsNetSaving))
-        );
+        assert_eq!(sanitize_producer_refund(10_000, &result(50_000, 10_000, 0), 5, false), 8_000);
     }
 
     /// The refund that a producer applies is the gas that its discount saves after the EIP-3529
     /// refund cap and the EIP-7623 floor, and nothing for a refund above the gas spent.
     #[rstest]
-    #[case::whole_spend(result(42, 0, 0), 42, (42, None))]
-    #[case::cap_does_not_bind(result(100_000, 1_000, 0), 50_000, (50_000, None))]
+    #[case::whole_spend(result(42, 0, 0), 42, 42)]
+    #[case::cap_does_not_bind(result(100_000, 1_000, 0), 50_000, 50_000)]
     // Without the discount: 131_655 spent, refund capped at 26_331, 105_324 used.
-    #[case::cap_binds(
-        result(331_655, 66_331, 0),
-        200_000,
-        (160_000, Some(RefundCorrection::ExceedsNetSaving))
-    )]
+    #[case::cap_binds(result(331_655, 66_331, 0), 200_000, 160_000)]
     // The raw refund of 40_000 is paid in full with the discount and capped at 26_331 without.
-    #[case::cap_binds_only_without_the_discount(
-        result(331_655, 40_000, 0),
-        200_000,
-        (186_331, Some(RefundCorrection::ExceedsNetSaving))
-    )]
-    #[case::floor_binds_with_and_without(
-        result(50_000, 0, 60_000),
-        20_000,
-        (0, Some(RefundCorrection::ExceedsNetSaving))
-    )]
-    #[case::floor_absorbs_part(
-        result(80_000, 0, 60_000),
-        30_000,
-        (20_000, Some(RefundCorrection::ExceedsNetSaving))
-    )]
+    #[case::cap_binds_only_without_the_discount(result(331_655, 40_000, 0), 200_000, 186_331)]
+    #[case::floor_binds_with_and_without(result(50_000, 0, 60_000), 20_000, 0)]
+    #[case::floor_absorbs_part(result(80_000, 0, 60_000), 30_000, 20_000)]
     // A capped native refund leaves 200_000 used, below the discount. Without the discount:
     // 40_000 spent, refund capped at 8_000, 32_000 used.
-    #[case::above_the_gas_used(
-        result(250_000, 50_000, 21_000),
-        210_000,
-        (168_000, Some(RefundCorrection::ExceedsNetSaving))
-    )]
-    #[case::equal_to_the_gas_spent(
-        result(250_000, 50_000, 21_000),
-        250_000,
-        (179_000, Some(RefundCorrection::ExceedsNetSaving))
-    )]
-    #[case::above_the_gas_spent(
-        result(250_000, 50_000, 21_000),
-        250_001,
-        (0, Some(RefundCorrection::ExceedsGasSpent))
-    )]
+    #[case::above_the_gas_used(result(250_000, 50_000, 21_000), 210_000, 168_000)]
+    #[case::equal_to_the_gas_spent(result(250_000, 50_000, 21_000), 250_000, 179_000)]
+    #[case::above_the_gas_spent(result(250_000, 50_000, 21_000), 250_001, 0)]
     fn producer_refund_is_its_net_saving(
         #[case] gas: OpTxResult,
         #[case] refund: u64,
-        #[case] expected: (u64, Option<RefundCorrection>),
+        #[case] expected: u64,
     ) {
         assert_eq!(sanitize_producer_refund(refund, &gas, 5, false), expected);
     }
@@ -486,26 +436,5 @@ mod tests {
         assert_eq!(result(331_655, 66_331, 0).tx_gas_used(), 265_324);
         assert_eq!(result(50_000, 0, 60_000).tx_gas_used(), 60_000);
         assert_eq!(result(250_000, 50_000, 21_000).tx_gas_used(), 200_000);
-    }
-
-    /// Each kind of faulty proposal is reported with the reason that metrics label it with.
-    #[test]
-    fn faulty_refunds_are_reported_by_reason() {
-        let gas = result(42, 0, 0);
-        let floor_bound = result(50_000, 0, 60_000);
-        let corrections = [
-            sanitize_producer_refund(u64::MAX, &gas, 5, false),
-            sanitize_producer_refund(1, &gas, 5, true),
-            sanitize_producer_refund(1, &floor_bound, 5, false),
-        ]
-        .map(|(refund, correction)| {
-            assert_eq!(refund, 0);
-            correction.expect("a correction").as_str()
-        });
-
-        assert_eq!(
-            corrections,
-            ["exceeds_gas_spent", "ineligible_transaction", "exceeds_net_saving"]
-        );
     }
 }
