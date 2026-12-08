@@ -160,6 +160,40 @@ func TestMultiNodeInvalidMessageReplacesBlock(gt *testing.T) {
 	logHeads(t, "denied block posted again", chainB.CLs())
 }
 
+// TestMultiNodeFollowerRestartAfterDenial checks that a follower restarted after lokahi denied a
+// block of its chain syncs again. It starts without a finalized head, so below every block lokahi
+// ever denied on its chain, and its sync still starts from a gossiped block.
+func TestMultiNodeFollowerRestartAfterDenial(gt *testing.T) {
+	t := devtest.SerialT(gt)
+	sys := presets.NewTwoL2LokahiMultiNode(t)
+	chainB := &sys.ChainB
+
+	alice := sys.FunderA.NewFundedEOA(eth.OneEther)
+	bob := sys.FunderB.NewFundedEOA(eth.OneEther)
+	eventLoggerA := alice.DeployEventLogger()
+	sys.L2B.CatchUpTo(sys.L2A)
+	sys.L2A.CatchUpTo(sys.L2B)
+	initMsg := alice.SendRandomInitMessage(rand.New(rand.NewSource(4321)), eventLoggerA, 2, 10)
+	sys.L2B.WaitForBlock()
+	execMsg := bob.SendInvalidExecMessage(initMsg)
+	denied := execMsg.BlockID()
+	replacement := awaitReplaced(t, chainB.FollowerEL, denied, 3*time.Minute)
+	chainB.Follower.Reached(safety.CrossSafe, denied.Number+1, 120)
+	t.Require().Contains(deniedBlocks(t, sys.Lokahi, chainB.Follower), denied, "lokahi must still report the denial")
+
+	before := chainB.Follower.SyncStatus()
+	t.Logger().Info("Restarting chain B's follower", "denied", denied, "unsafe", before.UnsafeL2.Number,
+		"safe", before.SafeL2.Number, "finalized", before.FinalizedL2.Number)
+	chainB.Follower.Stop()
+	chainB.Follower.Start()
+
+	awaitReset(t, chainB.Follower, before.UnsafeL2.Number, 2*time.Minute)
+	chainB.Follower.Reached(safety.CrossSafe, before.SafeL2.Number+3, 180)
+	assertReplacement(t, chainB.FollowerEL, denied, replacement, execMsg.TxHash())
+	assertSafeHeadsAgree(t, sys.Lokahi, chainB)
+	logHeads(t, "follower restarted", chainB.CLs())
+}
+
 // awaitFollowsGossip waits until follower's unsafe head is a block of the sequencer's chain above
 // follower's local-safe head, and at most two blocks behind the sequencer's unsafe head: a block
 // the follower has from gossip, not from deriving it.

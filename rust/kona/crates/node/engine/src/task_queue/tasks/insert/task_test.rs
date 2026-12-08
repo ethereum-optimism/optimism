@@ -127,6 +127,29 @@ async fn unsafe_payload_at_or_below_local_safe_is_dropped(#[case] local_safe: u6
     l2.assert_finished();
 }
 
+/// From a start until its first reset the engine has no finalized head, and only an imported
+/// unsafe payload leads to that reset. So a denial holds off no unsafe payload yet, however high
+/// the denied block is.
+#[tokio::test]
+async fn unsafe_payload_is_imported_before_finality_is_established() {
+    let (_, cfg, payload) = chain();
+    let (client, l1, l2) = test_engine_client(cfg.clone());
+    let valid = || PayloadStatus::from_status(PayloadStatusEnum::Valid);
+    l2.expect("engine_newPayloadV2", valid());
+    l2.expect("engine_forkchoiceUpdatedV3", ForkchoiceUpdated::new(valid()));
+    let mut state = TestEngineStateBuilder::new().build();
+    let task = InsertTask::new(Arc::new(client), cfg, payload, false, Arc::new(NoopBlockSink))
+        .with_denied_blocks(DeniedBlocks::applied(vec![BlockNumHash {
+            number: 8,
+            hash: B256::repeat_byte(0xde),
+        }]));
+
+    assert_eq!(task.execute(&mut state).await.unwrap().block_info.number, UNSAFE + 1);
+    assert!(state.el_sync_finished);
+    l1.assert_finished();
+    l2.assert_finished();
+}
+
 /// A verifier that has not answered yet holds off no unsafe payload.
 #[tokio::test]
 async fn unsafe_payload_is_imported_before_the_verifier_answers() {

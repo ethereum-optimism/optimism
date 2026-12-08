@@ -53,7 +53,8 @@ impl InsertTask {
     /// Holds off the import of an unsafe payload while `denied` has a block above the finalized
     /// head, as op-node gates unsafe payloads on its super authority's deny list: until finality
     /// passes the highest denied block, an unsafe payload could bring back the denied chain, and
-    /// derivation alone moves the chain. A verifier that has not answered yet holds off nothing.
+    /// derivation alone moves the chain. A verifier that has not answered yet holds off nothing,
+    /// and neither does a denial while the engine has not established its finalized head.
     pub fn with_denied_blocks(self, denied: DeniedBlocks) -> Self {
         Self { denied, ..self }
     }
@@ -79,11 +80,16 @@ impl ExecutableEngineTask for InsertTask {
             if self.denied.ensure_known(self.payload.timestamp()).is_err() {
                 debug!(target: "engine", "The denied blocks are not known yet; importing the unsafe payload");
             }
-            let finalized = state.sync_state.finalized_head().block_info.number;
-            if let Some(highest_denied) = self.denied.highest() &&
-                highest_denied > finalized
+            // From a start until the first reset there is no finalized head to compare with, and
+            // only an imported unsafe payload leads to that reset.
+            if let Some(finalized) = state.sync_state.established_finalized_head() &&
+                let Some(highest_denied) = self.denied.highest() &&
+                highest_denied > finalized.number
             {
-                return Err(InsertTaskError::DeniedChainRecovery { highest_denied, finalized });
+                return Err(InsertTaskError::DeniedChainRecovery {
+                    highest_denied,
+                    finalized: finalized.number,
+                });
             }
         }
         insert_payload(
