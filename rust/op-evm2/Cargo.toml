@@ -25,6 +25,7 @@ alloy-primitives.workspace = true
 
 # op-alloy
 op-alloy-consensus.workspace = true
+op-alloy-flz.workspace = true
 
 # misc
 once_cell = { workspace = true, features = ["alloc", "race"] }

@@ -10004,6 +10004,7 @@ dependencies = [
  "evm2",
  "once_cell",
  "op-alloy-consensus",
+ "op-alloy-flz",
  "op-revm",
  "proptest",
  "revm",

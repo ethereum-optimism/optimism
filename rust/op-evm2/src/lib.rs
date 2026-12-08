@@ -19,7 +19,6 @@ extern crate alloc;
 
 pub mod constants;
 mod evm;
-mod fast_lz;
 pub mod handler;
 pub mod l1block;
 pub mod precompiles;
