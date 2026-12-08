@@ -166,11 +166,13 @@ pub(super) fn execute<X: AsOpTx>(
         result.total_gas_spent =
             if tx.is_system_transaction && result.status { 0 } else { tx.gas_limit };
     }
+    result.ext.deposit_nonce = Some(sender_nonce);
     Ok(result)
 }
 
 /// Ends a deposit as a failed deposit: applies the mint and bumps the sender's nonce, on a state
-/// that holds no change of the deposit.
+/// that holds no change of the deposit, so that the nonce it reports is the sender's nonce before
+/// the deposit.
 ///
 /// <https://specs.optimism.io/protocol/deposits.html#execution>
 fn failed_deposit<X: AsOpTx>(
@@ -184,6 +186,7 @@ fn failed_deposit<X: AsOpTx>(
     let gas_used = if is_regolith(host) || !tx.is_system_transaction { tx.gas_limit } else { 0 };
 
     let mut sender = host.state_mut().account(&caller)?;
+    let deposit_nonce = sender.nonce();
     sender.bump_nonce();
     let balance = sender.balance().saturating_add(tx.mint);
     sender.set_balance(balance);
@@ -191,11 +194,126 @@ fn failed_deposit<X: AsOpTx>(
         status: false,
         total_gas_spent: gas_used,
         stop,
-        ext: OpTxResultExt { failed_deposit: Some(failure), ..Default::default() },
+        ext: OpTxResultExt {
+            failed_deposit: Some(failure),
+            deposit_nonce: Some(deposit_nonce),
+            ..Default::default()
+        },
         ..Default::default()
     })
 }
 
 const fn is_regolith<X: AsOpTx>(host: &OpEvm<'_, X>) -> bool {
     host.config_spec_id().is_enabled_in(OpSpecId::REGOLITH)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DepositFailure, OpEvmTypes, OpSpecId, OpTx, OpTxResult, OpVersion};
+    use alloy_consensus::transaction::Recovered;
+    use alloy_primitives::{Address, Bytes, TxKind, U256, bytes};
+    use evm2::{AccountInfo, bytecode::Bytecode, env::BlockEnv, evm::InMemoryDB};
+    use op_alloy_consensus::TxDeposit;
+    use rstest::rstest;
+
+    const SENDER: Address = Address::repeat_byte(0x11);
+    const TARGET: Address = Address::repeat_byte(0x22);
+
+    /// Executes `tx` from [`SENDER`] on `spec`, with the sender at `sender_nonce`, or absent for
+    /// `None`, and [`TARGET`] holding `target_code`.
+    fn execute(
+        spec: OpSpecId,
+        sender_nonce: Option<u64>,
+        target_code: Bytes,
+        tx: TxDeposit,
+    ) -> OpTxResult {
+        let mut db = InMemoryDB::default();
+        if let Some(nonce) = sender_nonce {
+            db.insert_account_info(&SENDER, AccountInfo { nonce, ..Default::default() });
+        }
+        let code = Bytecode::new_raw(target_code);
+        db.insert_account_info(
+            &TARGET,
+            AccountInfo { code_hash: code.hash_slow(), code: Some(code), ..Default::default() },
+        );
+        let block =
+            BlockEnv::<OpEvmTypes> { gas_limit: U256::from(30_000_000), ..Default::default() };
+        let mut evm =
+            crate::op_evm(OpVersion::new(spec, 10), block, &mut db, crate::op_precompiles);
+        let tx = TxDeposit { from: SENDER, ..tx };
+        evm.transact(&Recovered::new_unchecked(OpTx::from(tx), SENDER)).unwrap().commit()
+    }
+
+    fn call(gas_limit: u64) -> TxDeposit {
+        TxDeposit { to: TxKind::Call(TARGET), gas_limit, ..Default::default() }
+    }
+
+    /// Every deposit reports the sender's nonce before it, whether it executes, reverts or fails
+    /// before or during execution, and whether the sender exists or not.
+    #[rstest]
+    #[case::success(OpSpecId::REGOLITH, Bytes::new(), call(100_000), true, None)]
+    #[case::success_before_regolith(OpSpecId::BEDROCK, Bytes::new(), call(100_000), true, None)]
+    #[case::creation(
+        OpSpecId::REGOLITH,
+        Bytes::new(),
+        TxDeposit { to: TxKind::Create, gas_limit: 100_000, ..Default::default() },
+        true,
+        None
+    )]
+    #[case::revert(OpSpecId::REGOLITH, bytes!("60006000fd"), call(100_000), false, None)]
+    #[case::system_tx_before_regolith(
+        OpSpecId::BEDROCK,
+        Bytes::new(),
+        TxDeposit { is_system_transaction: true, ..call(100_000) },
+        true,
+        None
+    )]
+    #[case::system_tx_post_regolith(
+        OpSpecId::REGOLITH,
+        Bytes::new(),
+        TxDeposit { is_system_transaction: true, ..call(100_000) },
+        false,
+        Some(DepositFailure::SystemTxPostRegolith)
+    )]
+    #[case::gas_limit_too_low(
+        OpSpecId::REGOLITH,
+        Bytes::new(),
+        call(20_000),
+        false,
+        Some(DepositFailure::GasLimitTooLow)
+    )]
+    #[case::halted(
+        OpSpecId::REGOLITH,
+        bytes!("fe"),
+        call(100_000),
+        false,
+        Some(DepositFailure::Halted)
+    )]
+    // The sender cannot fund the value, so the creation leaves the nonce as it is before it halts.
+    #[case::unfunded_creation(
+        OpSpecId::REGOLITH,
+        Bytes::new(),
+        TxDeposit {
+            to: TxKind::Create,
+            value: U256::from(1),
+            gas_limit: 100_000,
+            ..Default::default()
+        },
+        false,
+        Some(DepositFailure::Halted)
+    )]
+    fn deposit_reports_the_nonce_before_it(
+        #[case] spec: OpSpecId,
+        #[case] target_code: Bytes,
+        #[case] tx: TxDeposit,
+        #[case] status: bool,
+        #[case] failure: Option<DepositFailure>,
+        #[values(None, Some(0), Some(5))] sender_nonce: Option<u64>,
+    ) {
+        let result = execute(spec, sender_nonce, target_code, tx);
+
+        assert_eq!(result.status, status, "{result:?}");
+        assert_eq!(result.ext.failed_deposit, failure);
+        assert_eq!(result.ext.deposit_nonce, Some(sender_nonce.unwrap_or_default()));
+    }
 }

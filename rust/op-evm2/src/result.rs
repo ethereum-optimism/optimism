@@ -14,6 +14,9 @@ pub struct OpTxResultExt {
     /// did not execute: a consumer must read this field to tell a failed deposit from a
     /// transaction that halted.
     pub failed_deposit: Option<DepositFailure>,
+    /// The sender's nonce before the transaction, if the transaction is a deposit. A sender that
+    /// does not exist has the nonce zero.
+    pub deposit_nonce: Option<u64>,
     /// The L1 data fee credited to the L1 fee vault.
     pub l1_fee: U256,
     /// The operator fee credited to the operator fee vault.
