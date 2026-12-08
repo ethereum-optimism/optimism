@@ -26,7 +26,6 @@ alloy-primitives.workspace = true
 # op-alloy
 alloy-op-hardforks.workspace = true
 op-alloy-consensus.workspace = true
-op-alloy-rpc-types-engine = { workspace = true, optional = true }
 
 # misc
 once_cell = { workspace = true, features = ["alloc", "race"] }
@@ -72,13 +71,9 @@ std = [
 	"alloy-eips/std",
 	"alloy-primitives/std",
 	"op-alloy-consensus/std",
-	"op-alloy-rpc-types-engine?/std",
 	"once_cell/std",
 	"thiserror/std",
 ]
-
-# The EVM environment of an engine API payload.
-engine = ["dep:op-alloy-rpc-types-engine"]
 
 # Native crypto backends, see the features of the same name in `evm2`.
 secp256k1 = ["evm2/secp256k1"]

@@ -90,30 +90,10 @@ impl OpEvmEnv {
         Self::new(block, chain_spec, chain_id)
     }
 
-    /// Returns the EVM environment of the block of `payload`. A base fee above `u64::MAX` is
-    /// `u64::MAX`. See [`Self::for_block`].
-    #[cfg(feature = "engine")]
-    pub fn for_payload(
-        payload: &op_alloy_rpc_types_engine::OpExecutionPayload,
-        chain_spec: impl OpHardforks,
-        chain_id: u64,
-    ) -> Self {
-        let v1 = payload.as_v1();
-        let block = BlockEnv::<OpEvmTypes> {
-            number: U256::from(v1.block_number),
-            beneficiary: v1.fee_recipient,
-            timestamp: U256::from(v1.timestamp),
-            gas_limit: U256::from(v1.gas_limit),
-            basefee: U256::from(v1.base_fee_per_gas.saturating_to::<u64>()),
-            prevrandao: v1.prev_randao.into(),
-            ..Default::default()
-        };
-        Self::new(block, chain_spec, chain_id)
-    }
-
     /// Returns the environment of `block` with the spec that `chain_spec` activates at its
-    /// timestamp, and the fields that every OP block has in common.
-    fn new(block: BlockEnv<OpEvmTypes>, chain_spec: impl OpHardforks, chain_id: u64) -> Self {
+    /// timestamp. The fields that every OP block has in common replace those of `block`: the
+    /// difficulty is zero, and the blob base fee is 1 from Ecotone and zero before.
+    pub fn new(block: BlockEnv<OpEvmTypes>, chain_spec: impl OpHardforks, chain_id: u64) -> Self {
         let spec = spec_by_timestamp_after_bedrock(chain_spec, block.timestamp.saturating_to());
         // OP Stack blocks carry no blobs, so `BLOBBASEFEE` is 1 from Ecotone on, whatever the blob
         // fields of the header hold.
@@ -371,75 +351,5 @@ mod tests {
         assert_eq!(evm.config_spec_id(), OpSpecId::ISTHMUS);
         assert_eq!(evm.version().chain_id, 10);
         assert_eq!(evm.block().number, U256::from(7));
-    }
-}
-
-/// The environment of a payload against the environment of the block it converts to.
-#[cfg(all(test, feature = "engine"))]
-mod payload_tests {
-    use super::*;
-    use crate::test_utils::hardforks;
-    use alloy_consensus::{Block, BlockBody, Header};
-    use alloy_op_hardforks::OpHardfork;
-    use op_alloy_consensus::OpTxEnvelope;
-    use op_alloy_rpc_types_engine::OpExecutionPayload;
-
-    fn payload(header: Header) -> OpExecutionPayload {
-        let block: Block<OpTxEnvelope> = Block { header, body: BlockBody::default() };
-        OpExecutionPayload::from_block_unchecked(B256::ZERO, &block).0
-    }
-
-    #[test]
-    fn payload_environment_is_the_environment_of_its_block() {
-        let header = Header {
-            beneficiary: Address::repeat_byte(0x22),
-            number: 42,
-            timestamp: 1_234,
-            mix_hash: B256::repeat_byte(0x11),
-            difficulty: U256::from(123),
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(1_000_000_000),
-            ..Default::default()
-        };
-        for fork in [OpHardfork::Bedrock, OpHardfork::Canyon, OpHardfork::Ecotone] {
-            let chain_spec = hardforks(fork, &[]);
-
-            let from_payload = OpEvmEnv::for_payload(&payload(header.clone()), &chain_spec, 10);
-
-            let from_block = OpEvmEnv::for_block(&header, &chain_spec, 10);
-            assert_eq!(from_payload.spec(), from_block.spec());
-            assert_eq!(
-                from_payload.version.version().chain_id,
-                from_block.version.version().chain_id
-            );
-            assert_eq!(from_payload.block, from_block.block);
-        }
-    }
-
-    /// A base fee above `u64::MAX` saturates, the randomness is the payload's and the difficulty
-    /// zero, and the blob base fee is pinned from Ecotone.
-    #[test]
-    fn payload_environment_saturates_the_base_fee() {
-        let prev_randao = B256::repeat_byte(0x11);
-        let mut payload = payload(Header {
-            beneficiary: Address::repeat_byte(0x22),
-            number: 42,
-            timestamp: 1_234,
-            mix_hash: prev_randao,
-            difficulty: U256::from(123),
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(1_000_000_000),
-            ..Default::default()
-        });
-        payload.as_v1_mut().base_fee_per_gas = U256::MAX;
-
-        for (fork, blob_basefee) in [(OpHardfork::Bedrock, 0), (OpHardfork::Ecotone, 1)] {
-            let env = OpEvmEnv::for_payload(&payload, hardforks(fork, &[]), 10);
-
-            assert_eq!(env.block.basefee, U256::from(u64::MAX));
-            assert_eq!(env.block.prevrandao, U256::from_be_bytes(prev_randao.0));
-            assert_eq!(env.block.difficulty, U256::ZERO);
-            assert_eq!(env.block.blob_basefee, U256::from(blob_basefee));
-        }
     }
 }

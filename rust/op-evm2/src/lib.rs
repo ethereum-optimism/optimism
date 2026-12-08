@@ -9,7 +9,6 @@
 //! # Features
 //!
 //! - `std` (default): the standard library. Build with `default-features = false` for `no_std`.
-//! - `engine`: the EVM environment of an engine API payload, `OpEvmEnv::for_payload`.
 //! - The default crypto backends of the precompiles are pure Rust. The native backends of `evm2`
 //!   are opt-in, each under the feature of the same name: `secp256k1`, `blst`, `c-kzg`, `gmp` and
 //!   `p256-aws-lc-rs`, with `portable` for portable builds of `blst` and `c-kzg`. `native-crypto`
