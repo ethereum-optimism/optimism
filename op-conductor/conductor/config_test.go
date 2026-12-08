@@ -15,7 +15,16 @@ import (
 
 func TestNewConfigWithoutRegistry(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		testConductorCLIConfig(t, nil, 1000, time.Second, nil)
+		testConductorCLIConfig(t, nil, 1000, time.Second, "", nil)
+	})
+	t.Run("WebSocket upstream flag", func(t *testing.T) {
+		const upstream = "ws://localhost:9000/ws"
+		testConductorCLIConfig(t, []string{"--websocket.upstream-url", upstream}, 1000, time.Second, upstream, nil)
+	})
+	t.Run("WebSocket upstream environment variable", func(t *testing.T) {
+		const upstream = "ws://localhost:9000/ws"
+		t.Setenv("OP_CONDUCTOR_WEBSOCKET_UPSTREAM_URL", upstream)
+		testConductorCLIConfig(t, nil, 1000, time.Second, upstream, nil)
 	})
 	t.Run("legacy settings", func(t *testing.T) {
 		t.Setenv("OP_CONDUCTOR_NETWORK", "unknown-network")
@@ -27,14 +36,14 @@ func TestNewConfigWithoutRegistry(t *testing.T) {
 			"--override.keep-karst-upgrade-gas=false",
 			"--healthcheck.unsafe-interval", "0",
 			"--raft.election-timeout", "2s",
-		}, 256, 2*time.Second, []string{
+		}, 256, 2*time.Second, "", []string{
 			"network", "rollup.config", "override.canyon",
 			"override.pectrablobschedule", "override.keep-karst-upgrade-gas",
 		})
 	})
 }
 
-func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, electionTimeout time.Duration, deprecated []string) {
+func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, electionTimeout time.Duration, upstreamURL string, deprecated []string) {
 	t.Helper()
 	logger, captured := testlog.CaptureLogger(t, slog.LevelWarn)
 	app := cli.NewApp()
@@ -59,6 +68,7 @@ func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, ele
 		require.NoError(t, cfg.Check())
 		require.Equal(t, cacheSize, cfg.ExecutionHeaderCacheSize)
 		require.Equal(t, electionTimeout, cfg.RaftElectionTimeout)
+		require.Equal(t, upstreamURL, cfg.WebsocketUpstreamURL)
 		return nil
 	}
 	args := []string{
@@ -79,24 +89,6 @@ func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, ele
 	for _, name := range deprecated {
 		require.NotNil(t, captured.FindLog(testlog.NewAttributesFilter("flag", name)))
 	}
-}
-
-func TestConfigCheckRollupBoostAndNextMutuallyExclusive(t *testing.T) {
-	cfg := &Config{
-		ConsensusAddr:                 "127.0.0.1",
-		ConsensusPort:                 9000,
-		RaftServerID:                  "server-1",
-		RaftStorageDir:                "/tmp/op-conductor",
-		NodeRPC:                       "http://node.example",
-		ExecutionRPC:                  "http://exec.example",
-		RollupBoostEnabled:            true,
-		RollupBoostNextEnabled:        true,
-		RollupBoostNextHealthcheckURL: "http://rollupboost.example",
-	}
-
-	err := cfg.Check()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "only one of rollup-boost or rollup-boost next healthchecks can be enabled")
 }
 
 // TestConfigCheck_HTTPBodyLimit tests the HTTP body limit validation in Config.Check()

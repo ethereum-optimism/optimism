@@ -168,7 +168,7 @@ func setupTestServer(t *testing.T) (*Handler, *testEventTracker, *httptest.Serve
 
 	cfg := Config{
 		WebsocketServerPort: 8080,
-		RollupBoostWsURL:    "ws://mock-url",
+		UpstreamURL:         "ws://mock-url",
 	}
 
 	logger := log.New("test", "websocket")

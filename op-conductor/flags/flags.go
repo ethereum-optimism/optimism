@@ -105,29 +105,6 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "EXECUTION_HEADER_CACHE_SIZE"),
 		Value:   DefaultExecutionHeaderCacheSize,
 	}
-	RollupBoostEnabled = &cli.BoolFlag{
-		Name:    "rollup-boost.enabled",
-		Usage:   "Enable the rollup-boost healthcheck that uses HTTP status codes (200/206/503). Healthchecks are performed against execution.rpc + '/healthz' (path appended automatically). Mutually exclusive with rollup-boost.next-enabled.",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "ROLLUP_BOOST_ENABLED"),
-		Value:   false,
-	}
-	RollupBoostHealthcheckTimeout = &cli.DurationFlag{
-		Name:    "rollup-boost.healthcheck-timeout",
-		Usage:   "Timeout for rollup-boost healthchecks (applies to both standard and next)",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "ROLLUP_BOOST_HEALTHCHECK_TIMEOUT"),
-		Value:   5 * time.Second,
-	}
-	RollupBoostNextEnabled = &cli.BoolFlag{
-		Name:    "rollup-boost.next-enabled",
-		Usage:   "Enable rollup-boost healthcheck using JSON response parsing. Requires rollup-boost.next-healthcheck-url. Mutually exclusive with rollup-boost.enabled.",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "ROLLUP_BOOST_NEXT_ENABLED"),
-		Value:   false,
-	}
-	RollupBoostNextHealthcheckURL = &cli.StringFlag{
-		Name:    "rollup-boost.next-healthcheck-url",
-		Usage:   "Full URL including path for the rollup-boost health endpoint (e.g., 'http://localhost:8080/healthz'). Required when rollup-boost.next-enabled is true.",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "ROLLUP_BOOST_NEXT_HEALTHCHECK_URL"),
-	}
 	HealthCheckInterval = &cli.Uint64Flag{
 		Name:    "healthcheck.interval",
 		Usage:   "Interval between health checks",
@@ -167,10 +144,10 @@ var (
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "RPC_ENABLE_PROXY"),
 		Value:   true,
 	}
-	RollupBoostWsURL = &cli.StringFlag{
-		Name:    "rollupboost.ws-url",
-		Usage:   "WebSocket URL for the rollup boost to listen for payload streams.",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "ROLLUPBOOST_WS_URL"),
+	WebsocketUpstreamURL = &cli.StringFlag{
+		Name:    "websocket.upstream-url",
+		Usage:   "Upstream WebSocket URL to read the payload stream from.",
+		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "WEBSOCKET_UPSTREAM_URL"),
 	}
 	WebsocketServerPort = &cli.IntFlag{
 		Name:    "websocket.server-port",
@@ -199,16 +176,6 @@ var (
 		Usage:   "Type of EL P2P check to perform. If not set, the default `net` type will be used corresponding to the `net_peerCount` RPC call.",
 		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "HEALTHCHECK_EXECUTION_P2P_CHECK_API"),
 		Value:   "net",
-	}
-	HealthCheckRollupBoostPartialHealthinessToleranceLimit = &cli.Uint64Flag{
-		Name:    "healthcheck.rollup-boost-partial-healthiness-tolerance-limit",
-		Usage:   "Sets the count of rollup-boost partial healthiness failures to occur before marking op-conducto as unhealthy. Default is 0 with which a single occurrence of rollup-boost partial healthiness is enough to set op-conductor as unhealthy",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "HEALTHCHECK_ROLLUP_BOOST_PARTIAL_HEALTHINESS_TOLERANCE_LIMIT"),
-	}
-	HealthCheckRollupBoostPartialHealthinessToleranceIntervalSeconds = &cli.Uint64Flag{
-		Name:    "healthcheck.rollup-boost-partial-healthiness-tolerance-interval-seconds",
-		Usage:   "The time frame within which rollup-boost partial healthiness tolerance is evaluated",
-		EnvVars: opservice.PrefixEnvVar(EnvVarPrefix, "HEALTHCHECK_ROLLUP_BOOST_PARTIAL_HEALTHINESS_TOLERANCE_INTERVAL_SECONDS"),
 	}
 	// RoundRobinLeaderTransfer enables deterministic round-robin leader transfer.
 	// When enabled, leader transfer will cycle through all voters in sorted order (by ServerID),
@@ -261,18 +228,14 @@ var optionalFlags = []cli.Flag{
 	RaftHeartbeatTimeout,
 	RaftElectionTimeout,
 	RaftLeaderLeaseTimeout,
-	RollupBoostEnabled,
-	RollupBoostHealthcheckTimeout,
-	RollupBoostNextEnabled,
-	RollupBoostNextHealthcheckURL,
 	HealthcheckExecutionP2pEnabled,
 	HealthcheckExecutionP2pMinPeerCount,
 	HealthcheckExecutionP2pRPCUrl,
 	HealthcheckExecutionP2pCheckApi,
-	HealthCheckRollupBoostPartialHealthinessToleranceLimit,
-	HealthCheckRollupBoostPartialHealthinessToleranceIntervalSeconds,
 	RoundRobinLeaderTransfer,
 	HTTPBodyLimitMB,
+	WebsocketUpstreamURL,
+	WebsocketServerPort,
 }
 
 func init() {
@@ -281,8 +244,6 @@ func init() {
 	optionalFlags = append(optionalFlags, opmetrics.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, oppprof.CLIFlags(EnvVarPrefix)...)
 	optionalFlags = append(optionalFlags, deprecatedFlags...)
-	optionalFlags = append(optionalFlags, RollupBoostWsURL)
-	optionalFlags = append(optionalFlags, WebsocketServerPort)
 	Flags = append(Flags, requiredFlags...)
 	Flags = append(Flags, requiredSequencerFlags...)
 	Flags = append(Flags, optionalFlags...)
