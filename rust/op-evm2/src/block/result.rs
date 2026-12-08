@@ -67,10 +67,14 @@ impl<X: AsOpTx> BlockTransactionResult<OpEvmTypes<X>> for OpTransactionResultWit
     /// [`BlockExecutor::commit_transaction`](evm2::block::BlockExecutor::commit_transaction)
     /// commits. The gas that the EVM used is the gas of the result plus its
     /// [`post_exec_refund`](crate::OpTxResultExt::post_exec_refund).
+    ///
+    /// The state changes do not mark an account that the transaction created as created if the
+    /// settlement changed it, as the block's beneficiary. The commit marks it.
     fn result(&self) -> &TxResultWithState<OpEvmTypes<X>> {
         &self.result
     }
 
+    /// Returns the result of [`Self::result`], with the same state changes.
     fn into_result(self) -> TxResultWithState<OpEvmTypes<X>> {
         self.result
     }

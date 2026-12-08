@@ -656,6 +656,9 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
     /// transaction fails or `f` declines it, so that a transaction that is not in the block
     /// leaves no trace in the refunds of later ones. A failed revert outranks the error of the
     /// transaction.
+    ///
+    /// `f` sees the state changes of the [`OpTransactionResultWithState`] of the transaction,
+    /// which do not mark a created account that the settlement changed as created.
     fn execute_transaction_with_commit_condition(
         &mut self,
         tx: impl ExecutableTx<Self>,

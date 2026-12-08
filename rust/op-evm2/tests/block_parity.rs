@@ -24,6 +24,10 @@ use block::{
     run_new, run_new_hooked, run_oracle, state_after, state_after_updates,
 };
 use common::{Account, Invalid, State};
+use evm2::{
+    block::{BlockExecutor, BlockTransactionResult},
+    evm::{AccountChangeRef, StateChangeSink, StateChangeSource},
+};
 use op_alloy_consensus::{OpTxEnvelope, SDMGasEntry, TxDeposit};
 use op_evm2::{
     constants::{BASE_FEE_RECIPIENT, L1_BLOCK_CONTRACT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT},
@@ -1160,6 +1164,45 @@ fn creation_over_storage_reads_like_the_reference(
         let logs = run.output().receipts[2].logs();
         assert_eq!(logs.len(), 1, "{name}");
         assert_eq!(logs[0].data.data[..32], word(1)[..], "{name}");
+    }
+}
+
+/// The accounts that a source of state changes marks as created.
+#[derive(Default)]
+struct Created(Vec<Address>);
+
+impl StateChangeSink for Created {
+    type Error = core::convert::Infallible;
+
+    fn account(&mut self, change: AccountChangeRef<'_>) -> Result<(), Self::Error> {
+        if change.created {
+            self.0.push(change.address);
+        }
+        Ok(())
+    }
+}
+
+/// The result of a transaction that creates a contract does not mark it as created if the
+/// settlement of its refund changed the contract as the block's beneficiary: the settlement
+/// writes the account anew. Committing the result marks it, and the state changes of the result
+/// alone are still those of the commit.
+#[rstest]
+fn refunded_creation_of_the_beneficiary_is_unmarked_in_its_result(
+    #[values(false, true)] refunded: bool,
+    #[values(false, true)] beneficiary: bool,
+) {
+    let created = FACTORY.create2(B256::ZERO, keccak256(LOGGING_INIT_CODE));
+    for (name, case) in creation_over_storage(refunded, beneficiary) {
+        let mut executor = block::new_executor(&case);
+        executor.apply_pre_execution_changes().unwrap();
+        executor.execute_transaction(&case.txs[0]).unwrap();
+
+        let result = executor.execute_transaction_without_commit(&case.txs[1]).unwrap();
+
+        let mut marked = Created::default();
+        let Ok(()) = result.result().pending_state.visit(&mut marked);
+        assert_eq!(marked.0.contains(&created), !(refunded && beneficiary), "{name}");
+        assert_eq!(block::diff_detached(&case), Vec::<String>::new(), "{name}");
     }
 }
 
