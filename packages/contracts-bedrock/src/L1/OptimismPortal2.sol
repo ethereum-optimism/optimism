@@ -994,6 +994,7 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
         IBridgeHook hook = bridgeHook;
         bridgeHook = IBridgeHook(address(0));
         emit BridgeHookRemoved(hook);
+        _countAlreadyPublished();
     }
 
     /// @notice Sends a held deposit to L2 on its original terms. Only callable by the bridge hook,

@@ -173,15 +173,15 @@ abstract contract ResourceMetering is Initializable {
         _publishedParams = PublishedParams({ prevPublishedGas: used, prevBlockNum: uint64(block.number) });
     }
 
-    /// @notice Starts this block's published count when a hook is set.
+    /// @notice Starts this block's published count when a hook is set or removed.
     function _countAlreadyPublished() internal {
         // Preserve this block's existing count because it includes completions,
         // which prevBoughtGas excludes.
         if (_publishedParams.prevBlockNum == block.number) return;
         uint64 used;
-        // prevBoughtGas includes held deposits. If the hook is replaced in this block and all
-        // deposits so far were held, this count overestimates published gas. The overestimate
-        // preserves the gas limit but can cause OutOfGas for the rest of the block.
+        // prevBoughtGas includes held deposits. If the hook is replaced or removed in this block
+        // and all deposits so far were held, this count overestimates published gas. The
+        // overestimate preserves the gas limit but can cause OutOfGas for the rest of the block.
         if (params.prevBlockNum == block.number) used = params.prevBoughtGas;
         _publishedParams = PublishedParams({ prevPublishedGas: used, prevBlockNum: uint64(block.number) });
     }
