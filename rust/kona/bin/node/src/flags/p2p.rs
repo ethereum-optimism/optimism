@@ -242,8 +242,10 @@ pub struct P2PArgs {
     #[arg(long = "p2p.ban.duration", default_value = "60", env = "KONA_NODE_P2P_BAN_DURATION")]
     pub ban_duration: u64,
 
-    /// The interval in seconds to find peers using the discovery service.
-    /// Defaults to 5 seconds.
+    /// The interval in seconds to find peers using the discovery service: discovery looks up
+    /// random nodes, and the node asks discovery for peers to dial while it wants more (see
+    /// `p2p.peers.lo`), at this interval. Defaults to 5 seconds, as often as op-node looks for
+    /// peers while it has fewer than its low tide.
     #[arg(
         long = "p2p.discovery.interval",
         default_value = "5",

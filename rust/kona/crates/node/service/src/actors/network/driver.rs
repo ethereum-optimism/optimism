@@ -1,14 +1,13 @@
 use kona_disc::{AdvertiseTcpPortError, Discv5Driver};
-use kona_gossip::{ConnectionGater, GossipDriverStarter, PEER_SCORE_INSPECT_FREQUENCY, StartError};
+use kona_gossip::{ConnectionGater, GossipDriverStarter, StartError};
 use std::time::Duration;
 use tokio::time::MissedTickBehavior;
 
 use crate::actors::network::handler::{NetworkHandler, RunningDiscovery};
 
-/// How often the network asks discovery for peers to dial while gossip wants more, see
-/// [`NetworkHandler::peer_requests`]: as often as op-node's discovery process looks for peers
-/// while it has fewer than its low tide.
-const PEER_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
+/// How often the network inspects peer scores and bans the peers below the threshold, see
+/// [`NetworkHandler::handle_peer_monitoring`], while peer monitoring is enabled.
+const PEER_SCORE_INSPECT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// A network driver. This is the driver that is used to start the network.
 #[derive(Debug)]
@@ -33,6 +32,9 @@ pub enum NetworkDriverError {
 impl NetworkDriver {
     /// Starts the network.
     pub async fn start(self) -> Result<NetworkHandler, NetworkDriverError> {
+        // Gossip asks discovery for peers as often as discovery looks for them.
+        let peer_request_interval = self.discovery.as_ref().map(|discovery| discovery.interval);
+
         // Start the libp2p Swarm.
         let gossip = self.gossip.start().await?;
         let gossip_listen_addr = gossip.peer_addr().transport_addr();
@@ -50,12 +52,13 @@ impl NetworkDriver {
             }
         };
 
-        // We are checking the peer scores every [`PEER_SCORE_INSPECT_FREQUENCY`] seconds.
-        let peer_score_inspector = tokio::time::interval(*PEER_SCORE_INSPECT_FREQUENCY);
+        let peer_score_inspector = tokio::time::interval(PEER_SCORE_INSPECT_INTERVAL);
 
-        // Its first tick is due at once, so that gossip asks for peers as soon as it starts.
-        let mut peer_requests = tokio::time::interval(PEER_REQUEST_INTERVAL);
-        peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let peer_requests = peer_request_interval.map(|period| {
+            let mut peer_requests = tokio::time::interval(period);
+            peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            peer_requests
+        });
 
         Ok(NetworkHandler { gossip, discovery, peer_score_inspector, peer_requests })
     }

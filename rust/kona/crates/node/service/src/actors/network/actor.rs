@@ -104,6 +104,16 @@ async fn next_enr(discovery: Option<&mut RunningDiscovery>) -> Option<Enr> {
     }
 }
 
+/// Waits for the next tick of `interval`. Never completes without one.
+async fn next_tick(interval: Option<&mut tokio::time::Interval>) {
+    match interval {
+        Some(interval) => {
+            interval.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// An error from the network actor.
 #[derive(Debug, Error)]
 pub enum NetworkActorError {
@@ -185,7 +195,7 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
                 }
                 Ok(())
             }
-            _ = self.handler.peer_requests.tick(), if self.handler.discovery.is_some() => {
+            () = next_tick(self.handler.peer_requests.as_mut()) => {
                 self.handler.request_peers();
                 Ok(())
             }

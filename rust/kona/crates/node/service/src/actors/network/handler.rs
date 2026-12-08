@@ -14,9 +14,10 @@ pub struct NetworkHandler {
     pub discovery: Option<RunningDiscovery>,
     /// The peer score inspector. Is used to ban peers that are below a given threshold.
     pub peer_score_inspector: tokio::time::Interval,
-    /// When to ask discovery for peers to dial, if gossip wants more. A missed tick is delayed,
-    /// not made up for.
-    pub peer_requests: tokio::time::Interval,
+    /// When to ask discovery for peers to dial, if gossip wants more: at discovery's interval, or
+    /// `None` if discovery is disabled. The first tick is due at once, so that gossip asks for
+    /// peers as soon as it starts. A missed tick is delayed, not made up for.
+    pub peer_requests: Option<tokio::time::Interval>,
 }
 
 /// A discovery service that was started.
