@@ -926,9 +926,9 @@ func (oc *OpConductor) action() {
 	}
 }
 
-// stopAndTransfer stops sequencing for a health-driven handoff once a
-// configured strategy has chosen candidates. Default Raft chooses in the
-// transfer call, after the stop.
+// stopAndTransfer stops sequencing for a health-driven handoff after a
+// configured strategy supplies candidates or enables Raft fallback. Default
+// Raft chooses its target in the transfer call, after the stop.
 func (oc *OpConductor) stopAndTransfer() error {
 	if oc.transferStrategy == nil {
 		stopErr := oc.stopSequencer()
@@ -939,7 +939,7 @@ func (oc *OpConductor) stopAndTransfer() error {
 	if err != nil {
 		return oc.recordTransferResult(err)
 	}
-	if len(selection.Targets) == 0 {
+	if len(selection.Targets) == 0 && !selection.AllowRaftFallback {
 		oc.reportNoTransferTargets("no leadership transfer targets selected, keeping sequencer active")
 		return nil
 	}

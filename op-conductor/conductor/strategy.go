@@ -21,8 +21,8 @@ type TransferTargets struct {
 // leadership to, and in what order. Implementations may perform I/O and must
 // respect the deadline and cancellation of ctx. SelectTargets may be called
 // concurrently by automatic handoffs and manual transfer requests. For a
-// health-driven handoff, an active sequencer stays running if selection returns
-// an error or an empty target list.
+// health-driven handoff, an active sequencer stays running when selection fails or
+// returns an empty target list with Raft fallback disabled.
 type TransferStrategy interface {
 	SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error)
 }
