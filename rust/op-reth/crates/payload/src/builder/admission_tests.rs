@@ -20,10 +20,13 @@ use alloy_eips::{
     eip1559::BaseFeeParams,
     eip2718::{Encodable2718, WithEncoded},
 };
-use alloy_evm::Evm;
 use alloy_primitives::{Address, B64, B256, Bytes, StorageKey, TxKind, U256, b256, map::HashMap};
+use evm2::{
+    bytecode::Bytecode,
+    evm::{AccountInfo, InMemoryDB},
+};
 use op_alloy_consensus::{TxDeposit, encode_jovian_extra_data};
-use op_revm::{
+use op_evm2::{
     L1BlockInfo, OpSpecId,
     constants::{
         BASE_FEE_SCALAR_OFFSET, BLOB_BASE_FEE_SCALAR_OFFSET, DA_FOOTPRINT_GAS_SCALAR_OFFSET,
@@ -35,7 +38,7 @@ use op_revm::{
 use proptest::{prelude::*, test_runner::RngSeed};
 use reth_basic_payload_builder::PayloadConfig;
 use reth_chainspec::EthChainSpec;
-use reth_evm::execute::BlockBuilder;
+use reth_evm::{Evm as _, EvmEnv as _, execute::BlockBuilder};
 use reth_optimism_chainspec::{OpChainSpec, OpChainSpecBuilder};
 use reth_optimism_evm::{L1_BLOCK_JOVIAN_SELECTOR, OpEvmConfig, extract_l1_info_from_tx};
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
@@ -43,16 +46,13 @@ use reth_optimism_txpool::{
     OpPooledTransaction, OpTransactionValidator, estimated_da_size::DataAvailabilitySized,
 };
 use reth_payload_util::PayloadTransactionsFixed;
-use reth_primitives_traits::{Account, SealedHeader};
+use reth_primitives_traits::SealedHeader;
 use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
-use reth_revm::{database::StateProviderDatabase, db::State, test_utils::StateProviderTest};
-use reth_storage_api::StateProvider;
 use reth_transaction_pool::{
     BlockInfo, CoinbaseTipOrdering, Pool, PoolConfig, PoolTransaction, TransactionOrigin,
     TransactionPool, TransactionPoolExt, blobstore::InMemoryBlobStore,
     validate::EthTransactionValidatorBuilder,
 };
-use revm::context::Block as _;
 use std::sync::Arc;
 
 /// Runs of these tests are reproducible unless `PROPTEST_RNG_SEED` says otherwise.
@@ -270,10 +270,17 @@ impl Case {
             Balance::Cost(offset) => offset,
             Balance::Plenty => return U256::from(u128::MAX),
         };
-        let mut l1_info =
+        let l1_info =
             extract_l1_info_from_tx(&self.l1.deposit()).expect("valid Jovian L1-info calldata");
-        let op_fees =
-            l1_info.tx_cost(tx.encoded_2718(), U256::from(tx.gas_limit()), self.fork.spec_id());
+        let spec = self.fork.spec_id();
+        let mut op_fees = l1_info.calculate_tx_l1_cost(tx.encoded_2718(), spec);
+        if spec.is_enabled_in(OpSpecId::ISTHMUS) {
+            op_fees = op_fees.saturating_add(l1_info.operator_fee_charge(
+                tx.encoded_2718(),
+                U256::from(tx.gas_limit()),
+                spec,
+            ));
+        }
         let cost = tx.cost().saturating_add(op_fees);
         if offset < 0 {
             cost.saturating_sub(U256::from(offset.unsigned_abs()))
@@ -474,23 +481,25 @@ impl Env {
     }
 
     /// The state the builder executes on: the sender's account and the `L1Block` contract.
-    fn state_provider(&self) -> StateProviderTest {
-        let mut state_provider = StateProviderTest::default();
-        state_provider.insert_account(
-            SIGNER,
-            Account { balance: self.balance, nonce: STATE_NONCE, ..Default::default() },
-            None,
-            Default::default(),
+    fn state(&self) -> InMemoryDB {
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            &SIGNER,
+            AccountInfo { balance: self.balance, nonce: STATE_NONCE, ..AccountInfo::empty() },
         );
         // `L1Block` needs code: the deposit touches it, and EIP-161 would clear an empty account
         // along with its storage. A lone `STOP` is enough, as the values are already in storage.
-        state_provider.insert_account(
-            L1_BLOCK_CONTRACT,
-            Account::default(),
-            Some(Bytes::from_static(&[0x00])),
-            self.l1.storage(),
+        db.insert_account_info(
+            &L1_BLOCK_CONTRACT,
+            AccountInfo {
+                code: Some(Bytecode::new_raw(Bytes::from_static(&[0x00]))),
+                ..AccountInfo::empty()
+            },
         );
-        state_provider
+        for (slot, value) in self.l1.storage() {
+            db.insert_account_storage(&L1_BLOCK_CONTRACT, &slot.into(), &value);
+        }
+        db
     }
 
     /// A real pool and validator that have seen the parent, with the sender's account in state.
@@ -533,23 +542,20 @@ fn run(case: &Case) -> Report {
 
     // Open the block, up to and including the L1-info deposit.
     let ctx = env.payload_ctx();
-    let state_provider = env.state_provider();
-    let mut db = State::builder()
-        .with_database(StateProviderDatabase::new((&state_provider).into_evm_state_provider()))
-        .with_bundle_update()
-        .build();
-    db.load_cache_account(L1_BLOCK_CONTRACT).expect("L1Block loads");
-    let mut builder = ctx.block_builder(&mut db).expect("block builder can be created");
+    let mut builder = ctx.block_builder(env.state()).expect("block builder can be created");
     builder.apply_pre_execution_changes().expect("pre-execution changes apply");
     let mut info =
         ctx.execute_sequencer_transactions(&mut builder, None).expect("L1-info deposit executes");
     assert_eq!(
-        builder.evm_mut().block().basefee(),
+        builder.evm_env().block_base_fee(),
         BASE_FEE,
         "the pool must see the builder's base fee"
     );
     assert_eq!(
-        L1BlockInfo::fetch_da_footprint_gas_scalar(builder.evm_mut().db_mut()).unwrap(),
+        L1BlockInfo::fetch_da_footprint_gas_scalar(|slot| {
+            builder.evm_mut().state_db_mut().get_storage(&L1_BLOCK_CONTRACT, &slot)
+        })
+        .unwrap(),
         case.l1.da_footprint_gas_scalar,
         "the executor must see the same scalar as the validator"
     );

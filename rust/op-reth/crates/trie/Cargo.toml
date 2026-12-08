@@ -19,7 +19,6 @@ reth-evm.workspace = true
 reth-execution-errors.workspace = true
 reth-primitives-traits.workspace = true
 reth-provider.workspace = true
-reth-revm.workspace = true
 reth-stages-types.workspace = true
 reth-trie = { workspace = true, features = ["serde"] }
 reth-trie-common = { workspace = true, features = ["serde"] }
@@ -78,6 +77,7 @@ reth-evm-ethereum.workspace = true
 reth-storage-errors.workspace = true
 secp256k1 = { workspace = true, features = ["rand", "std"] }
 mockall.workspace = true
+evm2.workspace = true
 eyre.workspace = true
 
 # misc
@@ -93,7 +93,6 @@ test-utils = [
 	"reth-evm/test-utils",
 	"reth-primitives-traits/test-utils",
 	"reth-provider/test-utils",
-	"reth-revm/test-utils",
 	"reth-tasks/test-utils",
 	"reth-trie/test-utils",
 	"reth-trie-common/test-utils",

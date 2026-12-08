@@ -23,9 +23,7 @@ reth-rpc-eth-api = { workspace = true, optional = true }
 
 # ethereum
 alloy-eips.workspace = true
-alloy-evm.workspace = true
 alloy-primitives.workspace = true
-alloy-op-evm.workspace = true
 op-alloy-consensus.workspace = true
 op-alloy-rpc-types = { workspace = true, optional = true }
 alloy-rpc-types-eth = { workspace = true, optional = true }
@@ -38,9 +36,10 @@ reth-optimism-consensus.workspace = true
 reth-optimism-forks.workspace = true
 reth-optimism-primitives.workspace = true
 
-# revm
-revm.workspace = true
-op-revm.workspace = true
+# evm
+alloy-eip7928.workspace = true
+evm2.workspace = true
+op-evm2.workspace = true
 
 # metrics
 reth-metrics = { workspace = true, optional = true }
@@ -51,7 +50,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 reth-evm = { workspace = true, features = ["test-utils"] }
-reth-revm = { workspace = true, features = ["test-utils"] }
 reth-storage-api.workspace = true
 alloy-genesis.workspace = true
 metrics-exporter-prometheus.workspace = true
@@ -64,13 +62,12 @@ reth-optimism-chainspec = { workspace = true, features = ["superchain-configs"] 
 default = ["std"]
 std = [
 	"dep:reth-metrics",
-	"reth-revm/std",
 	"alloy-consensus/std",
 	"alloy-eips/std",
 	"alloy-genesis/std",
 	"alloy-primitives/std",
 	"reth-primitives-traits/std",
-	"revm/std",
+	"evm2/std",
 	"reth-optimism-primitives/std",
 	"reth-optimism-forks/std",
 	"thiserror/std",
@@ -81,11 +78,9 @@ std = [
 	"reth-optimism-chainspec/std",
 	"reth-execution-errors/std",
 	"reth-execution-types/std",
-	"alloy-evm/std",
-	"alloy-op-evm/std",
-	"alloy-op-evm/engine",
-	"alloy-op-evm/metrics",
-	"op-revm/std",
+	"op-evm2/std",
+	"op-evm2/engine",
+	"alloy-eip7928/std",
 	"reth-evm/std",
 	"op-alloy-rpc-types-engine/std",
 	"reth-storage-errors/std",
@@ -93,8 +88,8 @@ std = [
 	"alloy-rpc-types-eth?/std"
 ]
 portable = [
-    "reth-revm/portable",
-    "op-revm/portable",
-    "revm/portable",
+	"op-evm2/portable",
+	"evm2/portable",
+	"reth-evm/portable"
 ]
-rpc = ["reth-rpc-eth-api", "reth-optimism-primitives/serde", "reth-optimism-primitives/reth-codec", "alloy-evm/rpc", "alloy-op-evm/rpc", "op-alloy-rpc-types", "alloy-rpc-types-eth"]
+rpc = ["reth-rpc-eth-api", "reth-optimism-primitives/serde", "reth-optimism-primitives/reth-codec", "op-alloy-rpc-types", "alloy-rpc-types-eth"]

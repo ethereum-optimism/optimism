@@ -19,7 +19,6 @@ reth-optimism-evm = { workspace = true, features = ["std"] }
 reth-optimism-primitives = { workspace = true, features = ["serde", "reth-codec"] }
 reth-primitives-traits.workspace = true
 
-revm.workspace = true
 
 alloy-consensus.workspace = true
 alloy-eips.workspace = true

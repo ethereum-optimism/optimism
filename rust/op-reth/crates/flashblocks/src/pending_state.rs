@@ -5,9 +5,9 @@
 //! block arrives via P2P.
 
 use alloy_primitives::B256;
+use reth_evm::cached::CachedReads;
 use reth_execution_types::BlockExecutionOutput;
 use reth_primitives_traits::{HeaderTy, NodePrimitives, SealedHeader};
-use reth_revm::cached::CachedReads;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,

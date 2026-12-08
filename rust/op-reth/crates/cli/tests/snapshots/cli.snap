@@ -27,7 +27,7 @@ arg: --log.tracy.filter <FILTER> [action: Set] [num-args: 1] [default: debug] [g
 arg: --color <COLOR> [action: Set] [num-args: 1] [default: always] [possible: always, auto, never] [global] help: Sets whether or not the formatter emits ANSI terminal escape codes for colors and other text formatting
 arg: -v/--verbosity [action: Count] [num-args: 0] [default: 3] [global] help: Set the minimum log level.
 arg: -q/--quiet [action: SetTrue] [num-args: 0] [aliases: silent] [global] help: Silence all log output
-arg: --tracing-otlp <URL> [action: Set] [num-args: 0..=1] [env: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT] [default-missing-values: ["http://localhost:4318/v1/traces"]] [global] [require-equals] help: Enable `Opentelemetry` tracing export to an OTLP endpoint
+arg: --tracing-otlp <URL> [action: Set] [num-args: 0..=1] [env: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT] [default-missing-values: ["http://localhost:4318/v1/traces"]] [global] [require-equals] help: Enable `Opentelemetry` tracing export to an OTLP endpoint or local file
 arg: --logs-otlp <URL> [action: Set] [num-args: 0..=1] [env: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT] [default-missing-values: ["http://localhost:4318/v1/logs"]] [global] [require-equals] help: Enable `Opentelemetry` logs export to an OTLP endpoint
 arg: --tracing-otlp-protocol <PROTOCOL> [action: Set] [num-args: 1] [env: OTEL_EXPORTER_OTLP_PROTOCOL] [default: http] [possible: http, grpc] [global] help: OTLP transport protocol to use for exporting traces and logs
 arg: --tracing-otlp.filter <FILTER> [action: Set] [num-args: 1] [default: debug] [global] help: Set a filter directive for the OTLP tracer. This controls the verbosity of spans and events sent to the OTLP endpoint. It follows the same syntax as the `RUST_LOG` environment variable
@@ -120,7 +120,7 @@ arg: --authrpc.port <AUTH_PORT> [action: Set] [num-args: 1] [default: 8551] help
 arg: --authrpc.jwtsecret <PATH> [action: Set] [num-args: 1] [conflicts: --authrpc.jwtsecret-hex] [global] help: Path to a JWT secret to use for the authenticated engine-API RPC server
 arg: --authrpc.jwtsecret-hex <HEX> [action: Set] [num-args: 1] [conflicts: --authrpc.jwtsecret] [global] help: Hex encoded JWT secret to use for the authenticated engine-API RPC server
 arg: --auth-ipc [action: SetTrue] [num-args: 0] [default: false] help: Enable auth engine API over IPC
-arg: --auth-ipc.path <AUTH_IPC_PATH> [action: Set] [num-args: 1] [default: /tmp/reth_engine_api.ipc] help: Filename for auth IPC socket/pipe within the datadir
+arg: --auth-ipc.path <AUTH_IPC_PATH> [action: Set] [num-args: 1] help: Path for the auth IPC socket/pipe. Explicit paths are used unchanged
 arg: --disable-auth-server [action: SetTrue] [num-args: 0] [aliases: disable-engine-api] [default: false] help: Disable the auth/engine API server
 arg: --rpc.jwtsecret <HEX> [action: Set] [num-args: 1] [global] help: Hex encoded JWT secret to authenticate the regular RPC server(s), see `--http.api` and `--ws.api`
 arg: --rpc.disable-metrics [action: SetTrue] [num-args: 0] [default: false] help: Disable built-in RPC request metrics
@@ -145,7 +145,6 @@ arg: --rpc.forwarder <FORWARDER> [action: Set] [num-args: 1] [aliases: rpc-forwa
 arg: --builder.disallow <PATH> [action: Set] [num-args: 1] help: Path to file containing disallowed addresses, json-encoded list of strings. Block validation API will reject blocks containing transactions from these addresses
 arg: --rpc-cache.max-blocks <MAX_BLOCKS> [action: Set] [num-args: 1] [default: 1000] help: Max number of blocks in cache
 arg: --rpc-cache.max-receipts <MAX_RECEIPTS> [action: Set] [num-args: 1] [default: 500] help: Max number receipts in cache
-arg: --rpc-cache.max-headers <MAX_HEADERS> [action: Set] [num-args: 1] [aliases: rpc-cache.max-envs] [default: 1000] [hidden] help: Legacy no-op retained for CLI compatibility
 arg: --rpc-cache.max-bals <MAX_BALS> [action: Set] [num-args: 1] [default: 1000] [hidden] help: Max number of block access lists in cache
 arg: --rpc-cache.max-blocks-bytes <BYTES> [action: Set] [num-args: 1] [default: 2147483648] help: Maximum estimated block cache memory in bytes or with a unit (e.g. 1GB, 500MB). Units use powers of 1024. Zero disables caching. The entry count limit also applies
 arg: --rpc-cache.max-receipts-bytes <BYTES> [action: Set] [num-args: 1] [default: 1073741824] help: Maximum estimated receipts cache memory in bytes or with a unit (e.g. 1GB, 500MB). Units use powers of 1024. Zero disables caching. The entry count limit also applies
@@ -262,25 +261,19 @@ arg: --prune.minimum-distance <BLOCKS> [action: Set] [num-args: 1] help: Minimum
 arg: --engine.persistence-threshold <PERSISTENCE_THRESHOLD> [action: Set] [num-args: 1] [env: RETH_ENGINE_PERSISTENCE_THRESHOLD] [default: 50] help: Configure persistence threshold for the engine. This determines how many canonical blocks must be in-memory, ahead of the last persisted block, before flushing canonical blocks to disk again
 arg: --engine.persistence-backpressure-threshold <PERSISTENCE_BACKPRESSURE_THRESHOLD> [action: Set] [num-args: 1] help: Configure the maximum number of blocks beyond the in-memory buffer target that may await persistence before engine API processing stalls
 arg: --engine.num-state-masking-blocks <NUM_STATE_MASKING_BLOCKS> [action: Set] [num-args: 1] [env: RETH_ENGINE_NUM_STATE_MASKING_BLOCKS] [default: 0] [hidden] help: Configure how many of the blocks being persisted should only mask state/trie writes instead of durably persisting their state/trie updates in the current cycle
-arg: --engine.memory-block-buffer-target <MEMORY_BLOCK_BUFFER_TARGET> [action: Set] [num-args: 1] help: Configure the target number of blocks to keep in memory
+arg: --engine.memory-block-buffer-target <MEMORY_BLOCK_BUFFER_TARGET> [action: Set] [num-args: 1] help: Configure how many of the most recent canonical blocks persistence leaves in memory
 arg: --engine.backfill-threshold <BACKFILL_RUN_THRESHOLD> [action: Set] [num-args: 1] [env: RETH_ENGINE_BACKFILL_THRESHOLD] [default: 32] help: Configure the largest gap, in blocks, between the local head and the forkchoice head that is closed by downloading the missing blocks directly. Larger gaps trigger a full pipeline (backfill) run instead
 arg: --engine.invalid-header-cache-hit-eviction-threshold <INVALID_HEADER_HIT_EVICTION_THRESHOLD> [action: Set] [num-args: 1] [default: 128] help: Configure how many cache hits an invalid header can accumulate before it is evicted and reprocessed
-arg: --engine.legacy-state-root [action: SetTrue] [num-args: 0] [default: false] [hidden] help: CAUTION: This CLI flag has no effect anymore, use --engine.state-root-fallback if you want to force synchronous state root computation
-arg: --engine.caching-and-prewarming [action: SetTrue] [num-args: 0] [default: true] [hidden] help: CAUTION: This CLI flag has no effect anymore, use --engine.disable-caching-and-prewarming if you want to disable caching and prewarming
 arg: --engine.disable-state-cache [action: SetTrue] [num-args: 0] [default: false] help: Disable state cache
 arg: --engine.disable-prewarming [action: SetTrue] [num-args: 0] [aliases: engine.disable-caching-and-prewarming] [default: false] help: Disable parallel prewarming
 arg: --engine.txpool-prewarming [action: SetTrue] [num-args: 0] [env: RETH_ENGINE_TXPOOL_PREWARMING] [default: false] help: Enable best-effort txpool transaction prewarming between payloads
 arg: --engine.sender-recovery-cache <SENDER_RECOVERY_CACHE_ENABLED> [action: SetTrue] [num-args: 0..=1] [env: RETH_ENGINE_SENDER_RECOVERY_CACHE] [default: true] [default-missing-values: ["true"]] [possible: true, false] help: Cache recovered transaction senders across transaction ingress and payload execution
-arg: --engine.parallel-sparse-trie [action: SetTrue] [num-args: 0] [default: true] [hidden] help: CAUTION: This CLI flag has no effect anymore. The parallel sparse trie is always enabled
-arg: --engine.disable-parallel-sparse-trie [action: SetTrue] [num-args: 0] [default: false] [hidden] help: CAUTION: This CLI flag has no effect anymore. The parallel sparse trie is always enabled
 arg: --engine.state-provider-metrics [action: SetTrue] [num-args: 0] [default: false] help: Enable state provider latency metrics. This allows the engine to collect and report stats about how long state provider calls took during execution, but this does introduce slight overhead to state provider calls
 arg: --engine.cross-block-cache-size <CROSS_BLOCK_CACHE_SIZE> [action: Set] [num-args: 1] [default: 4096] help: Configure the size of cross-block cache in megabytes
-arg: --engine.state-root-task-compare-updates [action: SetTrue] [num-args: 0] [default: false] help: Enable comparing trie updates from the state root task to the trie updates from the regular state root calculation
 arg: --engine.accept-execution-requests-hash [action: SetTrue] [num-args: 0] [default: false] help: Enables accepting requests hash instead of an array of requests in `engine_newPayloadV4`
 arg: --engine.multiproof-chunk-size <MULTIPROOF_CHUNK_SIZE> [action: Set] [num-args: 1] [default: 5] help: Multiproof task chunk size for proof targets
 arg: --engine.reserved-cpu-cores <RESERVED_CPU_CORES> [action: Set] [num-args: 1] [default: 1] help: Configure the number of reserved CPU cores for non-reth processes
 arg: --cpu-cores <COUNT> [action: Set] [num-args: 1] [hidden] help: Override the available CPU count for node thread pools and parallel execution decisions. Does not change CPU affinity. Explicit thread counts take precedence
-arg: --engine.precompile-cache [action: SetTrue] [num-args: 0] [default: true] [hidden] help: CAUTION: This CLI flag has no effect anymore, use --engine.disable-precompile-cache if you want to disable precompile cache
 arg: --engine.disable-precompile-cache [action: SetTrue] [num-args: 0] [default: false] help: Disable precompile cache
 arg: --engine.state-root-fallback [action: SetTrue] [num-args: 0] [default: false] help: Enable state root fallback, useful for testing
 arg: --engine.always-process-payload-attributes-on-canonical-head [action: SetTrue] [num-args: 0] [default: false] help: Always process payload attributes and begin a payload build process even if `forkchoiceState.headBlockHash` is already the canonical head or an ancestor. See `TreeConfig::always_process_payload_attributes_on_canonical_head` for more details
@@ -309,15 +302,15 @@ arg: --static-files.blocks-per-file.transaction-senders <BLOCKS_PER_FILE_TRANSAC
 arg: --static-files.blocks-per-file.account-change-sets <BLOCKS_PER_FILE_ACCOUNT_CHANGE_SETS> [action: Set] [num-args: 1] help: Number of blocks per file for the account changesets segment
 arg: --static-files.blocks-per-file.storage-change-sets <BLOCKS_PER_FILE_STORAGE_CHANGE_SETS> [action: Set] [num-args: 1] help: Number of blocks per file for the storage changesets segment
 arg: --storage.v2 <V2> [action: SetTrue] [num-args: 0..=1] [default: true] [default-missing-values: ["true"]] [possible: true, false] help: Enable V2 (hot/cold) storage layout for new databases
-arg: --jit [action: SetTrue] [num-args: 0] [default: false] help: Enable JIT compilation of EVM bytecode
-arg: --jit.hot-threshold <HOT_THRESHOLD> [action: Set] [num-args: 1] [default: 8] help: Number of observed misses before a bytecode is promoted to JIT compilation
-arg: --jit.worker-count <WORKER_COUNT> [action: Set] [num-args: 1] help: Number of JIT compilation worker threads
-arg: --jit.channel-capacity <CHANNEL_CAPACITY> [action: Set] [num-args: 1] [default: 4096] help: Capacity of the lookup-observed event channel. Events are silently dropped when the channel is full
-arg: --jit.max-pending-jobs <MAX_PENDING_JOBS> [action: Set] [num-args: 1] [default: 2048] help: Maximum number of pending JIT compilation jobs
-arg: --jit.max-bytecode-len <MAX_BYTECODE_LEN> [action: Set] [num-args: 1] [default: 0] help: Maximum bytecode length eligible for JIT compilation. Contracts with bytecode larger than this are never promoted to JIT. 0 means no limit
-arg: --jit.code-cache-bytes <CODE_CACHE_BYTES> [action: Set] [num-args: 1] [default: 1073741824] help: Maximum total resident compiled code size in bytes. When exceeded, the backend evicts least-recently-used entries. 0 means no limit
-arg: --jit.idle-evict-duration <IDLE_EVICT_DURATION> [action: Set] [num-args: 1] [default: 1h] help: Duration after which a compiled program with no lookup hits is evicted
-arg: --jit.debug [action: SetTrue] [num-args: 0] [default: false] help: Enable compiler debug dumps
+arg: --jit [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Enable JIT compilation of EVM bytecode
+arg: --jit.hot-threshold <HOT_THRESHOLD> [action: Set] [num-args: 1] [default: 8] [hidden] help: Number of observed misses before a bytecode is promoted to JIT compilation
+arg: --jit.worker-count <WORKER_COUNT> [action: Set] [num-args: 1] [hidden] help: Number of JIT compilation worker threads
+arg: --jit.channel-capacity <CHANNEL_CAPACITY> [action: Set] [num-args: 1] [default: 4096] [hidden] help: Capacity of the lookup-observed event channel. Events are silently dropped when the channel is full
+arg: --jit.max-pending-jobs <MAX_PENDING_JOBS> [action: Set] [num-args: 1] [default: 2048] [hidden] help: Maximum number of pending JIT compilation jobs
+arg: --jit.max-bytecode-len <MAX_BYTECODE_LEN> [action: Set] [num-args: 1] [default: 0] [hidden] help: Maximum bytecode length eligible for JIT compilation. Contracts with bytecode larger than this are never promoted to JIT. 0 means no limit
+arg: --jit.code-cache-bytes <CODE_CACHE_BYTES> [action: Set] [num-args: 1] [default: 1073741824] [hidden] help: Maximum total resident compiled code size in bytes. When exceeded, the backend evicts least-recently-used entries. 0 means no limit
+arg: --jit.idle-evict-duration <IDLE_EVICT_DURATION> [action: Set] [num-args: 1] [default: 1h] [hidden] help: Duration after which a compiled program with no lookup hits is evicted
+arg: --jit.debug [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Enable compiler debug dumps
 arg: --jit.blocking [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Blocking mode: synchronously JIT-compile every contract on first encounter. Intended for debugging only
 arg: --rollup.sequencer <SEQUENCER> [action: Set] [num-args: 1] [aliases: rollup.sequencer-http, rollup.sequencer-ws] [visible-aliases: rollup.sequencer-http, rollup.sequencer-ws] help: Endpoint for the sequencer mempool (can be both HTTP and WS)
 arg: --rollup.disable-tx-pool-gossip [action: SetTrue] [num-args: 0] help: Disable transaction pool gossip
@@ -551,6 +544,8 @@ arg: [positional: segment] <SEGMENT> [action: Set] [num-args: 1] [possible: head
 == op-reth db repair-trie
 about: Verifies trie consistency and outputs any inconsistencies
 arg: --dry-run [action: SetTrue] [num-args: 0] help: Only show inconsistencies without making any repairs
+arg: --storage-workers <STORAGE_WORKERS> [action: Set] [num-args: 1] [default: <MACHINE_SPECIFIC>] help: Number of storage verification workers. Defaults to the number of available CPUs
+arg: --storage-lookahead <STORAGE_LOOKAHEAD> [action: Set] [num-args: 1] [default: 1000000] help: Maximum storage roots computed or in flight ahead of the account walk
 arg: --metrics <ADDR:PORT> [action: Set] [num-args: 1] help: Enable Prometheus metrics
 
 == op-reth db static-file-header
@@ -1066,15 +1061,15 @@ arg: --to <TO> [action: Set] [num-args: 1] help: The height to end at. Defaults 
 arg: --num-tasks <NUM_TASKS> [action: Set] [num-args: 1] help: Number of tasks to run in parallel. Defaults to the number of available CPUs
 arg: --blocks-per-chunk <BLOCKS_PER_CHUNK> [action: Set] [num-args: 1] [default: 5000] help: Number of blocks each worker processes before grabbing the next chunk
 arg: --skip-invalid-blocks [action: SetTrue] [num-args: 0] help: Continues with execution when an invalid block is encountered and collects these blocks
-arg: --jit [action: SetTrue] [num-args: 0] [default: false] help: Enable JIT compilation of EVM bytecode
-arg: --jit.hot-threshold <HOT_THRESHOLD> [action: Set] [num-args: 1] [default: 8] help: Number of observed misses before a bytecode is promoted to JIT compilation
-arg: --jit.worker-count <WORKER_COUNT> [action: Set] [num-args: 1] help: Number of JIT compilation worker threads
-arg: --jit.channel-capacity <CHANNEL_CAPACITY> [action: Set] [num-args: 1] [default: 4096] help: Capacity of the lookup-observed event channel. Events are silently dropped when the channel is full
-arg: --jit.max-pending-jobs <MAX_PENDING_JOBS> [action: Set] [num-args: 1] [default: 2048] help: Maximum number of pending JIT compilation jobs
-arg: --jit.max-bytecode-len <MAX_BYTECODE_LEN> [action: Set] [num-args: 1] [default: 0] help: Maximum bytecode length eligible for JIT compilation. Contracts with bytecode larger than this are never promoted to JIT. 0 means no limit
-arg: --jit.code-cache-bytes <CODE_CACHE_BYTES> [action: Set] [num-args: 1] [default: 1073741824] help: Maximum total resident compiled code size in bytes. When exceeded, the backend evicts least-recently-used entries. 0 means no limit
-arg: --jit.idle-evict-duration <IDLE_EVICT_DURATION> [action: Set] [num-args: 1] [default: 1h] help: Duration after which a compiled program with no lookup hits is evicted
-arg: --jit.debug [action: SetTrue] [num-args: 0] [default: false] help: Enable compiler debug dumps
+arg: --jit [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Enable JIT compilation of EVM bytecode
+arg: --jit.hot-threshold <HOT_THRESHOLD> [action: Set] [num-args: 1] [default: 8] [hidden] help: Number of observed misses before a bytecode is promoted to JIT compilation
+arg: --jit.worker-count <WORKER_COUNT> [action: Set] [num-args: 1] [hidden] help: Number of JIT compilation worker threads
+arg: --jit.channel-capacity <CHANNEL_CAPACITY> [action: Set] [num-args: 1] [default: 4096] [hidden] help: Capacity of the lookup-observed event channel. Events are silently dropped when the channel is full
+arg: --jit.max-pending-jobs <MAX_PENDING_JOBS> [action: Set] [num-args: 1] [default: 2048] [hidden] help: Maximum number of pending JIT compilation jobs
+arg: --jit.max-bytecode-len <MAX_BYTECODE_LEN> [action: Set] [num-args: 1] [default: 0] [hidden] help: Maximum bytecode length eligible for JIT compilation. Contracts with bytecode larger than this are never promoted to JIT. 0 means no limit
+arg: --jit.code-cache-bytes <CODE_CACHE_BYTES> [action: Set] [num-args: 1] [default: 1073741824] [hidden] help: Maximum total resident compiled code size in bytes. When exceeded, the backend evicts least-recently-used entries. 0 means no limit
+arg: --jit.idle-evict-duration <IDLE_EVICT_DURATION> [action: Set] [num-args: 1] [default: 1h] [hidden] help: Duration after which a compiled program with no lookup hits is evicted
+arg: --jit.debug [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Enable compiler debug dumps
 arg: --jit.blocking [action: SetTrue] [num-args: 0] [default: false] [hidden] help: Blocking mode: synchronously JIT-compile every contract on first encounter. Intended for debugging only
 
 == op-reth proofs

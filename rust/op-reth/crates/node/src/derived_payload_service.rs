@@ -532,15 +532,14 @@ mod tests {
     use super::*;
     use crate::OpEngineTypes;
     use alloy_primitives::{Bytes, U256};
+    use evm2::{block::ethereum::execution::map_transaction_error, registry::HandlerError};
     use op_alloy_rpc_types_engine::OpPayloadAttributes;
-    use reth_evm::execute::{BlockExecutionError, BlockValidationError};
     use reth_node_api::PayloadAttributes;
     use reth_optimism_payload_builder::OpBuiltPayload;
     use reth_optimism_primitives::OpBlock;
     use reth_payload_builder::PayloadBuilderLease;
     use reth_primitives_traits::SealedBlock;
     use reth_provider::ProviderError;
-    use revm::context::result::InvalidTransaction;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
@@ -797,17 +796,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn invalid_transactions_fail_the_request() {
         let invalid_tx: Outcome = |_| {
-            Err(BlockExecutionError::Validation(BlockValidationError::InvalidTx {
-                hash: B256::ZERO,
-                error: Box::new(InvalidTransaction::NonceTooHigh { tx: 5, state: 0 }),
-            })
+            Err(map_transaction_error(
+                HandlerError::InvalidNonce { expected: 0, got: 5 },
+                B256::ZERO,
+            )
             .into())
         };
         let f = fixture(false, invalid_tx).await;
 
         let err = request(&f.service, derived(1)).await.unwrap().unwrap_err();
         assert!(matches!(err, PayloadBuilderError::InvalidAttributes(_)), "got {err:?}");
-        assert!(err.to_string().contains("nonce 5 too high"), "got {err}");
+        assert!(err.to_string().contains("invalid nonce: expected 0, got 5"), "got {err}");
         assert!(f.wrapped.lock().unwrap().is_empty());
     }
 

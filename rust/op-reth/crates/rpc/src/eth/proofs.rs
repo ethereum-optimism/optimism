@@ -22,7 +22,7 @@ use reth_rpc_server_types::constants::DEFAULT_MAX_PROOF_SLOTS;
 
 /// The `eth_` proof methods served from the historical proofs storage.
 ///
-/// UPSTREAM-MIRROR(set): reth@op-v2.8.1-1 `reth_rpc_eth_api::EthApi`
+/// UPSTREAM-MIRROR(set): reth@rev:28a437c `reth_rpc_eth_api::EthApi`
 ///
 /// Re-declares the proof methods that are answered from historical proofs rather than live state.
 /// A proof method added to upstream's `EthApi` produces no diff here, so diff the two method sets
@@ -44,7 +44,7 @@ pub trait EthApiOverride {
 
 /// Rejects a proof request for more storage keys than [`DEFAULT_MAX_PROOF_SLOTS`].
 ///
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+/// UPSTREAM-MIRROR(copy): reth@rev:28a437c
 /// `reth_rpc_eth_api::helpers::state::EthState::get_proof`
 ///
 /// Copies the key-count check that opens upstream's `get_proof` (paradigmxyz/reth#27716), which
@@ -80,7 +80,7 @@ where
         Self { eth_api, preimage_store, metrics: EthApiExtMetrics::default() }
     }
 
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c
     /// `reth_rpc_eth_api::helpers::state::EthState::get_proof`
     ///
     /// Uses the OP proofs-history state provider while preserving upstream permit and blocking-task
@@ -125,7 +125,7 @@ where
                 let proof = state
                     .proof(Default::default(), address, &storage_keys)
                     .map_err(Eth::Error::from_eth_err)?;
-                Ok(proof.into_eip1186_response(keys))
+                Ok(proof.into_eip1186_response_with(keys, true))
             })
             .await
     }

@@ -14,12 +14,10 @@ use reth_node_builder::{
     BuilderContext,
     components::{BasicPayloadServiceBuilder, PayloadBuilderBuilder, PayloadServiceBuilder},
 };
-use reth_optimism_evm::{OpEvmConfig, OpEvmFactory, OpTx, PostExecEvmFactoryAdapter};
+use reth_optimism_evm::OpEvmConfig;
 use reth_payload_builder::PayloadBuilderHandle;
 use reth_transaction_pool::TransactionPool;
-/// EVM configuration used only by the fixed SDM test policy.
-type FixedPolicyOpEvmConfig =
-    OpEvmConfig<PostExecEvmFactoryAdapter<OpEvmFactory<OpTx, FixedRefundPolicyFactory>>>;
+use std::sync::Arc;
 
 /// Builds the payload service for an OP node.
 ///
@@ -55,7 +53,7 @@ where
     Pool: TransactionPool + Clone + Send + Sync + Unpin + 'static,
     EvmConfig: Send,
     OpPayloadBuilder: PayloadBuilderBuilder<Node, Pool, EvmConfig>
-        + PayloadBuilderBuilder<Node, Pool, FixedPolicyOpEvmConfig>,
+        + PayloadBuilderBuilder<Node, Pool, OpEvmConfig>,
 {
     async fn spawn_payload_builder_service(
         self,
@@ -70,11 +68,8 @@ where
                 .await;
         };
 
-        let evm_config: FixedPolicyOpEvmConfig = OpEvmConfig::new_with_evm_factory(
-            ctx.chain_spec(),
-            PostExecEvmFactoryAdapter::new(OpEvmFactory::new(FixedRefundPolicyFactory::new(
-                excessive_refund_target,
-            ))),
+        let evm_config = OpEvmConfig::optimism(ctx.chain_spec()).with_refund_observer_factory(
+            Arc::new(FixedRefundPolicyFactory::new(excessive_refund_target)),
         );
         BasicPayloadServiceBuilder::new(payload_builder)
             .spawn_payload_builder_service(ctx, pool, evm_config)

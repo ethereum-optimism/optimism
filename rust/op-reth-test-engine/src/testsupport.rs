@@ -15,7 +15,7 @@ use op_alloy_consensus::{
     encode_jovian_extra_data,
 };
 use op_alloy_rpc_types_engine::{OpExecutionData, OpExecutionPayload, OpPayloadAttributes};
-use op_revm::constants::{
+use op_evm2::constants::{
     ECOTONE_L1_BLOB_BASE_FEE_SLOT, ECOTONE_L1_FEE_SCALARS_SLOT, L1_BASE_FEE_SLOT, L1_BLOCK_CONTRACT,
 };
 use reth_chainspec::{Chain, EthereumHardfork, ForkCondition};

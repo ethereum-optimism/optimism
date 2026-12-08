@@ -122,7 +122,7 @@ impl Consensus<OpBlock> for OpBeaconConsensus {
         validation::validate_body_against_header_op(&self.chain_spec, body, header.header())
     }
 
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c
     /// `reth_consensus_common::validation::validate_block_pre_execution`
     ///
     /// Follows upstream's checks with OP forks in place of Ethereum's: Canyon for Shanghai,

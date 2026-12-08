@@ -4,11 +4,11 @@ use crate::{
 };
 use alloy_consensus::{BlockHeader, Transaction};
 use alloy_primitives::U256;
-use op_revm::{L1BlockInfo, OpSpecId};
+use op_evm2::{L1BlockInfo, OpSpecId};
 use parking_lot::RwLock;
 use reth_chainspec::ChainSpecProvider;
 use reth_evm::ConfigureEvm;
-use reth_optimism_evm::{RethL1BlockInfo, revm_spec_by_timestamp_after_bedrock};
+use reth_optimism_evm::{RethL1BlockInfo, spec_by_timestamp_after_bedrock};
 use reth_optimism_forks::OpHardforks;
 use reth_primitives_traits::{
     Block, BlockBody, BlockTy, GotExpected, SealedBlock,
@@ -424,7 +424,7 @@ where
             // Reserving only the L1 data fee above lets a sender covering L2 gas + value + L1 data
             // fee — but not the operator fee — be admitted to the pool and then fail at execution.
             let spec_id =
-                revm_spec_by_timestamp_after_bedrock(self.chain_spec(), self.block_timestamp());
+                spec_by_timestamp_after_bedrock(self.chain_spec(), self.block_timestamp());
             cost_addition = cost_addition.saturating_add(operator_fee_addition(
                 &l1_block_info,
                 spec_id,
@@ -485,7 +485,7 @@ where
     }
 }
 
-/// UPSTREAM-MIRROR(delegate): reth@op-v2.8.1-1
+/// UPSTREAM-MIRROR(delegate): reth@rev:28a437c
 /// `reth_transaction_pool::validate::EthTransactionValidator`
 ///
 /// Wraps the Ethereum validator. Re-check newly defaulted batch methods and upstream overrides;
@@ -549,10 +549,8 @@ impl OpForkTracker {
 /// L1 data fee — but not the operator fee — would be admitted to the pool and then fail at
 /// execution.
 ///
-/// Returns zero before Isthmus or when the operator fee params are unset:
-/// [`L1BlockInfo::operator_fee_charge`] panics on a missing scalar/constant, so both must be
-/// present before the charge is computed. Uses the transaction's `gas_limit` (worst-case spend),
-/// matching the spec's worst-case reservation.
+/// Returns zero before Isthmus or when either operator fee param is unset. Uses the transaction's
+/// `gas_limit` (worst-case spend), matching the spec's worst-case reservation.
 fn operator_fee_addition(
     l1_block_info: &L1BlockInfo,
     spec_id: OpSpecId,
@@ -573,7 +571,7 @@ fn operator_fee_addition(
 mod tests {
     use super::operator_fee_addition;
     use alloy_primitives::U256;
-    use op_revm::{L1BlockInfo, OpSpecId};
+    use op_evm2::{L1BlockInfo, OpSpecId};
 
     /// A non-deposit EIP-2718 encoding: first byte is a tx-type (0x02 = EIP-1559), not the `0x7E`
     /// deposit marker, and non-empty — so `operator_fee_charge` does not short-circuit.
@@ -637,9 +635,8 @@ mod tests {
     }
 
     #[test]
-    fn operator_fee_zero_and_no_panic_when_params_unset() {
-        // Pre-Isthmus L1 info has no operator fee params; `operator_fee_charge` would panic on the
-        // missing scalar/constant, so the guard must return zero without calling it.
+    fn operator_fee_zero_when_params_unset() {
+        // Pre-Isthmus L1 info has no operator fee params, so the reservation is zero.
         let l1 = L1BlockInfo::default();
         assert!(l1.operator_fee_scalar.is_none() && l1.operator_fee_constant.is_none());
         assert_eq!(
@@ -754,7 +751,7 @@ mod tests {
         };
         use alloy_eips::eip2718::Encodable2718;
         use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
-        use op_revm::L1BlockInfo;
+        use op_evm2::L1BlockInfo;
         use parking_lot::RwLock;
         use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
         use reth_optimism_evm::OpEvmConfig;
@@ -1062,7 +1059,7 @@ mod tests {
         };
         use alloy_primitives::{Address, B256, Signature, TxKind, U256};
         use jsonrpsee_server::{RpcModule, ServerBuilder, ServerHandle};
-        use op_revm::L1BlockInfo;
+        use op_evm2::L1BlockInfo;
         use parking_lot::RwLock;
         use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
         use reth_optimism_evm::OpEvmConfig;

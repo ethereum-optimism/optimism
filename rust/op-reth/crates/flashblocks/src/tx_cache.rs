@@ -43,8 +43,8 @@
 use alloy_eips::eip7685::Requests;
 use alloy_primitives::B256;
 use op_alloy_consensus::SDMGasEntry;
+use reth_evm::BundleState;
 use reth_primitives_traits::NodePrimitives;
-use reth_revm::db::BundleState;
 use tracing::trace;
 
 /// Cached block-level execution metadata for the stored transaction prefix.

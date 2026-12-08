@@ -8,6 +8,7 @@
 //! [configuration footguns]: https://github.com/ethereum-optimism/optimism/pull/21337
 //! [upstream issues]: https://github.com/paradigmxyz/reth/pull/25612
 
+use alloy_eips::eip7825::MAX_TX_GAS_LIMIT_OSAKA;
 use alloy_primitives::{Address, Bytes, TxKind, U256};
 use alloy_rpc_types_eth::{
     Block, Header, Receipt, Transaction, TransactionInput, TransactionRequest,
@@ -22,7 +23,6 @@ use reth_optimism_chainspec::OpChainSpecBuilder;
 use reth_optimism_node::OpNode;
 use reth_rpc_api::clients::EthApiClient;
 use reth_tasks::Runtime;
-use revm::primitives::eip7825::TX_GAS_LIMIT_CAP;
 
 /// Call `eth_estimateGas` over the given RPC client. Generic over the client so the (unnameable)
 /// jsonrpsee `HttpClient` type does not have to be spelled out; only the request type matters for
@@ -66,7 +66,7 @@ async fn test_estimate_gas_under_karst() -> eyre::Result<()> {
     assert!(gas > U256::ZERO, "contract-call estimate must succeed under Karst, got {gas}");
     // The trial upper bound is now the 2^24 cap, so the estimate cannot exceed it.
     assert!(
-        gas <= U256::from(TX_GAS_LIMIT_CAP),
+        gas <= U256::from(MAX_TX_GAS_LIMIT_OSAKA),
         "estimate {gas} must be within the EIP-7825 per-tx cap",
     );
 

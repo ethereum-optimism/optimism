@@ -62,12 +62,12 @@ mod tests {
     proptest! {
         /// The pool and the executor size a transaction with separate copies of `FastLZ`:
         /// `op-alloy-flz` backs `estimated_da_size`, which pool admission and the builder's limit
-        /// check use, and `op-revm` backs the executor's footprint check.
+        /// check use, and `op-evm2` backs the executor's footprint check.
         #[test]
         fn fastlz_copies_agree(input in flz_input()) {
             prop_assert_eq!(
                 op_alloy_flz::tx_estimated_size_fjord(&input),
-                op_revm::estimate_tx_compressed_size(&input)
+                op_evm2::transaction::estimate_tx_compressed_size(&input)
             );
         }
 
@@ -85,7 +85,7 @@ mod tests {
             }
             .into_signed(Signature::test_signature())
             .into();
-            let executor_footprint = op_revm::tx_da_footprint(&tx, u64::from(scalar));
+            let executor_footprint = op_evm2::transaction::tx_da_footprint(&tx, u64::from(scalar));
             let encoded_len = tx.encode_2718_len();
             let pooled = OpPooledTransaction::new(
                 Recovered::new_unchecked(tx, Address::with_last_byte(1)),

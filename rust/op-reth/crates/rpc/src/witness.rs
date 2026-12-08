@@ -7,6 +7,7 @@ use alloy_rpc_types_debug::ExecutionWitness;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee_core::{RpcResult, async_trait};
 use reth_chainspec::ChainSpecProvider;
+use reth_evm::database::StateProviderDatabase;
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_evm::{ConfigurePostExecEvm, OpNextBlockEnvAttributes};
 use reth_optimism_payload_builder::{OpPayloadAttributes, OpPayloadBuilder};
@@ -17,7 +18,6 @@ use reth_optimism_post_exec_replay::{
 use reth_optimism_primitives::{OpBlock, OpPrimitives, OpTransactionSigned};
 use reth_optimism_txpool::OpPooledTx;
 use reth_primitives_traits::{RecoveredBlock, SealedHeader};
-use reth_revm::database::StateProviderDatabase;
 use reth_rpc_server_types::{ToRpcResult, result::internal_rpc_err};
 
 /// Trait for the `debug_executePayload` endpoint, which re-executes a payload and returns the

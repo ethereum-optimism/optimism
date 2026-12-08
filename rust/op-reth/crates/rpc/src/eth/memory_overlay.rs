@@ -20,6 +20,7 @@ use alloy_primitives::{
 };
 use reth_chain_state::ExecutedBlock;
 use reth_errors::{ProviderError, ProviderResult};
+use reth_evm::BundleState;
 use reth_primitives_traits::{Account, Bytecode, NodePrimitives};
 use reth_storage_api::{
     AccountReader, BlockHashReader, BytecodeReader, HashedPostStateProvider, StateProofProvider,
@@ -29,7 +30,6 @@ use reth_trie::{
     AccountProof, DecodedMultiProofV2, HashedPostState, HashedStorage, MultiProof,
     MultiProofTargets, MultiProofTargetsV2, StorageMultiProof, TrieInput, updates::TrieUpdates,
 };
-use revm::database::BundleState;
 use std::{borrow::Cow, sync::OnceLock};
 
 /// A state provider that stores references to in-memory blocks along with their state as well as a
@@ -331,9 +331,9 @@ reth_storage_api::macros::delegate_provider_impls!(MemoryOverlayStateProvider<N>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evm2::block::bundle_state::{AccountStatus, BundleAccount};
     use reth_ethereum_primitives::EthPrimitives;
     use reth_storage_api::noop::NoopProvider;
-    use revm::database::{AccountStatus, BundleAccount};
 
     #[test]
     fn created_and_destroyed_account_skips_in_memory_trie_aggregation() {

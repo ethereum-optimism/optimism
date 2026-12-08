@@ -8,7 +8,7 @@ use alloy_rpc_types_trace::{
     filter::TraceFilter,
     parity::{Delta, StateDiff, TraceType},
 };
-use op_revm::constants::BASE_FEE_RECIPIENT;
+use op_evm2::constants::BASE_FEE_RECIPIENT;
 use reth_rpc_api::clients::TraceApiClient;
 
 /// Parity state diffs leave every account they change, the sender and the fee vaults alike, with

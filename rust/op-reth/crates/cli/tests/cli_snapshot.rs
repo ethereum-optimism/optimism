@@ -40,7 +40,7 @@ const ROOT_NAME: &str = "op-reth";
 /// Long option names whose default values embed build- or machine-specific data
 /// (client version strings, CPU counts). Their defaults are normalized to a placeholder.
 const MACHINE_SPECIFIC_DEFAULTS: &[&str] =
-    &["identity", "builder.extradata", "rpc.max-tracing-requests"];
+    &["identity", "builder.extradata", "rpc.max-tracing-requests", "storage-workers"];
 
 #[test]
 fn cli_surface_snapshot() {

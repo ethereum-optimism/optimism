@@ -9,12 +9,15 @@ use alloy_consensus::{BlockHeader as _, Header, transaction::SignerRecoverable};
 use alloy_eips::{BlockHashOrNumber, BlockNumHash};
 use alloy_genesis::{Genesis, GenesisAccount};
 use alloy_primitives::{Address, B256};
-use op_revm::constants::L1_BLOCK_CONTRACT;
+use evm2::evm::{CacheDB, Db};
 use reth_chain_state::{ExecutedBlock, NewCanonicalChain};
 use reth_db::{DatabaseEnv, test_utils::TempDatabase};
 use reth_db_common::init::init_genesis;
 use reth_engine_tree::{engine::EngineApiKind, tree::state::TreeState};
-use reth_evm::execute::{BlockBuilder, BlockBuilderOutcome, BlockExecutionError};
+use reth_evm::{
+    database::StateProviderDatabase,
+    execute::{BlockBuilder, BlockBuilderOutcome, BlockExecutionError},
+};
 use reth_node_api::NodeTypesWithDBAdapter;
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_evm::{
@@ -27,7 +30,6 @@ use reth_provider::{
     ProviderError, providers::BlockchainProvider,
     test_utils::create_test_provider_factory_with_node_types,
 };
-use reth_revm::{database::StateProviderDatabase, db::State};
 use reth_storage_api::{
     AccountReader as _, BlockHashReader, BlockReader, HeaderProvider, ReceiptProvider,
     StateProvider as _, StateProviderBox, StateProviderFactory,
@@ -226,13 +228,8 @@ impl EphemeralChain {
         txs: impl IntoIterator<Item = &'a OpTransactionSigned>,
     ) -> crate::Result<BuiltBlock> {
         let evm_config = OpEvmConfig::optimism(self.chain_spec());
-        let mut db = State::builder()
-            .with_database(StateProviderDatabase::new(state.into_evm_state_provider()))
-            .with_bundle_update()
-            .build();
-        // Assembling an OP block reads the DA-footprint scalar from the L1Block predeploy; a cold
-        // cache there panics, so preload it.
-        db.load_cache_account(L1_BLOCK_CONTRACT).map_err(exec_err)?;
+        let mut db =
+            CacheDB::new(Db::new(StateProviderDatabase::new(state.into_evm_state_provider())));
 
         let mut builder = evm_config
             .post_exec_builder_for_next_block(&mut db, parent, next_env, post_exec_mode)

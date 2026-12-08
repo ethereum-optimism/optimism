@@ -8,12 +8,12 @@ use reth_provider::{
     AccountReader, BlockHashReader, BytecodeReader, HashedPostStateProvider, ProviderResult,
     StateProofProvider, StateProvider, StateRootProvider, StorageRootProvider,
 };
-use reth_revm::db::BundleState;
 use reth_trie::{
     AccountProof, DecodedMultiProofV2, ExecutionWitnessMode, HashedPostState, HashedStorage,
     MultiProof, MultiProofTargets, MultiProofTargetsV2, StorageMultiProof, TrieInput,
     updates::TrieUpdates,
 };
+use reth_trie_common::bundle_state::BundleState;
 use std::{
     fmt::Debug,
     sync::{Arc, OnceLock},

@@ -13,47 +13,57 @@ extern crate alloc;
 
 use alloc::{string::ToString, sync::Arc};
 use alloy_consensus::{BlockHeader, Header};
-use alloy_evm::{EvmFactory, FromRecoveredTx, FromTxWithEncoded, block::BlockExecutorFactory};
-use alloy_op_evm::{block::OpTxEnv, evm_env_for_op_block, evm_env_for_op_next_block};
 use alloy_primitives::B256;
 use core::fmt::Debug;
+use evm2::Precompiles;
 use op_alloy_consensus::{
     EIP1559ParamError, OpTransaction as OpConsensusTransaction, PostExecPayloadValidationError,
     parse_post_exec_payload_from_transactions, validate_post_exec_entry_count,
 };
-use op_revm::OpSpecId;
+use op_evm2::{NextBlockEnvAttributes, OpSpecId};
 use reth_chainspec::EthChainSpec;
-use reth_evm::{ConfigureEvm, EvmEnv, eth::NextEvmEnvAttributes, precompiles::PrecompilesMap};
+use reth_evm::ConfigureEvm;
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_forks::OpHardforks;
-use reth_optimism_primitives::{OpBlock, OpPrimitives, OpReceipt, OpTransactionSigned};
+use reth_optimism_primitives::{OpBlock, OpPrimitives};
 use reth_primitives_traits::{SealedBlock, SealedHeader};
-use revm::context::BlockEnv;
 
 #[allow(unused_imports)]
 use {
     alloy_eips::Decodable2718,
     alloy_primitives::Bytes,
     op_alloy_rpc_types_engine::OpExecutionData,
-    reth_evm::{EvmEnvFor, ExecutionCtxFor},
+    reth_evm::ExecutionCtxFor,
     reth_primitives_traits::{SignedTransaction, TxTy, WithEncoded},
     reth_storage_errors::any::AnyError,
 };
 
 #[cfg(feature = "std")]
-use {
-    alloy_op_evm::evm_env_for_op_payload,
-    reth_evm::{ConfigureEngineEvm, ExecutableTxIterator},
+use reth_evm::{
+    ConfigureEngineEvm, Database, EvmEnvFor, EvmFor, ExecutableTxIterator, SpecFor,
+    precompile_cache::{CachedPrecompileProvider, PrecompileCacheMap, PrecompileCachePolicy},
 };
 
 mod config;
-pub use config::{OpNextBlockEnvAttributes, revm_spec, revm_spec_by_timestamp_after_bedrock};
+pub use config::{OpNextBlockEnvAttributes, spec_by_timestamp_after_bedrock};
+mod env;
+pub use env::{OpEvmEnv, OpRethEvmTypes};
 mod execute;
-pub use execute::*;
+pub use execute::OpExecutorProvider;
+mod executor;
+pub use executor::{
+    OpBlockExecutor, OpBlockExecutorFactory, RefundObserverFactory, op_reth_precompiles,
+};
+pub use op_evm2::{
+    OpBlockExecutionCtx, OpTransactionResultWithState, PostExecMode, RefundObserver,
+    block::is_invalid_payload_error,
+    post_exec::{
+        PostExecAdjustment, PostExecExecutedTx, PostExecRefundEvent, PostExecRefundKind,
+        PostExecTxContext, PostExecTxKind, RefundCorrection, RevertToCheckpointError,
+    },
+};
 pub mod l1;
 pub use l1::*;
-mod receipts;
-pub use receipts::*;
 mod build;
 pub use build::OpBlockAssembler;
 
@@ -61,30 +71,21 @@ mod error;
 pub use error::{L1BlockInfoError, OpBlockExecutionError};
 
 pub mod tx;
-pub use tx::OpTx;
+pub use tx::{OpTxEnv, OpTxEnvConverter, OpTxEnvError};
 
-pub use alloy_op_evm::{
-    OpBlockExecutionCtx, OpBlockExecutorFactory, OpEvm, OpEvmFactory, PostExecMode,
-    PreRefundGasUsed,
-    post_exec::{
-        NullRefundPolicy, PostExecEvmFactoryAdapter, PostExecExecutedTx, PostExecExecutorExt,
-        PostExecRefundEvent, PostExecRefundInspector, PostExecRefundKind,
-        PostExecRefundPolicyFactory, PostExecTxContext, PostExecTxKind, RevertToCheckpointError,
-    },
-};
-
+#[cfg(feature = "std")]
 mod post_exec_ext;
-pub use post_exec_ext::*;
+#[cfg(feature = "std")]
+pub use post_exec_ext::ConfigurePostExecEvm;
 
 mod sdm_metrics;
 pub use sdm_metrics::report_post_exec_validation_failure;
 
 /// Optimism-related EVM configuration.
 #[derive(Debug, Clone)]
-pub struct OpEvmConfig<EvmFactory = OpEvmFactory<OpTx>> {
+pub struct OpEvmConfig {
     /// Inner [`OpBlockExecutorFactory`].
-    pub executor_factory:
-        OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<OpChainSpec>, EvmFactory>,
+    pub executor_factory: OpBlockExecutorFactory,
     /// Optimism block assembler.
     pub block_assembler: OpBlockAssembler,
 }
@@ -92,22 +93,27 @@ pub struct OpEvmConfig<EvmFactory = OpEvmFactory<OpTx>> {
 impl OpEvmConfig {
     /// Creates a new [`OpEvmConfig`] with the given chain spec for OP chains.
     pub fn optimism(chain_spec: Arc<OpChainSpec>) -> Self {
-        Self::new_with_evm_factory(chain_spec, OpEvmFactory::<OpTx, NullRefundPolicy>::default())
-    }
-}
-
-impl<EvmFactory> OpEvmConfig<EvmFactory> {
-    /// Creates a new [`OpEvmConfig`] with an explicit EVM factory.
-    pub fn new_with_evm_factory(chain_spec: Arc<OpChainSpec>, evm_factory: EvmFactory) -> Self {
         sdm_metrics::register_sdm_metrics_at_zero();
         Self {
             block_assembler: OpBlockAssembler::new(chain_spec.clone()),
-            executor_factory: OpBlockExecutorFactory::new(
-                OpRethReceiptBuilder,
-                chain_spec,
-                evm_factory,
-            ),
+            executor_factory: OpBlockExecutorFactory::new(chain_spec),
         }
+    }
+
+    /// Sets the precompiles of each spec, in place of [`op_reth_precompiles`].
+    pub fn with_precompiles(
+        mut self,
+        precompiles: fn(OpSpecId) -> Precompiles<OpRethEvmTypes>,
+    ) -> Self {
+        self.executor_factory = self.executor_factory.with_precompiles(precompiles);
+        self
+    }
+
+    /// Sets the factory of the refund observers that the block executors produce post-execution
+    /// refunds with.
+    pub fn with_refund_observer_factory(mut self, factory: Arc<dyn RefundObserverFactory>) -> Self {
+        self.executor_factory = self.executor_factory.with_refund_observer_factory(factory);
+        self
     }
 
     /// Returns the chain spec associated with this configuration.
@@ -214,72 +220,59 @@ pub fn validate_post_exec_attributes(
     })
 }
 
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1 `reth_evm_ethereum::EthEvmConfig`
+/// UPSTREAM-MIRROR(copy): reth@rev:28a437c `reth_evm_ethereum::EthEvmConfig`
 ///
 /// Mirrors upstream `ConfigureEvm` plumbing with OP environments and execution context.
-impl<EvmF> ConfigureEvm for OpEvmConfig<EvmF>
-where
-    EvmF: EvmFactory<
-            Tx: FromRecoveredTx<OpTransactionSigned>
-                    + FromTxWithEncoded<OpTransactionSigned>
-                    + alloy_evm::TransactionEnvMut
-                    + OpTxEnv,
-            Precompiles = PrecompilesMap,
-            Spec = OpSpecId,
-            BlockEnv = BlockEnv,
-        > + Debug,
-    OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<OpChainSpec>, EvmF>:
-        for<'a> BlockExecutorFactory<
-                EvmFactory = EvmF,
-                ExecutionCtx<'a> = OpBlockExecutionCtx,
-                Transaction = OpTransactionSigned,
-                Receipt = OpReceipt,
-            >,
-    Self: Send + Sync + Unpin + Clone + 'static,
-{
+impl ConfigureEvm for OpEvmConfig {
     type Primitives = OpPrimitives;
     type Error = EIP1559ParamError;
     type NextBlockEnvCtx = OpNextBlockEnvAttributes;
-    type BlockExecutorFactory =
-        OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<OpChainSpec>, EvmF>;
+    type BlockExecutorFactory = OpBlockExecutorFactory;
+    #[cfg(feature = "std")]
     type BlockAssembler = OpBlockAssembler;
 
+    #[cfg(feature = "std")]
     fn block_executor_factory(&self) -> &Self::BlockExecutorFactory {
         &self.executor_factory
     }
 
+    #[cfg(feature = "std")]
     fn block_assembler(&self) -> &Self::BlockAssembler {
         &self.block_assembler
     }
 
-    fn evm_env(&self, header: &Header) -> Result<EvmEnv<OpSpecId>, Self::Error> {
-        Ok(evm_env_for_op_block(header, self.chain_spec(), self.chain_spec().chain().id()))
+    fn evm_env(&self, header: &Header) -> Result<OpEvmEnv, Self::Error> {
+        Ok(op_evm2::OpEvmEnv::for_block(header, self.chain_spec(), self.chain_spec().chain().id())
+            .into())
     }
 
     fn next_evm_env(
         &self,
         parent: &Header,
         attributes: &Self::NextBlockEnvCtx,
-    ) -> Result<EvmEnv<OpSpecId>, Self::Error> {
-        Ok(evm_env_for_op_next_block(
+    ) -> Result<OpEvmEnv, Self::Error> {
+        Ok(op_evm2::OpEvmEnv::for_next_block(
             parent,
-            NextEvmEnvAttributes {
+            NextBlockEnvAttributes {
                 timestamp: attributes.timestamp,
                 suggested_fee_recipient: attributes.suggested_fee_recipient,
                 prev_randao: attributes.prev_randao,
                 gas_limit: attributes.gas_limit,
-                slot_number: None,
             },
             self.chain_spec().next_block_base_fee(parent, attributes.timestamp).unwrap_or_default(),
             self.chain_spec(),
             self.chain_spec().chain().id(),
-        ))
+        )
+        .into())
     }
 
-    fn context_for_block(
+    fn context_for_block<'a>(
         &self,
-        block: &'_ SealedBlock<OpBlock>,
-    ) -> Result<OpBlockExecutionCtx, Self::Error> {
+        block: &'a SealedBlock<OpBlock>,
+    ) -> Result<OpBlockExecutionCtx, Self::Error>
+    where
+        Self: 'a,
+    {
         let post_exec_mode = post_exec_mode_from_transactions(
             block.body().transactions(),
             block.header().number(),
@@ -301,7 +294,34 @@ where
         ))
     }
 
-    /// UPSTREAM-MIRROR(override): reth@op-v2.8.1-1 `reth_evm::ConfigureEvm::reuses_prewarm_results`
+    /// UPSTREAM-MIRROR(override): reth@rev:28a437c
+    /// `reth_evm::ConfigureEvm::evm_with_precompile_cache`
+    ///
+    /// Every OP precompile is a pure function of its input and the spec, so all of them are
+    /// cached, like upstream's Ethereum configuration does.
+    #[cfg(feature = "std")]
+    fn evm_with_precompile_cache<'a, DB>(
+        &self,
+        db: DB,
+        evm_env: EvmEnvFor<Self>,
+        cache_map: PrecompileCacheMap<SpecFor<Self>>,
+        metrics_enabled: bool,
+    ) -> EvmFor<'a, Self>
+    where
+        DB: Database + 'a,
+    {
+        self.executor_factory.build_evm(evm2::evm::Db::new(db), evm_env, |spec| {
+            CachedPrecompileProvider::new(
+                self.executor_factory.precompiles(spec),
+                cache_map,
+                spec,
+                PrecompileCachePolicy::All,
+                metrics_enabled,
+            )
+        })
+    }
+
+    /// UPSTREAM-MIRROR(override): reth@rev:28a437c `reth_evm::ConfigureEvm::reuses_prewarm_results`
     ///
     /// Always `false`: OP execution adds per-transaction fee and post-exec work that a speculative
     /// prewarm result does not capture, so committing one would diverge from executing the
@@ -312,7 +332,7 @@ where
     }
 }
 
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1 `reth_evm_ethereum::EthEvmConfig`
+/// UPSTREAM-MIRROR(copy): reth@rev:28a437c `reth_evm_ethereum::EthEvmConfig`
 ///
 /// Mirrors upstream payload-to-EVM configuration with OP payload and fork semantics.
 /// `tx_iterator_for_payload` recovers senders directly; upstream routes the same recovery through
@@ -324,11 +344,12 @@ impl ConfigureEngineEvm<OpExecutionData> for OpEvmConfig {
         &self,
         payload: &OpExecutionData,
     ) -> Result<EvmEnvFor<Self>, Self::Error> {
-        Ok(evm_env_for_op_payload(
+        Ok(op_evm2::OpEvmEnv::for_payload(
             &payload.payload,
             self.chain_spec(),
             self.chain_spec().chain().id(),
-        ))
+        )
+        .into())
     }
 
     fn context_for_payload<'a>(
@@ -401,28 +422,20 @@ mod tests {
     use alloy_eips::eip7685::Requests;
     use alloy_genesis::Genesis;
     use alloy_primitives::{
-        Address, B256, LogData, U256, bytes,
+        Address, B256, Log, LogData, bytes,
         map::{AddressMap, B256Map, HashMap},
     };
+    use evm2::{block::bundle_state::BundleState, evm::AccountInfo};
     use op_alloy_consensus::{SDMGasEntry, TxDeposit, build_post_exec_tx};
     use op_alloy_rpc_types_engine::OpExecutionPayload;
-    use op_revm::OpSpecId;
     use reth_chainspec::ChainSpec;
-    use reth_evm::execute::ProviderError;
+    use reth_evm::EvmEnv as _;
     use reth_execution_types::{
         AccountRevertInit, BundleStateInit, Chain, ExecutionOutcome, RevertsInit,
     };
     use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec, OpChainSpecBuilder};
     use reth_optimism_primitives::{OpBlock, OpPrimitives, OpReceipt, OpTransactionSigned};
     use reth_primitives_traits::{Account, RecoveredBlock, SealedBlock};
-    use revm::{
-        context::CfgEnv,
-        database::{BundleState, CacheDB},
-        database_interface::EmptyDBTyped,
-        inspector::NoOpInspector,
-        primitives::Log,
-        state::AccountInfo,
-    };
     use std::sync::Arc;
 
     fn test_evm_config() -> OpEvmConfig {
@@ -632,152 +645,11 @@ mod tests {
 
         // Use the `OpEvmConfig` to create the `cfg_env` and `block_env` based on the ChainSpec,
         // Header, and total difficulty
-        let EvmEnv { cfg_env, .. } =
-            OpEvmConfig::optimism(Arc::new(OpChainSpec { inner: chain_spec.clone() }))
-                .evm_env(&header)
-                .unwrap();
+        let evm_env = OpEvmConfig::optimism(Arc::new(OpChainSpec { inner: chain_spec.clone() }))
+            .evm_env(&header)
+            .unwrap();
 
-        // Assert that the chain ID in the `cfg_env` is correctly set to the chain ID of the
-        // ChainSpec
-        assert_eq!(cfg_env.chain_id, chain_spec.chain().id());
-    }
-
-    #[test]
-    fn test_evm_with_env_default_spec() {
-        let evm_config = test_evm_config();
-
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        let evm_env = EvmEnv::default();
-
-        let evm = evm_config.evm_with_env(db, evm_env.clone());
-
-        // Check that the EVM environment
-        assert_eq!(evm.cfg, evm_env.cfg_env);
-    }
-
-    #[test]
-    fn test_evm_with_env_custom_cfg() {
-        let evm_config = test_evm_config();
-
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        // Create a custom configuration environment with a chain ID of 111
-        let cfg =
-            CfgEnv::new().with_chain_id(111).with_spec_and_mainnet_gas_params(OpSpecId::default());
-
-        let evm_env = EvmEnv { cfg_env: cfg.clone(), ..Default::default() };
-
-        let evm = evm_config.evm_with_env(db, evm_env);
-
-        // Check that the EVM environment is initialized with the custom environment
-        assert_eq!(evm.cfg, cfg);
-    }
-
-    #[test]
-    fn test_evm_with_env_custom_block_and_tx() {
-        let evm_config = test_evm_config();
-
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        // Create customs block and tx env
-        let block = BlockEnv {
-            basefee: 1000,
-            gas_limit: 10_000_000,
-            number: U256::from(42),
-            ..Default::default()
-        };
-
-        let evm_env = EvmEnv { block_env: block, ..Default::default() };
-
-        let evm = evm_config.evm_with_env(db, evm_env.clone());
-
-        // Verify that the block and transaction environments are set correctly
-        assert_eq!(evm.block, evm_env.block_env);
-    }
-
-    #[test]
-    fn test_evm_with_spec_id() {
-        let evm_config = test_evm_config();
-
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        let evm_env = EvmEnv {
-            cfg_env: CfgEnv::new().with_spec_and_mainnet_gas_params(OpSpecId::ECOTONE),
-            ..Default::default()
-        };
-
-        let evm = evm_config.evm_with_env(db, evm_env.clone());
-
-        assert_eq!(evm.cfg, evm_env.cfg_env);
-    }
-
-    #[test]
-    fn test_evm_with_env_and_default_inspector() {
-        let evm_config = test_evm_config();
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        let evm_env = EvmEnv { cfg_env: Default::default(), ..Default::default() };
-
-        let evm = evm_config.evm_with_env_and_inspector(db, evm_env.clone(), NoOpInspector {});
-
-        // Check that the EVM environment is set to default values
-        assert_eq!(evm.block, evm_env.block_env);
-        assert_eq!(evm.cfg, evm_env.cfg_env);
-    }
-
-    #[test]
-    fn test_evm_with_env_inspector_and_custom_cfg() {
-        let evm_config = test_evm_config();
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        let cfg =
-            CfgEnv::new().with_chain_id(111).with_spec_and_mainnet_gas_params(OpSpecId::default());
-        let block = BlockEnv::default();
-        let evm_env = EvmEnv { block_env: block, cfg_env: cfg.clone() };
-
-        let evm = evm_config.evm_with_env_and_inspector(db, evm_env.clone(), NoOpInspector {});
-
-        // Check that the EVM environment is set with custom configuration
-        assert_eq!(evm.cfg, cfg);
-        assert_eq!(evm.block, evm_env.block_env);
-    }
-
-    #[test]
-    fn test_evm_with_env_inspector_and_custom_block_tx() {
-        let evm_config = test_evm_config();
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        // Create custom block and tx environment
-        let block = BlockEnv {
-            basefee: 1000,
-            gas_limit: 10_000_000,
-            number: U256::from(42),
-            ..Default::default()
-        };
-        let evm_env = EvmEnv { block_env: block, ..Default::default() };
-
-        let evm = evm_config.evm_with_env_and_inspector(db, evm_env.clone(), NoOpInspector {});
-
-        // Verify that the block and transaction environments are set correctly
-        assert_eq!(evm.block, evm_env.block_env);
-    }
-
-    #[test]
-    fn test_evm_with_env_inspector_and_spec_id() {
-        let evm_config = test_evm_config();
-        let db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
-
-        let evm_env = EvmEnv {
-            cfg_env: CfgEnv::new().with_spec_and_mainnet_gas_params(OpSpecId::ECOTONE),
-            ..Default::default()
-        };
-
-        let evm = evm_config.evm_with_env_and_inspector(db, evm_env.clone(), NoOpInspector {});
-
-        // Check that the spec ID is set properly
-        assert_eq!(evm.cfg, evm_env.cfg_env);
-        assert_eq!(evm.block, evm_env.block_env);
+        assert_eq!(evm_env.chain_id(), chain_spec.chain().id());
     }
 
     #[test]

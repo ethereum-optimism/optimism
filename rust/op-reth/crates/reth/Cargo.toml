@@ -26,7 +26,6 @@ reth-node-core = { workspace = true, optional = true }
 reth-consensus = { workspace = true, optional = true }
 reth-consensus-common = { workspace = true, optional = true }
 reth-evm = { workspace = true, optional = true }
-reth-revm = { workspace = true, optional = true }
 reth-rpc = { workspace = true, optional = true }
 reth-rpc-api = { workspace = true, optional = true }
 reth-rpc-eth-types = { workspace = true, optional = true }
@@ -63,7 +62,6 @@ std = [
 	"reth-primitives-traits/std",
 	"reth-storage-api?/std",
 	"reth-evm?/std",
-	"reth-revm?/std",
 	"alloy-primitives/std",
 	"reth-codecs?/std",
 ]
@@ -89,7 +87,6 @@ test-utils = [
 	"reth-consensus?/test-utils",
 	"reth-db?/test-utils",
 	"reth-evm?/test-utils",
-	"reth-revm?/test-utils",
 	"reth-network?/test-utils",
 	"reth-optimism-node?/test-utils",
 	"reth-primitives-traits/test-utils",
@@ -112,7 +109,7 @@ consensus = [
     "dep:reth-consensus-common",
     "dep:reth-optimism-consensus",
 ]
-evm = ["dep:reth-evm", "dep:reth-optimism-evm", "dep:reth-revm"]
+evm = ["dep:reth-evm", "dep:reth-optimism-evm"]
 exex = ["provider", "dep:reth-exex"]
 node-api = ["dep:reth-node-api", "dep:reth-node-core", "dep:reth-codecs", "reth-optimism-primitives/reth-codec"]
 node = [
@@ -141,7 +138,6 @@ jemalloc = [
     "reth-cli-util?/jemalloc",
     "reth-node-core?/jemalloc",
     "reth-optimism-cli?/jemalloc",
-    "reth-provider?/jemalloc",
 ]
 js-tracer = [
     "rpc",
@@ -156,8 +152,8 @@ otlp = [
     "reth-optimism-cli?/otlp",
 ]
 portable = [
-    "reth-optimism-evm?/portable",
-    "reth-revm?/portable",
+	"reth-optimism-evm?/portable",
+	"reth-evm?/portable"
 ]
 provider = ["storage-api", "tasks", "dep:reth-provider", "dep:reth-db", "dep:reth-codecs", "reth-optimism-primitives/reth-codec"]
 pool = ["dep:reth-transaction-pool"]

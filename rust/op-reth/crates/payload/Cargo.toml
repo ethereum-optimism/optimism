@@ -15,10 +15,9 @@ workspace = true
 # reth
 reth-chainspec.workspace = true
 reth-primitives-traits.workspace = true
-reth-revm = { workspace = true, features = ["witness"] }
 reth-transaction-pool.workspace = true
 reth-storage-api.workspace = true
-reth-evm.workspace = true
+reth-evm = { workspace = true, features = ["witness"] }
 reth-execution-types.workspace = true
 reth-payload-builder-primitives.workspace = true
 reth-payload-util.workspace = true
@@ -37,8 +36,8 @@ reth-optimism-primitives = { workspace = true, features = ["reth-codec"] }
 reth-optimism-txpool.workspace = true
 
 # ethereum
-revm.workspace = true
-op-revm.workspace = true
+evm2.workspace = true
+op-evm2.workspace = true
 alloy-eips.workspace = true
 alloy-primitives.workspace = true
 alloy-rlp.workspace = true
@@ -47,8 +46,6 @@ op-alloy-consensus.workspace = true
 alloy-rpc-types-engine.workspace = true
 alloy-rpc-types-debug.workspace = true
 alloy-consensus.workspace = true
-alloy-evm.workspace = true
-alloy-op-evm.workspace = true
 
 # misc
 derive_more.workspace = true
@@ -64,7 +61,6 @@ metrics-util.workspace = true
 reth-node-metrics.workspace = true
 reth-optimism-chainspec = { workspace = true, features = ["superchain-configs"] }
 reth-provider = { workspace = true, features = ["test-utils"] }
-reth-revm = { workspace = true, features = ["test-utils"] }
 reth-transaction-pool = { workspace = true, features = ["test-utils"] }
 proptest.workspace = true
 rstest.workspace = true

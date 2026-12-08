@@ -19,7 +19,7 @@ reth-primitives-traits = { workspace = true, features = ["serde"] }
 reth-engine-primitives = { workspace = true, features = ["std"] }
 reth-execution-types = { workspace = true, features = ["serde"] }
 reth-evm.workspace = true
-reth-revm.workspace = true
+evm2.workspace = true
 reth-optimism-payload-builder.workspace = true
 reth-rpc-eth-types.workspace = true
 reth-errors.workspace = true
@@ -66,6 +66,6 @@ tokio = { workspace = true, features = ["test-util"] }
 alloy-consensus.workspace = true
 alloy-network.workspace = true
 alloy-signer-local.workspace = true
-op-revm.workspace = true
+op-evm2.workspace = true
 reth-optimism-chainspec = { workspace = true, features = ["superchain-configs"] }
 reth-provider = { workspace = true, features = ["test-utils"] }
