@@ -1688,6 +1688,65 @@ func TestHealthDrivenTransferSelectsBeforeStop(t *testing.T) {
 	})
 }
 
+func TestHealthDrivenTransferReportsNoTargets(t *testing.T) {
+	const metricName = "op_conductor_unhealthy_leader_no_transfer_targets"
+	cons := consensusmocks.NewConsensus(t)
+	ctrl := clientmocks.NewSequencerControl(t)
+	m := metrics.NewMetrics()
+	var selection TransferTargets
+	var selectionErr error
+	oc := &OpConductor{
+		log:          testlog.Logger(t, log.LevelDebug),
+		metrics:      m,
+		cons:         cons,
+		ctrl:         ctrl,
+		shutdownCtx:  t.Context(),
+		prevState:    NewState(true, false, true),
+		retryBackoff: func() time.Duration { return 0 },
+		transferStrategy: transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return selection, selectionErr
+		}),
+	}
+	oc.leader.Store(true)
+	oc.seqActive.Store(true)
+	membership := voters("seq1", "seq2")
+	cons.EXPECT().ServerID().Return("seq1")
+	cons.EXPECT().ClusterMembership().Return(membership, nil)
+
+	requireGauge := func(want float64) {
+		t.Helper()
+		families, err := m.Registry().Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() == metricName {
+				require.Len(t, family.GetMetric(), 1)
+				require.Equal(t, want, family.GetMetric()[0].GetGauge().GetValue())
+				return
+			}
+		}
+		t.Fatalf("metric %s not found", metricName)
+	}
+
+	requireGauge(0)
+	oc.action()
+	requireGauge(1)
+	oc.action()
+	selectionErr = errors.New("selection failed")
+	oc.action()
+	requireGauge(1)
+
+	selectionErr = nil
+	selection.Targets = membership.Servers[1:]
+	ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once()
+	cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(errors.New("target unavailable")).Once()
+	oc.action()
+	requireGauge(0)
+
+	selection.Targets = nil
+	oc.action()
+	requireGauge(1)
+}
+
 func TestTransferLeaderStrategy(t *testing.T) {
 	newConductor := func(t *testing.T, membership *consensus.ClusterMembership, strategy TransferStrategy) (*OpConductor, *consensusmocks.Consensus) {
 		t.Helper()

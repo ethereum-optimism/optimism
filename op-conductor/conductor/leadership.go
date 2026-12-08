@@ -70,6 +70,7 @@ func (oc *OpConductor) applyLeadershipPolicy(status *state) (handled, retry bool
 	if err != nil || len(targets.Targets) == 0 {
 		return false, false, err
 	}
+	oc.setNoTransferTargets(false)
 	var stopErr error
 	// Healthy leaders keep sequencing until they lose leadership, as with a
 	// manual transfer. Failed handbacks leave the sequencer running.
