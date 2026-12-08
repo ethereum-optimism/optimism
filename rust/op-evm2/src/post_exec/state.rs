@@ -100,7 +100,7 @@ pub(crate) enum PostExecState {
         next_entry: usize,
         /// Why the payload's entries are invalid, if they are.
         invalid_reason: Option<String>,
-        /// Whether the block's post-exec transaction has executed.
+        /// Whether the block's post-exec transaction is committed.
         saw_post_exec_tx: bool,
     },
 }
@@ -192,9 +192,10 @@ impl PostExecState {
         }
     }
 
-    /// Checks the post-exec transaction at `tx_index` with the payload `payload`.
+    /// Checks the post-exec transaction at `tx_index` with the payload `payload`. A block has at
+    /// most one, which [`Self::commit_post_exec_tx`] marks as committed.
     pub(crate) fn verify_post_exec_tx(
-        &mut self,
+        &self,
         tx_index: u64,
         payload: &PostExecPayload,
     ) -> Result<(), String> {
@@ -206,7 +207,6 @@ impl PostExecState {
                 if payload != expected {
                     return Err(format!("post-exec tx payload mismatch at index {tx_index}"));
                 }
-                *saw_post_exec_tx = true;
                 Ok(())
             }
             Self::Producing { .. } => Ok(()),
@@ -215,6 +215,18 @@ impl PostExecState {
             )),
             Self::Invalid { reason } => Err(reason.clone()),
         }
+    }
+
+    /// Marks the post-exec transaction at `tx_index` of the payload to verify as committed.
+    /// Fails if one is committed already.
+    pub(crate) fn commit_post_exec_tx(&mut self, tx_index: u64) -> Result<(), String> {
+        if let Self::Verifying { saw_post_exec_tx, .. } = self {
+            if *saw_post_exec_tx {
+                return Err(format!("duplicate post-exec tx at index {tx_index}"));
+            }
+            *saw_post_exec_tx = true;
+        }
+        Ok(())
     }
 
     /// Moves past the entries of the payload to verify for transactions before
@@ -237,7 +249,7 @@ impl PostExecState {
         }
     }
 
-    /// Returns whether a payload is verified and its post-exec transaction has not executed.
+    /// Returns whether a payload is verified and its post-exec transaction is not committed.
     pub(crate) const fn missing_post_exec_tx(&self) -> bool {
         matches!(self, Self::Verifying { saw_post_exec_tx: false, .. })
     }
@@ -333,6 +345,7 @@ mod tests {
         assert_eq!(state.remaining_verifier_indexes(), [3, 8]);
     }
 
+    /// A verifier accepts its post-exec transaction until one is committed, and no other after.
     #[test]
     fn verifier_accepts_its_post_exec_tx_once() {
         let expected = payload(vec![entry(1, 5)]);
@@ -345,11 +358,15 @@ mod tests {
         );
         assert!(state.missing_post_exec_tx());
         assert_eq!(state.verify_post_exec_tx(2, &expected), Ok(()));
+        assert!(state.missing_post_exec_tx());
+        assert_eq!(state.verify_post_exec_tx(2, &expected), Ok(()));
+        assert_eq!(state.commit_post_exec_tx(2), Ok(()));
         assert!(!state.missing_post_exec_tx());
         assert_eq!(
             state.verify_post_exec_tx(3, &expected),
             Err("duplicate post-exec tx at index 3".into())
         );
+        assert_eq!(state.commit_post_exec_tx(3), Err("duplicate post-exec tx at index 3".into()));
     }
 
     #[test]

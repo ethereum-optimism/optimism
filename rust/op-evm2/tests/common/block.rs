@@ -1485,10 +1485,45 @@ fn diff_updates(case: &BlockCase, new: &Run) -> Vec<String> {
     out
 }
 
+/// The reason that a verifier fails a block without its post-exec transaction for.
+pub const MISSING_POST_EXEC_TX: &str =
+    "post-exec payload present but block carries no post-exec tx";
+
+/// Makes the run of the reference on `case` that of a reference that counts a post-exec
+/// transaction as in the block only once it is committed, as `op-evm2` does.
+///
+/// The reference marks the post-exec transaction of the payload that it verifies when it
+/// executes it. After a post-exec transaction that a commit condition declined, and none
+/// committed, it finishes the block, which then lacks its post-exec transaction.
+pub fn count_only_committed_post_exec_txs(case: &BlockCase, oracle: &mut Run) {
+    let post_exec_runs = || {
+        case.txs
+            .iter()
+            .zip(&oracle.txs)
+            .filter(|(tx, _)| tx.inner().is_post_exec())
+            .map(|(_, run)| run)
+    };
+    let declined = post_exec_runs().any(|run| matches!(run, TxRun::Declined(_)));
+    let committed = post_exec_runs().any(|run| matches!(run, TxRun::Executed(_)));
+    if matches!(case.mode, Mode::Verify(_)) &&
+        case.finish &&
+        declined &&
+        !committed &&
+        matches!(oracle.output, Some(Ok(_)))
+    {
+        oracle.output = Some(Err(Failure {
+            kind: FailureKind::InvalidPostExecPayload(MISSING_POST_EXEC_TX.into()),
+            invalid_payload: true,
+        }));
+    }
+}
+
 /// Runs `case` on both executors and returns the runs, or what differs between them. If they
-/// agree, the state updates of `op-evm2` must agree with them too.
+/// agree, the state updates of `op-evm2` must agree with them too. The run of the reference
+/// counts only committed post-exec transactions, see [`count_only_committed_post_exec_txs`].
 pub fn compare(case: &BlockCase) -> Result<(Run, Run), String> {
-    let (new, oracle) = (run_new(case), run_oracle(case));
+    let (new, mut oracle) = (run_new(case), run_oracle(case));
+    count_only_committed_post_exec_txs(case, &mut oracle);
     let mut differences = diff(&new, &oracle);
     if differences.is_empty() {
         differences = diff_updates(case, &new);

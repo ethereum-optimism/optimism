@@ -780,11 +780,17 @@ impl<'a, X: AsOpTx> BlockExecutor for OpBlockExecutor<'a, X> {
 
     /// Returns the gas that the receipt accounts for as the gas of the transaction, and the gas
     /// that the EVM used before a post-execution refund as its regular gas.
+    ///
+    /// A post-exec transaction counts as in the block once it is committed. Committing a second
+    /// one of a block that verifies a payload fails.
     fn commit_transaction(
         &mut self,
         output: Self::TransactionResultWithState,
     ) -> Result<GasOutput, BlockExecutionError> {
         let tx_index = self.next_tx_index();
+        if output.tx_type == OpTxType::PostExec {
+            self.post_exec.commit_post_exec_tx(tx_index).map_err(invalid_post_exec_payload)?;
+        }
         let OpTransactionResultWithState {
             result: TxResultWithState { result, pending_state, .. },
             tx_type,

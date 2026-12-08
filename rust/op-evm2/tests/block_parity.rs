@@ -19,9 +19,9 @@ use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, h
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
 use block::{
-    BASE_FEE, BENEFICIARY, BlockCase, CHAIN_ID, Failure, FailureKind, Mode, Refunds, Run, TxRun,
-    assert_block_parity, compare, diff, hardforks, payload, post_exec_tx, run_new, run_new_hooked,
-    run_oracle, state_after, state_after_updates,
+    BASE_FEE, BENEFICIARY, BlockCase, CHAIN_ID, Failure, FailureKind, MISSING_POST_EXEC_TX, Mode,
+    Refunds, Run, TxRun, assert_block_parity, compare, diff, hardforks, payload, post_exec_tx,
+    run_new, run_new_hooked, run_oracle, state_after, state_after_updates,
 };
 use common::{Account, Invalid, State};
 use op_alloy_consensus::{OpTxEnvelope, SDMGasEntry, TxDeposit};
@@ -956,6 +956,25 @@ fn invalid_post_exec_payloads_fail_the_block(
         failure.invalid_payload && matches!(failure.kind, FailureKind::InvalidPostExecPayload(_))
     });
     assert!(invalid_payload.count() > 0, "{run:?}");
+}
+
+/// A verifier counts the post-exec transaction as in the block once it is committed: after a
+/// commit condition declined it, the block lacks it. The reference finishes that block.
+#[rstest]
+fn declined_post_exec_tx_leaves_the_block_without_it(
+    #[values(OpHardfork::Isthmus, OpHardfork::Lagoon)] fork: OpHardfork,
+) {
+    let mut case = sdm_block(fork, &[(1, 5_000)]);
+    case.declined.insert(case.txs.len() - 1);
+
+    let run = assert_block_parity(&case);
+
+    let missing = Failure {
+        kind: FailureKind::InvalidPostExecPayload(MISSING_POST_EXEC_TX.into()),
+        invalid_payload: true,
+    };
+    assert_eq!(run.output, Some(Err(missing)));
+    assert!(matches!(run_oracle(&case).output, Some(Ok(_))), "the reference finishes the block");
 }
 
 const FEE_VAULTS: [Address; 3] = [BASE_FEE_RECIPIENT, L1_FEE_RECIPIENT, OPERATOR_FEE_RECIPIENT];
