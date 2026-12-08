@@ -86,9 +86,6 @@ struct RecordToDial {
     event: &'static str,
     /// The record.
     enr: Enr,
-    /// The socket the session's packets came from. The bootstore checks it against the record's
-    /// UDP address, which discv5 doesn't always do.
-    socket: SocketAddr,
 }
 
 /// The [`Discv5Driver`] drives the discovery service.
@@ -265,7 +262,7 @@ impl Discv5Driver {
             debug!(target: "discovery", event = kind, %socket, ?rejection, "Leaving the dial to a session whose record the filter rejects");
             return None;
         }
-        Some(RecordToDial { event: kind, enr, socket })
+        Some(RecordToDial { event: kind, enr })
     }
 
     /// Bootstraps the [`Discv5`] table with `bootnodes`, and adds those of our chain to `store`.
@@ -601,14 +598,14 @@ impl Discv5Driver {
                         if session && expire_at.is_none() {
                             expire_at = SystemTime::now().checked_add(self.expiry_interval);
                         }
-                        if let Some(RecordToDial { event: kind, enr, socket }) =
+                        if let Some(RecordToDial { event: kind, enr }) =
                             Self::record_to_dial(event, chain_id, &filter)
                         {
                             debug!(target: "discovery", event = kind, ?enr, "Valid ENR, saving it for gossip to dial");
                             metrics::gauge!(crate::Metrics::DISCOVERY_EVENT, "type" => kind).increment(1);
                             let node_id = enr.node_id();
                             store.add_enr(enr);
-                            store.session_started(node_id, socket, SystemTime::now(), SESSION_GRACE);
+                            store.session_started(node_id, SystemTime::now(), SESSION_GRACE);
                         }
                     }
                     _ = interval.tick() => {

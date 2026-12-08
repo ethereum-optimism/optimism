@@ -35,7 +35,7 @@ fn test_record_to_dial(
             OP_SEPOLIA_CHAIN_ID,
             &record_filter(accept_all, &[])
         ),
-        expected.map(|event| RecordToDial { event, enr, socket: SOCKET })
+        expected.map(|event| RecordToDial { event, enr })
     );
     assert_eq!(
         Discv5Driver::record_to_dial(
@@ -156,7 +156,7 @@ fn test_record_to_dial_only_what_the_table_filter_accepts(
     let event = session_from("127.0.0.1")(enr.clone());
     assert_eq!(
         Discv5Driver::record_to_dial(event, OP_SEPOLIA_CHAIN_ID, &record_filter(table_filter, &[])),
-        dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
+        dialed.then(|| RecordToDial { event: "session_established", enr })
     );
 }
 
@@ -178,7 +178,7 @@ fn test_record_to_dial_only_in_the_allowed_subnets(
             OP_SEPOLIA_CHAIN_ID,
             &record_filter(accept_all, allowed_subnets)
         ),
-        dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
+        dialed.then(|| RecordToDial { event: "session_established", enr })
     );
 }
 

@@ -15,11 +15,9 @@ fn public_enr(subnet: u8, host: u8) -> Enr {
     enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, subnet, host)), TEST_CHAIN_ID)
 }
 
-/// Notes in `store` that a session with the node of `record`, which it holds, started at `at`,
-/// from the record's UDP address.
+/// Notes in `store` that a session with the node of `record`, which it holds, started at `at`.
 fn start_session(store: &mut BootStore, record: &Enr, at: SystemTime) {
-    let socket = record.udp4_socket().expect("the record has a UDP address");
-    store.session_started(record.node_id(), SocketAddr::V4(socket), at, SESSION_GRACE);
+    store.session_started(record.node_id(), at, SESSION_GRACE);
 }
 
 /// A request for `want` records that gossip would dial whatever they are.
