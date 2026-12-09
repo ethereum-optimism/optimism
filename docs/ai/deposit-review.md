@@ -101,7 +101,8 @@ It uses `alloy-op-evm` and `op-revm`, so an execution finding usually affects bo
 
 The receipts-root encoding is the exception.
 Three implementations reproduce it: op-node in Go, `reth-optimism-consensus`, and `kona-executor`.
-Each one applies the Regolith-to-Canyon nonce strip with its own fork predicate.
+The Rust implementations apply the Regolith-to-Canyon nonce strip with their own fork predicate.
+Go has no fork predicate: `Receipts.EncodeIndex` in `op-core/types/receipt_consensus.go` drops the nonce whenever `DepositReceiptVersion` is nil, so it relies on execution setting the version only from Canyon on.
 Compare all three when a change touches the deposit receipt.
 `reth-optimism-consensus` has a second input: `validate_block_post_execution` can receive a receipts root that reth's engine tree computed in advance.
 The engine tree encodes each receipt as it is, so that root is wrong where the nonce strip applies and must not be used there.
