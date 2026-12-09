@@ -91,7 +91,8 @@ where
 /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
 /// `reth_ethereum_consensus::validation::validate_block_post_execution`
 ///
-/// Copies upstream post-execution validation with OP receipt roots and Jovian DA accounting.
+/// Copies upstream post-execution validation with OP receipt roots, Jovian DA accounting and the
+/// Regolith-to-Canyon exception for a pre-computed receipt root.
 /// Validate a block with regard to execution results:
 ///
 /// - Compares the receipts root in the block header to the block body
@@ -127,10 +128,8 @@ pub fn validate_block_post_execution(
     // transaction This was replaced with is_success flag.
     // See more about EIP here: https://eips.ethereum.org/EIPS/eip-658
     if chain_spec.is_byzantium_active_at_block(header.number()) {
-        // Between Regolith and Canyon the receipt root omits the deposit nonce of deposit
-        // receipts (see `calculate_receipt_root_optimism`). A pre-computed root comes from
-        // reth's engine tree, which encodes each receipt as it is, so in that window it does
-        // not match the header of a valid block and must be computed here instead.
+        // The engine tree precomputes the root with the deposit nonce, which
+        // `calculate_receipt_root_optimism` strips between Regolith and Canyon.
         let strips_deposit_nonce = chain_spec.is_regolith_active_at_timestamp(header.timestamp()) &&
             !chain_spec.is_canyon_active_at_timestamp(header.timestamp());
         let receipt_root_bloom = receipt_root_bloom.filter(|_| !strips_deposit_nonce);
@@ -216,6 +215,7 @@ mod tests {
     use reth_optimism_forks::OpHardfork;
     use reth_optimism_primitives::{DepositReceipt, OpReceipt};
     use reth_trie_common::ordered_root::OrderedTrieRootEncodedBuilder;
+    use rstest::rstest;
     use std::sync::Arc;
 
     const HOLOCENE_TIMESTAMP: u64 = 1700000000;
@@ -590,6 +590,7 @@ mod tests {
     }
 
     const DEPOSIT_GAS_USED: u64 = 46913;
+    const DEPOSIT_NONCE: u64 = 4012991;
 
     /// The receipts of a block with one deposit. Execution sets the deposit nonce from Regolith
     /// on and the deposit receipt version from Canyon on.
@@ -608,10 +609,10 @@ mod tests {
         })]
     }
 
-    /// The receipts root and logs bloom that reth's engine tree computes while it executes a
-    /// block (`ReceiptRootTaskHandle::run`): it encodes each receipt as it is, so the deposit
+    /// The receipts root and logs bloom over each receipt encoded as it is. reth's engine tree
+    /// computes the same while it executes a block (`ReceiptRootTaskHandle::run`), so the deposit
     /// nonce is included.
-    fn engine_tree_receipt_root_bloom(receipts: &[OpReceipt]) -> (B256, Bloom) {
+    fn encoded_receipts_root_bloom(receipts: &[OpReceipt]) -> (B256, Bloom) {
         let mut builder = OrderedTrieRootEncodedBuilder::new();
         let mut logs_bloom = Bloom::ZERO;
         for receipt in receipts {
@@ -638,7 +639,7 @@ mod tests {
     /// Asserts that validation compares the precomputed root with the header instead of a root
     /// computed from the receipts.
     fn assert_precomputed_root_used(chainspec: &OpChainSpec, receipts: Vec<OpReceipt>) {
-        let (receipts_root, logs_bloom) = engine_tree_receipt_root_bloom(&receipts);
+        let (receipts_root, logs_bloom) = encoded_receipts_root_bloom(&receipts);
         let result = deposit_block_result(receipts);
         let header =
             Header { receipts_root, logs_bloom, gas_used: DEPOSIT_GAS_USED, ..Default::default() };
@@ -673,13 +674,13 @@ mod tests {
     fn regolith_receipts_root_ignores_precomputed_root() {
         let chainspec = chainspec(OpChainSpecBuilder::default().regolith_activated());
 
-        let receipts = deposit_receipts(Some(4012991), None);
-        let precomputed = engine_tree_receipt_root_bloom(&receipts);
+        let receipts = deposit_receipts(Some(DEPOSIT_NONCE), None);
+        let precomputed = encoded_receipts_root_bloom(&receipts);
 
         // The root as op-geth computed it in this window: over receipts without deposit nonce.
         let mut stripped = receipts.clone();
         stripped[0].as_deposit_receipt_mut().unwrap().deposit_nonce = None;
-        let (receipts_root, logs_bloom) = engine_tree_receipt_root_bloom(&stripped);
+        let (receipts_root, logs_bloom) = encoded_receipts_root_bloom(&stripped);
         assert_ne!(receipts_root, precomputed.0);
 
         let result = deposit_block_result(receipts);
@@ -696,19 +697,20 @@ mod tests {
         ));
     }
 
-    /// Before Regolith a deposit receipt has no deposit nonce, so the root that the engine tree
-    /// precomputes is right and is used.
-    #[test]
-    fn bedrock_receipts_root_uses_precomputed_root() {
-        let chainspec = chainspec(OpChainSpecBuilder::default().bedrock_activated());
-        assert_precomputed_root_used(&chainspec, deposit_receipts(None, None));
-    }
-
-    /// From Canyon on the deposit nonce is part of the receipts root, so the root that the engine
-    /// tree precomputes is right and is used.
-    #[test]
-    fn canyon_receipts_root_uses_precomputed_root() {
-        let chainspec = chainspec(OpChainSpecBuilder::default().canyon_activated());
-        assert_precomputed_root_used(&chainspec, deposit_receipts(Some(4012991), Some(1)));
+    /// Outside the Regolith-to-Canyon window the root that the engine tree precomputes is right
+    /// and is used: before Regolith a deposit receipt has no deposit nonce, and from Canyon on the
+    /// deposit nonce is part of the receipts root.
+    #[rstest]
+    #[case::bedrock(OpChainSpecBuilder::default().bedrock_activated(), None, None)]
+    #[case::canyon(OpChainSpecBuilder::default().canyon_activated(), Some(DEPOSIT_NONCE), Some(1))]
+    fn receipts_root_uses_precomputed_root(
+        #[case] builder: OpChainSpecBuilder,
+        #[case] deposit_nonce: Option<u64>,
+        #[case] deposit_receipt_version: Option<u64>,
+    ) {
+        assert_precomputed_root_used(
+            &chainspec(builder),
+            deposit_receipts(deposit_nonce, deposit_receipt_version),
+        );
     }
 }
