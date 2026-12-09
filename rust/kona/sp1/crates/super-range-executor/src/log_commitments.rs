@@ -65,9 +65,8 @@ pub(crate) struct NativeConsolidation {
 }
 
 /// Runs the consolidation natively over `collector`, with the entries of `batches`, the public
-/// values of the batch proofs that the stdin will carry. With `log_tree_dir`, a directory that the
-/// caller made, the run reads each log tree it needs from there and stores each one it builds.
-/// Runs can share the directory, also at the same time.
+/// values of the batch proofs that the stdin will carry. With `log_tree_dir`, each log tree is
+/// stored there when built and read back when the run needs it again.
 ///
 /// After a host failure, the run stops at its next asynchronous host read. A read inside a trie
 /// walk is synchronous, so a check that is already running finishes first.
@@ -155,8 +154,7 @@ struct LogCommitmentRecord {
     state: Mutex<RecordState>,
     /// Wakes [`run_native_consolidation`] on the first host failure.
     failure: Notify,
-    /// Where built log trees are stored, one file of leaves per receipts root. Other runs can
-    /// read and store trees there at the same time.
+    /// Where built log trees are stored, one file of leaves per receipts root.
     tree_dir: Option<PathBuf>,
 }
 
@@ -647,8 +645,7 @@ mod tests {
     }
 
     /// Pins a stored log tree that serves a run without the block's receipts. The second run
-    /// starts with no tree in memory, as a later run on the same directory does, so it reads the
-    /// file.
+    /// starts with no tree in memory, as a run does after evicting one, so it reads the file.
     #[tokio::test(flavor = "multi_thread")]
     async fn stored_tree_serves_a_later_run() {
         let chains = chains();
@@ -724,13 +721,12 @@ mod tests {
         let root = B256::repeat_byte(1);
         let leaves = vec![B256::repeat_byte(2); 1 << 16];
         std::thread::scope(|scope| {
-            let writers = [(); 2].map(|()| {
-                scope.spawn(|| {
-                    for _ in 0..25 {
-                        record.store_leaves(root, leaves.clone()).unwrap();
-                    }
-                })
-            });
+            let store = || {
+                for _ in 0..25 {
+                    record.store_leaves(root, leaves.clone()).unwrap();
+                }
+            };
+            let writers = [scope.spawn(store), scope.spawn(store)];
             while writers.iter().any(|writer| !writer.is_finished()) {
                 if let Some(read) = record.stored_leaves(root).unwrap() {
                     assert_eq!(read.len(), leaves.len());

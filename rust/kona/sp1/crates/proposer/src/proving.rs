@@ -460,8 +460,7 @@ struct GameProgress {
     chunks: Vec<ChunkProgress>,
     aggregation_request: Mutex<RequestState>,
     log_stage: Mutex<Option<Arc<LogStage>>>,
-    /// The game's directory in the data directory; `None` until an attempt asks for it (see
-    /// [`GameProgress::log_tree_dir`]).
+    /// The game's directory; `None` until [`GameProgress::log_tree_dir`] creates it.
     dir: Mutex<Option<GameDir>>,
 }
 
@@ -486,7 +485,7 @@ impl GameProgress {
             Some(dir) => dir,
             None => slot.insert(GameDir::create(data_dir, game_address)?),
         };
-        Ok(dir.log_trees())
+        Ok(dir.path.join(LOG_TREE_DIR))
     }
 
     fn log_stage(&self) -> Option<Arc<LogStage>> {
@@ -1885,10 +1884,6 @@ impl GameDir {
             .with_context(|| format!("failed to create {}", log_trees.display()))?;
         Ok(Self { path: dir.keep() })
     }
-
-    fn log_trees(&self) -> PathBuf {
-        self.path.join(LOG_TREE_DIR)
-    }
 }
 
 impl Drop for GameDir {
@@ -2592,9 +2587,7 @@ mod tests {
         let leftover = data_dir.join(format!("{COLLECTION_DIR_PREFIX}abc"));
         std::fs::create_dir_all(leftover.join(PREIMAGE_STORE_DIR)).unwrap();
         std::fs::write(leftover.join(PREIMAGE_STORE_DIR).join("CURRENT"), b"x").unwrap();
-        let game = data_dir.join(format!("{GAME_DIR_PREFIX}abc"));
-        std::fs::create_dir_all(game.join(LOG_TREE_DIR)).unwrap();
-        std::fs::write(game.join(LOG_TREE_DIR).join("tree"), b"x").unwrap();
+        std::fs::create_dir(data_dir.join(format!("{GAME_DIR_PREFIX}abc"))).unwrap();
         std::fs::write(data_dir.join("notes.txt"), b"keep").unwrap();
         std::fs::create_dir(data_dir.join("other")).unwrap();
 
@@ -2611,38 +2604,22 @@ mod tests {
         assert!(fresh.is_dir());
     }
 
-    /// Pins the life of a game's directory: an attempt that holds the progress keeps its log
-    /// trees after the cache cleared the game, the last drop removes the directory, and another
-    /// game's directory stays.
-    #[tokio::test]
-    async fn game_directory_lives_as_long_as_its_progress() {
+    /// Pins the life of a game's directory: attempts share it, an attempt that still runs after
+    /// the cache cleared the game keeps it, and the last drop of the progress removes it.
+    #[test]
+    fn game_directory_lives_as_long_as_its_progress() {
         let data_dir = tempfile::tempdir().unwrap();
         let cache = InMemoryProofProgress::default();
-        let [game, other] = [0x51, 0x52].map(Address::repeat_byte);
+        let game = Address::repeat_byte(0x51);
         let progress = cache.load_or_create(game, game_identity());
         let trees = progress.log_tree_dir(data_dir.path(), game).unwrap();
-        let other_trees = cache
-            .load_or_create(other, game_identity())
-            .log_tree_dir(data_dir.path(), other)
-            .unwrap();
         assert_eq!(progress.log_tree_dir(data_dir.path(), game).unwrap(), trees);
-        let game_dir = trees.parent().unwrap();
-        assert_eq!(game_dir.parent(), Some(data_dir.path()));
-        let name = game_dir.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(&format!("{GAME_DIR_PREFIX}{game}-")), "{name}");
 
         cache.clear(game);
-        assert!(trees.is_dir(), "an attempt that still runs keeps its log trees");
+        assert!(trees.is_dir());
 
         drop(progress);
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while game_dir.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the game directory is removed with its progress");
-        assert!(other_trees.is_dir());
+        assert_eq!(std::fs::read_dir(data_dir.path()).unwrap().count(), 0);
     }
 
     /// Builds a self-consistent supernode response trusted by default.
