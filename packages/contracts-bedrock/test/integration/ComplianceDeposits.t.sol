@@ -415,7 +415,7 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
     }
 
     /// @notice Returns the number of items the module held since the last log read.
-    function _heldCount() internal returns (uint256 count_) {
+    function _heldCount() internal view returns (uint256 count_) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(module) && logs[i].topics[0] == Held.selector) count_++;
