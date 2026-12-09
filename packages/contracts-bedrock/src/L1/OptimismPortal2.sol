@@ -897,8 +897,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     ///         If a bridge hook is set, the hook can hold the deposit, unless the sender is the
     ///         ProxyAdmin owner. A held deposit does not emit TransactionDeposited until the hook
     ///         completes it. It is charged before it is held, so the gas the hold spends,
-    ///         including in the token's code, is paid on **top of the charge**. No deposit can
-    ///         start while another is being held.
+    ///         including in the token's code, is paid on top of the charge. While a deposit is
+    ///         held, no other deposit can start, unless the sender is the ProxyAdmin owner.
     /// @dev    The `msg.value` is locked on the ETHLockbox and minted as ETH when the deposit
     ///         arrives on L2, while `_value` specifies how much ETH to send to the target.
     /// @param _to         Target address on L2.
