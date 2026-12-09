@@ -7,7 +7,7 @@ pub mod isthmus;
 use reth_execution_types::BlockExecutionResult;
 pub use reth_optimism_chainspec::decode_holocene_base_fee;
 
-use crate::proof::calculate_receipt_root_optimism;
+use crate::proof::{calculate_receipt_root_optimism, receipt_root_strips_deposit_nonce};
 use alloc::vec::Vec;
 use alloy_consensus::{BlockHeader, EMPTY_OMMER_ROOT_HASH, TxReceipt};
 use alloy_eips::Encodable2718;
@@ -130,9 +130,8 @@ pub fn validate_block_post_execution(
     if chain_spec.is_byzantium_active_at_block(header.number()) {
         // The engine tree precomputes the root with the deposit nonce, which
         // `calculate_receipt_root_optimism` strips between Regolith and Canyon.
-        let strips_deposit_nonce = chain_spec.is_regolith_active_at_timestamp(header.timestamp()) &&
-            !chain_spec.is_canyon_active_at_timestamp(header.timestamp());
-        let receipt_root_bloom = receipt_root_bloom.filter(|_| !strips_deposit_nonce);
+        let receipt_root_bloom = receipt_root_bloom
+            .filter(|_| !receipt_root_strips_deposit_nonce(chain_spec, header.timestamp()));
 
         let result = if let Some((receipts_root, logs_bloom)) = receipt_root_bloom {
             compare_receipts_root_and_logs_bloom(
