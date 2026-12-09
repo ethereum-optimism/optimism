@@ -7,7 +7,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
-    fs, io,
+    fs,
+    io::{self, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
@@ -64,8 +65,9 @@ pub(crate) struct NativeConsolidation {
 }
 
 /// Runs the consolidation natively over `collector`, with the entries of `batches`, the public
-/// values of the batch proofs that the stdin will carry. With `log_tree_dir`, each log tree is
-/// stored there when built and read back when the run needs it again.
+/// values of the batch proofs that the stdin will carry. With `log_tree_dir`, a directory that the
+/// caller made, the run reads each log tree it needs from there and stores each one it builds.
+/// Runs can share the directory, also at the same time.
 ///
 /// After a host failure, the run stops at its next asynchronous host read. A read inside a trie
 /// walk is synchronous, so a check that is already running finishes first.
@@ -79,10 +81,6 @@ pub(crate) async fn run_native_consolidation<P>(
 where
     P: CommsClient + FlushableCache + Debug + Send + Sync + Clone + 'static,
 {
-    if let Some(dir) = log_tree_dir {
-        fs::create_dir_all(dir)
-            .with_context(|| format!("failed to create log tree directory {}", dir.display()))?;
-    }
     let record = Arc::new(LogCommitmentRecord {
         tree_dir: log_tree_dir.map(Path::to_path_buf),
         ..Default::default()
@@ -157,7 +155,8 @@ struct LogCommitmentRecord {
     state: Mutex<RecordState>,
     /// Wakes [`run_native_consolidation`] on the first host failure.
     failure: Notify,
-    /// Where built log trees are stored, one file of leaves per receipts root.
+    /// Where built log trees are stored, one file of leaves per receipts root. Other runs can
+    /// read and store trees there at the same time.
     tree_dir: Option<PathBuf>,
 }
 
@@ -215,11 +214,17 @@ impl LogCommitmentRecord {
         read_leaves(&dir.join(receipts_root.to_string()))
     }
 
-    /// Stores `leaves` as the tree of `receipts_root` when the record has a tree directory.
+    /// Stores `leaves` as the tree of `receipts_root` when the record has a tree directory. The
+    /// file gets its name only when it is whole, since another run can read the tree or store the
+    /// same one at the same time.
     fn store_leaves(&self, receipts_root: B256, leaves: Vec<B256>) -> Result<Vec<B256>> {
         if let Some(dir) = &self.tree_dir {
             let path = dir.join(receipts_root.to_string());
-            fs::write(&path, leaves.concat())
+            tempfile::NamedTempFile::new_in(dir)
+                .and_then(|mut file| {
+                    file.write_all(&leaves.concat())?;
+                    file.persist(&path).map_err(|err| err.error)
+                })
                 .with_context(|| format!("failed to write log tree {}", path.display()))?;
         }
         Ok(leaves)
@@ -642,7 +647,8 @@ mod tests {
     }
 
     /// Pins a stored log tree that serves a run without the block's receipts. The second run
-    /// starts with no tree in memory, as a run does after evicting one, so it reads the file.
+    /// starts with no tree in memory, as a later run on the same directory does, so it reads the
+    /// file.
     #[tokio::test(flavor = "multi_thread")]
     async fn stored_tree_serves_a_later_run() {
         let chains = chains();
@@ -706,6 +712,32 @@ mod tests {
             .unwrap();
         let err = read_leaves(&path).unwrap_err();
         assert!(err.to_string().contains("has 63 bytes"), "{err:#}");
+    }
+
+    /// Pins whole trees for a reader while two runs store the same tree: a read gives no tree or
+    /// every leaf, and only the tree's file stays.
+    #[test]
+    fn concurrent_stores_show_only_whole_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let record =
+            LogCommitmentRecord { tree_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        let root = B256::repeat_byte(1);
+        let leaves = vec![B256::repeat_byte(2); 1 << 16];
+        std::thread::scope(|scope| {
+            let writers = [(); 2].map(|()| {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        record.store_leaves(root, leaves.clone()).unwrap();
+                    }
+                })
+            });
+            while writers.iter().any(|writer| !writer.is_finished()) {
+                if let Some(read) = record.stored_leaves(root).unwrap() {
+                    assert_eq!(read.len(), leaves.len());
+                }
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     /// Pins at most [`MAX_CACHED_TREES`] trees, evicting the least recently used.
