@@ -68,10 +68,15 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     ///         no verdict is held instead of rejected.
     uint64 public holdDelay;
 
-    /// @notice Senders exempt from entry screening, except for the deny list.
+    /// @notice Senders exempt from entry screening, except for the deny list. One entry covers the
+    ///         address both as an L1 deposit sender and as an L2 withdrawal sender, so only list
+    ///         an address that the same party controls on both chains. An L1 contract sends
+    ///         withdrawals from its aliased address, which needs its own entry.
     mapping(address => bool) public allowlisted;
 
-    /// @notice Parties whose new items are held and whose held items cannot complete.
+    /// @notice Parties whose new items are held and whose held items cannot complete. One entry
+    ///         covers the address on both chains. Deny an L1 contract's aliased address too, to
+    ///         cover the withdrawals it sends.
     mapping(address => bool) public denylisted;
 
     /// @notice Thrown when a withdrawal with no verdict is finalized before its Holdable Time.
