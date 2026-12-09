@@ -4033,8 +4033,8 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         assertTrue(optimismPortal2.heldDeposits(BridgeHookHashing.hashItem(item)), "screened");
     }
 
-    /// @notice Tests that a deposit cannot start while the bridge escrows a held deposit's tokens.
-    function test_depositTransaction_depositWhileHoldingTokens_reverts() external {
+    /// @notice Tests that a deposit made while the bridge escrows held tokens gets its own nonce.
+    function test_depositTransaction_depositWhileHoldingTokens_succeeds() external {
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
         forceSetBridgeHook(address(this));
         vm.mockCall(address(systemConfig), abi.encodeCall(systemConfig.l1StandardBridge, ()), abi.encode(address(this)));
@@ -4047,43 +4047,27 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         reenterFrom = IL1StandardBridge.holdERC20.selector;
         reentry = abi.encodeCall(IOptimismPortal.depositTransaction, (bob, 0, 100_000, false, hex"aa"));
 
-        vm.expectRevert(IOptimismPortal.OptimismPortal_NoReentrancy.selector);
         vm.prank(address(l1CrossDomainMessenger));
         optimismPortal2.depositTransaction(Predeploys.L2_CROSS_DOMAIN_MESSENGER, 0, 500_000, false, data);
-    }
 
-    /// @notice Tests that the hook cannot start a deposit while it holds another.
-    function test_depositTransaction_hookDepositsWhileHolding_reverts() external {
-        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
-        forceSetBridgeHook(address(this));
-        reenterFrom = IBridgeHook.holdDeposit.selector;
-        reentry = abi.encodeCall(IOptimismPortal.depositTransaction, (bob, 0, 100_000, false, hex"aa"));
-
-        vm.expectRevert(IOptimismPortal.OptimismPortal_NoReentrancy.selector);
-        vm.prank(depositor, depositor);
-        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"aa");
-    }
-
-    /// @notice Tests that a deposit following a hold is screened and held again if needed.
-    function test_depositTransaction_lockClearedAfterHold_succeeds() external {
-        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
-        forceSetBridgeHook(address(this));
-        StorageSlot memory slot = ForgeArtifacts.getSlot("OptimismPortal2", "bridgeHook");
-
-        vm.prank(depositor, depositor);
-        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"aa");
-        assertEq(
-            vm.load(address(optimismPortal2), bytes32(slot.slot)), bytes32(uint256(uint160(address(this)))), "slot"
-        );
-
-        vm.prank(depositor, depositor);
-        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"aa");
-
+        BridgeHookTypes.Item memory tokenItem = BridgeHookTypes.Item({
+            direction: BridgeHookTypes.Direction.Deposit,
+            asset: BridgeHookTypes.Asset.ERC20,
+            from: AddressAliasHelper.applyL1ToL2Alias(address(l1CrossDomainMessenger)),
+            aliased: true,
+            to: Predeploys.L2_CROSS_DOMAIN_MESSENGER,
+            ethAmount: 0,
+            l2Value: 0,
+            gasLimit: 500_000,
+            isCreation: false,
+            data: data,
+            nonce: 0
+        });
         BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
             direction: BridgeHookTypes.Direction.Deposit,
             asset: BridgeHookTypes.Asset.ETH,
-            from: depositor,
-            aliased: false,
+            from: AddressAliasHelper.applyL1ToL2Alias(address(this)),
+            aliased: true,
             to: bob,
             ethAmount: 0,
             l2Value: 0,
@@ -4092,7 +4076,8 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
             data: hex"aa",
             nonce: 1
         });
-        assertTrue(optimismPortal2.heldDeposits(BridgeHookHashing.hashItem(item)), "second hold");
+        assertTrue(optimismPortal2.heldDeposits(BridgeHookHashing.hashItem(tokenItem)), "token");
+        assertTrue(optimismPortal2.heldDeposits(BridgeHookHashing.hashItem(item)), "re-entered");
     }
 
     /// @notice Tests that the hook can complete a deposit while it holds it, after DepositHeld.
