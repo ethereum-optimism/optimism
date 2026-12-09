@@ -109,7 +109,7 @@ contract VisionPolicyV1_Constructor_Test is VisionPolicyV1_TestInit {
         );
 
         assertEq(address(deployed), expected);
-        assertEq(address(deployed.module()), module);
+        assertEq(deployed.module(), module);
         assertEq(deployed.startBlock(), block.number);
         assertEq(deployed.owner(), owner);
         assertEq(deployed.verdictWriter(), verdictWriter);

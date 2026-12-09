@@ -98,7 +98,7 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         assertEq(address(deployed.bridge()), address(l1StandardBridge), "module bridge");
         assertEq(address(deployed.policy()), address(policy), "module policy");
 
-        assertEq(address(policy.module()), address(deployed), "policy module");
+        assertEq(policy.module(), address(deployed), "policy module");
         assertEq(policy.owner(), policyOwner, "policy owner");
         assertEq(policy.verdictWriter(), verdictWriter, "policy verdict writer");
         assertEq(policy.maxVerdictValidity(), input.maxVerdictValidity, "policy max verdict validity");

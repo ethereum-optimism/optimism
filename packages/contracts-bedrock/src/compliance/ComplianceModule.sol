@@ -111,6 +111,9 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     /// @notice Thrown when any caller tries to renounce ownership.
     error ComplianceModule_OwnershipNotRenounceable();
 
+    /// @notice Thrown when the policy is bound to a different module.
+    error ComplianceModule_PolicyModuleMismatch();
+
     /// @notice Emitted when an item is held.
     /// @param id   The item identifier.
     /// @param item The full item.
@@ -156,7 +159,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     ///         The module owner manages the policy and screening bypass, separately from proxy
     ///         upgrades. The Portal does not need to be initialized first.
     /// @param _owner                  The nonzero address that will own the module.
-    /// @param _policy                 The nonzero address of the initial policy.
+    /// @param _policy                 The initial policy, bound to this module.
     /// @param _portal                 The Portal that will use this module as its bridge hook.
     /// @param _l1CrossDomainMessenger The L1CrossDomainMessenger for the same chain.
     /// @param _l1StandardBridge       The L1StandardBridge for the same chain.
@@ -177,6 +180,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
             _owner == address(0) || address(_policy) == address(0) || address(_portal) == address(0)
                 || address(_l1CrossDomainMessenger) == address(0) || address(_l1StandardBridge) == address(0)
         ) revert ComplianceModule_ZeroAddress();
+        _assertPolicyModule(_policy);
 
         _transferOwnership(_owner);
         policy = _policy;
@@ -290,9 +294,10 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     }
 
     /// @notice Sets the policy. Only the owner can call.
-    /// @param _policy The new policy.
+    /// @param _policy The new policy, bound to this module.
     function setPolicy(IPolicy _policy) external onlyOwner {
         if (address(_policy) == address(0)) revert ComplianceModule_ZeroAddress();
+        _assertPolicyModule(_policy);
 
         IPolicy previousPolicy = policy;
         policy = _policy;
@@ -331,6 +336,12 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     /// @notice Reverts unless the caller is the policy.
     function _assertOnlyPolicy() internal view {
         if (msg.sender != address(policy)) revert ComplianceModule_CallerNotPolicy();
+    }
+
+    /// @notice Reverts unless the policy is bound to this module.
+    /// @param _policy The policy to check.
+    function _assertPolicyModule(IPolicy _policy) internal view {
+        if (_policy.module() != address(this)) revert ComplianceModule_PolicyModuleMismatch();
     }
 
     /// @notice Records a hold without changing any recorded verdict. For escrowed tokens, adds

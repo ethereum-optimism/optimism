@@ -72,6 +72,7 @@ abstract contract ComplianceModule_TestInit is CommonTest {
         );
 
         module = _newProxy();
+        _mockPolicyModule(policy, module);
         vm.prank(address(moduleProxyAdmin));
         module.initialize(moduleOwner, policy, optimismPortal2, l1CrossDomainMessenger, l1StandardBridge);
 
@@ -95,6 +96,11 @@ abstract contract ComplianceModule_TestInit is CommonTest {
         );
         vm.prank(custodian);
         moduleProxyAdmin.upgrade(payable(address(proxy_)), address(impl));
+    }
+
+    /// @notice Makes a policy address report the module it is bound to.
+    function _mockPolicyModule(IPolicy _policy, IComplianceModule _module) internal {
+        vm.mockCall(address(_policy), abi.encodeCall(IPolicy.module, ()), abi.encode(_module));
     }
 
     /// @notice Sets heldTokensTotal for an L1 token directly in module storage.
@@ -128,6 +134,7 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
     /// @notice Tests that initialize sets the owner, policy and addresses and emits both events.
     function test_initialize_succeeds() external {
         IComplianceModule proxy = _newProxy();
+        _mockPolicyModule(policy, proxy);
 
         vm.expectEmit(address(proxy));
         emit OwnershipTransferred(address(0), moduleOwner);
@@ -162,6 +169,7 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
                 _args: DeployUtils.encodeConstructor(abi.encodeCall(IProxy.__constructor__, (custodian)))
             })
         );
+        _mockPolicyModule(policy, IComplianceModule(address(proxy)));
 
         vm.prank(custodian);
         proxy.upgradeToAndCall(
@@ -231,6 +239,15 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
                 IL1StandardBridge(payable(args[i][2]))
             );
         }
+    }
+
+    /// @notice Tests that initialize reverts for a policy bound to another module.
+    function test_initialize_wrongModule_reverts() external {
+        IComplianceModule proxy = _newProxy();
+
+        vm.expectRevert(IComplianceModule.ComplianceModule_PolicyModuleMismatch.selector);
+        vm.prank(address(moduleProxyAdmin));
+        proxy.initialize(moduleOwner, policy, optimismPortal2, l1CrossDomainMessenger, l1StandardBridge);
     }
 }
 
@@ -1220,6 +1237,7 @@ contract ComplianceModule_RecordVerdict_Test is ComplianceModule_TestInit {
     /// @notice Tests that only the current policy can record a verdict after a policy change.
     function test_recordVerdict_replacedPolicy_succeeds() external {
         IPolicy newPolicy = IPolicy(makeAddr("newPolicy"));
+        _mockPolicyModule(newPolicy, module);
         bytes32 id = keccak256("item");
         uint64 expiresAt = uint64(block.timestamp + 1 days);
         vm.prank(moduleOwner);
@@ -1288,6 +1306,9 @@ contract ComplianceModule_SetPolicy_Test is ComplianceModule_TestInit {
     /// @notice Tests that setPolicy sets the policy, emits PolicySet and keeps item records.
     function testFuzz_setPolicy_succeeds(IPolicy _newPolicy) external {
         vm.assume(address(_newPolicy) != address(0));
+        assumeNotPrecompile(address(_newPolicy));
+        assumeNotForgeAddress(address(_newPolicy));
+        _mockPolicyModule(_newPolicy, module);
         bytes32 id = keccak256("item");
         uint64 heldAt = uint64(block.timestamp);
         uint64 expiresAt = uint64(block.timestamp + 1 days);
@@ -1308,6 +1329,23 @@ contract ComplianceModule_SetPolicy_Test is ComplianceModule_TestInit {
         vm.expectRevert(IComplianceModule.ComplianceModule_ZeroAddress.selector);
         vm.prank(moduleOwner);
         module.setPolicy(IPolicy(address(0)));
+    }
+
+    /// @notice Tests that setPolicy reverts for a policy bound to another module.
+    function test_setPolicy_wrongModule_reverts() external {
+        IPolicy newPolicy = IPolicy(makeAddr("newPolicy"));
+        _mockPolicyModule(newPolicy, IComplianceModule(makeAddr("otherModule")));
+
+        vm.expectRevert(IComplianceModule.ComplianceModule_PolicyModuleMismatch.selector);
+        vm.prank(moduleOwner);
+        module.setPolicy(newPolicy);
+    }
+
+    /// @notice Tests that setPolicy reverts for a policy address without code.
+    function test_setPolicy_noCode_reverts() external {
+        vm.expectRevert(bytes(""));
+        vm.prank(moduleOwner);
+        module.setPolicy(IPolicy(makeAddr("newPolicy")));
     }
 }
 
@@ -1873,6 +1911,7 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
             .sig(IOptimismPortal2.heldDeposits.selector)
             .with_key(id)
             .checked_write(true);
+        _mockPolicyModule(IPolicy(address(this)), module);
         vm.prank(moduleOwner);
         module.setPolicy(IPolicy(address(this)));
         reentry = abi.encodeCall(IComplianceModule.completeDeposit, (item));

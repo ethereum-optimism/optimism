@@ -27,6 +27,7 @@ interface IComplianceModule is IBridgeHook {
     error ComplianceModule_ZeroExpiry();
     error ComplianceModule_Paused();
     error ComplianceModule_OwnershipNotRenounceable();
+    error ComplianceModule_PolicyModuleMismatch();
     error InvalidInitialization();
     error NotInitializing();
     error OwnableUnauthorizedAccount(address account);

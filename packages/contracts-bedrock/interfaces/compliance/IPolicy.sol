@@ -9,6 +9,7 @@ interface IPolicy {
         address recipient;
     }
 
+    function module() external view returns (address module_);
     function screenDeposit(BridgeHookTypes.Item calldata _item, Parties calldata _parties) external returns (bool pass_);
     function screenWithdrawal(
         BridgeHookTypes.Item calldata _item,

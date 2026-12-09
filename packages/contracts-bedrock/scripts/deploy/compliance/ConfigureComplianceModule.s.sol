@@ -188,7 +188,7 @@ contract ConfigureComplianceModule is Script {
         require(address(module.policy()) == address(_policy), "ConfigureComplianceModule: module policy mismatch");
         require(module.owner() == _input.moduleOwner, "ConfigureComplianceModule: module owner mismatch");
 
-        require(address(_policy.module()) == address(module), "ConfigureComplianceModule: policy module mismatch");
+        require(_policy.module() == address(module), "ConfigureComplianceModule: policy module mismatch");
         require(_policy.owner() == _input.policyOwner, "ConfigureComplianceModule: policy owner mismatch");
         require(
             _policy.verdictWriter() == _input.verdictWriter, "ConfigureComplianceModule: policy verdictWriter mismatch"

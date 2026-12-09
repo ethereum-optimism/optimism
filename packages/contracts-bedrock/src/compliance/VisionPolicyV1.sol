@@ -132,8 +132,8 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     }
 
     /// @notice Returns the module this policy serves.
-    function module() external view returns (IComplianceModule module_) {
-        module_ = MODULE;
+    function module() external view returns (address module_) {
+        module_ = address(MODULE);
     }
 
     /// @notice Returns the L1 block this policy was deployed in. A reader searching for this
