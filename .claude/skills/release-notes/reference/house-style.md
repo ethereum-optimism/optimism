@@ -14,7 +14,7 @@ Read those two before drafting.
 ```markdown
 ## Overview
 
-<!-- block type follows the recommendation: NOTE / IMPORTANT / CAUTION -->
+<!-- block type: NOTE for optional, IMPORTANT otherwise; CAUTION only for an upgrade-time risk such as data loss -->
 > [!IMPORTANT]
 > This is a <recommendation> release <for whom>. It contains <what kind of changes>.
 
@@ -74,11 +74,14 @@ operators running the built-in `--network` configs, and a strongly recommended o
 everyone else" — rather than pitching it at everyone on the strength of something most
 operators never see.
 
-**The callout type follows the recommendation**: `> [!NOTE]` for `optional`,
-`> [!IMPORTANT]` for either recommended level, `> [!CAUTION]` for `required`. Those three and
-no others. This block is also the note's only callout — if you reach for a second, the
-content is an entry in the change list, or belongs in `## Breaking changes`. The one exception
-is `kona-node`, whose callout should always be:
+**The callout type follows the recommendation**: `> [!NOTE]` for `optional`, and
+`> [!IMPORTANT]` for either recommended level and for `required`, including an upgrade
+needed before a hardfork activates: the risk there comes from staying on the old version.
+Reserve `> [!CAUTION]` for an exceptionally serious risk operators face while upgrading, such
+as data loss if they skip a migration step, and state the risk and the action that prevents
+it. Those three and no others. This block is also the note's only callout — if you reach
+for a second, the content is an entry in the change list, or belongs in `## Breaking changes`.
+The one exception is `kona-node`, whose callout should always be:
 
 ```markdown
 > [!NOTE]
