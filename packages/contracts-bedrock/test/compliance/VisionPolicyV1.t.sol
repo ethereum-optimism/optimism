@@ -26,6 +26,7 @@ abstract contract VisionPolicyV1_TestInit is Test {
     event VerdictWriterSet(address indexed previousVerdictWriter, address indexed newVerdictWriter);
     event MaxVerdictValiditySet(uint64 maxVerdictValidity);
     event HoldDelaySet(uint64 holdDelay);
+    event CompletionFailed(bytes32 indexed id);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -1008,6 +1009,208 @@ contract VisionPolicyV1_ClearAndCompleteWithdrawal_Test is VisionPolicyV1_TestIn
         vm.expectRevert(bytes(hex"c0ffee"));
         vm.prank(verdictWriter);
         policy.clearAndCompleteWithdrawal(item, uint64(block.timestamp + 1));
+    }
+}
+
+/// @title VisionPolicyV1_ClearAndCompleteBatch_Test
+/// @notice Tests the `clearAndCompleteBatch` function of the `VisionPolicyV1` contract.
+contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
+    /// @notice Fixed expected gas caps. These tests must detect changes to them.
+    uint256 internal constant DEPOSIT_COMPLETION_GAS = 750_000;
+    uint256 internal constant WITHDRAWAL_COMPLETION_GAS = 750_000;
+    uint256 internal constant COMPLETION_GAS_PER_BYTE = 32;
+    uint256 internal constant NEW_ACCOUNT_STATE_GAS = 183_600;
+
+    /// @notice Returns a held ETH item in the given direction.
+    function _item(
+        BridgeHookTypes.Direction _direction,
+        uint256 _nonce
+    )
+        internal
+        view
+        returns (BridgeHookTypes.Item memory)
+    {
+        return BridgeHookTypes.Item({
+            direction: _direction,
+            asset: BridgeHookTypes.Asset.ETH,
+            from: sender,
+            aliased: false,
+            to: recipient,
+            ethAmount: 1 ether,
+            l2Value: 0,
+            gasLimit: 100_000,
+            isCreation: false,
+            data: hex"",
+            nonce: _nonce
+        });
+    }
+
+    /// @notice Returns the gas a withdrawal needs above the Portal to give its target the gas limit.
+    function _scaled(uint256 _gasLimit) internal pure returns (uint256) {
+        return _gasLimit * 64 * 64 / (63 * 63);
+    }
+
+    /// @notice Returns one expiry per item, all the same.
+    function _expiries(uint256 _count, uint64 _expiresAt) internal pure returns (uint64[] memory expiries_) {
+        expiries_ = new uint64[](_count);
+        for (uint256 i; i < _count; i++) {
+            expiries_[i] = _expiresAt;
+        }
+    }
+
+    /// @notice Returns a held deposit followed by a held withdrawal.
+    function _items() internal view returns (BridgeHookTypes.Item[] memory items_) {
+        items_ = new BridgeHookTypes.Item[](2);
+        items_[0] = _item(BridgeHookTypes.Direction.Deposit, 0);
+        items_[1] = _item(BridgeHookTypes.Direction.Withdrawal, 1);
+    }
+
+    /// @notice Tests that clearAndCompleteBatch reverts for a caller other than the verdict
+    ///         writer.
+    function testFuzz_clearAndCompleteBatch_notVerdictWriter_reverts(address _caller) external {
+        vm.assume(_caller != verdictWriter);
+        BridgeHookTypes.Item[] memory items = _items();
+        address[2] memory callers = [_caller, owner];
+        for (uint256 i; i < callers.length; i++) {
+            vm.expectRevert(IVisionPolicyV1.VisionPolicyV1_Unauthorized.selector);
+            vm.prank(callers[i]);
+            policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
+        }
+    }
+
+    /// @notice Tests that clearAndCompleteBatch rejects an item's expiry at or before the current
+    ///         timestamp, or more than maxVerdictValidity seconds after it, even when the other
+    ///         items' expiries are valid.
+    function test_clearAndCompleteBatch_invalidExpiry_reverts() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        uint64[3] memory invalid = [
+            uint64(block.timestamp),
+            uint64(block.timestamp - 1),
+            uint64(block.timestamp + policy.maxVerdictValidity() + 1)
+        ];
+        vm.startPrank(verdictWriter);
+        for (uint256 i; i < invalid.length; i++) {
+            uint64[] memory expiries = _expiries(items.length, uint64(block.timestamp + 1));
+            expiries[1] = invalid[i];
+            vm.expectRevert(IVisionPolicyV1.VisionPolicyV1_InvalidExpiry.selector);
+            policy.clearAndCompleteBatch(items, expiries);
+        }
+    }
+
+    /// @notice Tests that clearAndCompleteBatch reverts unless there is exactly one expiry per
+    ///         item.
+    function test_clearAndCompleteBatch_lengthMismatch_reverts() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        uint256[2] memory lengths = [items.length - 1, items.length + 1];
+        vm.startPrank(verdictWriter);
+        for (uint256 i; i < lengths.length; i++) {
+            vm.expectRevert(IVisionPolicyV1.VisionPolicyV1_LengthMismatch.selector);
+            policy.clearAndCompleteBatch(items, _expiries(lengths[i], uint64(block.timestamp + 1)));
+        }
+    }
+
+    /// @notice Tests that each item's verdict is recorded with its own expiry before the item is
+    ///         completed, in item order, and that each item completes through the function for its
+    ///         direction.
+    function test_clearAndCompleteBatch_succeeds() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        uint64[] memory expiries = new uint64[](2);
+        expiries[0] = uint64(block.timestamp + 1);
+        expiries[1] = uint64(block.timestamp + 2);
+        bytes[4] memory expected = [
+            abi.encodeCall(IComplianceModule.recordVerdict, (BridgeHookHashing.hashItem(items[0]), expiries[0])),
+            abi.encodeCall(IComplianceModule.completeDeposit, (items[0])),
+            abi.encodeCall(IComplianceModule.recordVerdict, (BridgeHookHashing.hashItem(items[1]), expiries[1])),
+            abi.encodeCall(IComplianceModule.completeWithdrawal, (items[1]))
+        ];
+
+        vm.startStateDiffRecording();
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, expiries);
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+
+        uint256 calls;
+        for (uint256 i; i < accesses.length; i++) {
+            if (accesses[i].account != module || accesses[i].kind != VmSafe.AccountAccessKind.Call) continue;
+            assertLt(calls, expected.length, "extra call");
+            assertEq(accesses[i].data, expected[calls], vm.toString(calls));
+            calls++;
+        }
+        assertEq(calls, expected.length, "calls");
+    }
+
+    /// @notice Tests that a completion that reverts emits CompletionFailed, keeps its verdict
+    ///         and does not stop the next item from completing.
+    function test_clearAndCompleteBatch_completionReverts_succeeds() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        bytes32 id = BridgeHookHashing.hashItem(items[0]);
+        uint64 expiresAt = uint64(block.timestamp + 1);
+        vm.mockCallRevert(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[0])), hex"c0ffee");
+
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.recordVerdict, (id, expiresAt)));
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(id);
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeWithdrawal, (items[1])));
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length, expiresAt));
+    }
+
+    /// @notice Tests that an item whose gas cap does not fit in the gas left is skipped with
+    ///         CompletionFailed, without a call to complete it, and keeps its verdict.
+    function test_clearAndCompleteBatch_gasBelowCap_succeeds() external {
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](1);
+        items[0] = _item(BridgeHookTypes.Direction.Deposit, 0);
+        bytes32 id = BridgeHookHashing.hashItem(items[0]);
+        uint64 expiresAt = uint64(block.timestamp + 1);
+
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.recordVerdict, (id, expiresAt)));
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[0])), 0);
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(id);
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: 100_000 }(items, _expiries(items.length, expiresAt));
+    }
+
+    /// @notice Tests the gas each completion gets: a fixed amount and an allowance per byte of
+    ///         data, plus, for a withdrawal, its gas limit across two calls and the cost of paying
+    ///         a new account when it carries ETH.
+    function test_clearAndCompleteBatch_gasCap_succeeds() external {
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](3);
+        items[0] = _item(BridgeHookTypes.Direction.Deposit, 0);
+        items[0].data = new bytes(100);
+        items[1] = _item(BridgeHookTypes.Direction.Withdrawal, 1);
+        items[1].gasLimit = 1_000_000;
+        items[1].data = new bytes(100);
+        items[2] = _item(BridgeHookTypes.Direction.Withdrawal, 2);
+        items[2].ethAmount = 0;
+        uint256 dataGas = 100 * COMPLETION_GAS_PER_BYTE;
+        uint64[3] memory caps = [
+            uint64(DEPOSIT_COMPLETION_GAS + dataGas),
+            uint64(_scaled(items[1].gasLimit) + WITHDRAWAL_COMPLETION_GAS + dataGas + NEW_ACCOUNT_STATE_GAS * 64 / 63),
+            uint64(_scaled(items[2].gasLimit) + WITHDRAWAL_COMPLETION_GAS)
+        ];
+
+        vm.expectCall(module, 0, caps[0], abi.encodeCall(IComplianceModule.completeDeposit, (items[0])));
+        vm.expectCall(module, 0, caps[1], abi.encodeCall(IComplianceModule.completeWithdrawal, (items[1])));
+        vm.expectCall(module, 0, caps[2], abi.encodeCall(IComplianceModule.completeWithdrawal, (items[2])));
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
+    }
+
+    /// @notice Tests that a withdrawal whose gas limit is too large to ever complete is skipped
+    ///         instead of reverting the batch.
+    function test_clearAndCompleteBatch_maxGasLimit_succeeds() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        items[1].gasLimit = type(uint256).max;
+        items[0] = items[1];
+        items[1] = _item(BridgeHookTypes.Direction.Deposit, 0);
+
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeWithdrawal, (items[0])), 0);
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(BridgeHookHashing.hashItem(items[0]));
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[1])));
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
     }
 }
 

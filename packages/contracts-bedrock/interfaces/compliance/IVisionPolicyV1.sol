@@ -11,6 +11,7 @@ interface IVisionPolicyV1 is IPolicy {
     error VisionPolicyV1_OutOfBounds();
     error VisionPolicyV1_Unauthorized();
     error VisionPolicyV1_ZeroAddress();
+    error VisionPolicyV1_LengthMismatch();
     error VisionPolicyV1_OwnershipNotRenounceable();
     error OwnableUnauthorizedAccount(address account);
     error OwnableInvalidOwner(address owner);
@@ -20,6 +21,7 @@ interface IVisionPolicyV1 is IPolicy {
     event VerdictWriterSet(address indexed previousVerdictWriter, address indexed newVerdictWriter);
     event MaxVerdictValiditySet(uint64 maxVerdictValidity);
     event HoldDelaySet(uint64 holdDelay);
+    event CompletionFailed(bytes32 indexed id);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -63,6 +65,11 @@ interface IVisionPolicyV1 is IPolicy {
     function revoke(bytes32 _id) external;
     function clearAndCompleteDeposit(BridgeHookTypes.Item calldata _item, uint64 _expiresAt) external;
     function clearAndCompleteWithdrawal(BridgeHookTypes.Item calldata _item, uint64 _expiresAt) external;
+    function clearAndCompleteBatch(
+        BridgeHookTypes.Item[] calldata _items,
+        uint64[] calldata _expiresAt
+    )
+        external;
 
     function multicall(bytes[] calldata _data) external returns (bytes[] memory results_);
 

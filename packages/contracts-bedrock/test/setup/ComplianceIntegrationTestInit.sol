@@ -47,6 +47,7 @@ import { IStandardBridge } from "interfaces/universal/IStandardBridge.sol";
 abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     /// @notice Emitted by the module when it holds an item.
     event Held(bytes32 indexed id, BridgeHookTypes.Item item);
+    event CompletionFailed(bytes32 indexed id);
 
     /// @notice Topic of the Portal's TransactionDeposited event.
     bytes32 internal constant TRANSACTION_DEPOSITED = keccak256("TransactionDeposited(address,address,uint256,bytes)");
@@ -200,6 +201,14 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
         return uint64(block.timestamp) + VERDICT_VALIDITY;
     }
 
+    /// @notice One expiry per item, for clearAndCompleteBatch.
+    function _expiries(uint256 _count) internal view returns (uint64[] memory expiries_) {
+        expiries_ = new uint64[](_count);
+        for (uint256 i; i < _count; i++) {
+            expiries_[i] = _expiry();
+        }
+    }
+
     function _one(address _account) internal pure returns (address[] memory accounts_) {
         accounts_ = new address[](1);
         accounts_[0] = _account;
@@ -303,7 +312,7 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
         address _emitter,
         bytes32 _topic
     )
-        private
+        internal
         pure
         returns (uint256 count_, Vm.Log memory last_)
     {

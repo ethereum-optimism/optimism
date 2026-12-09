@@ -2,6 +2,7 @@
 pragma solidity 0.8.15;
 
 // Testing
+import { Vm } from "forge-std/Vm.sol";
 import { ComplianceIntegration_TestInit } from "test/setup/ComplianceIntegrationTestInit.sol";
 
 // Contracts
@@ -216,6 +217,63 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _assertReleased(ids[0]);
         _assertHeldDeposit(ids[1]);
         assertEq(address(module).balance, AMOUNT);
+    }
+
+    /// @notice Tests that clearAndCompleteBatch completes a held deposit of each kind within its
+    ///         gas cap, including one with the largest calldata the Portal accepts.
+    function test_clearAndCompleteBatch_deposits_succeeds() external {
+        uint256 vault = _ethVault().balance;
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](4);
+        bytes32[] memory ids = new bytes32[](4);
+
+        _depositETH(alice, bob, AMOUNT);
+        (ids[0], items[0]) = _heldDeposit();
+        _depositERC20(alice, bob, AMOUNT);
+        (ids[1], items[1]) = _heldDeposit();
+        _depositMessage(alice, bob, new bytes(10_000));
+        (ids[2], items[2]) = _heldDeposit();
+        vm.getRecordedLogs();
+        vm.prank(alice, alice);
+        optimismPortal2.depositTransaction(bob, 0, 5_000_000, false, new bytes(120_000));
+        (ids[3], items[3]) = _heldDeposit();
+        vm.roll(block.number + 1);
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length));
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 4, "published");
+        assertEq(failed, 0, "failed");
+        for (uint256 i; i < ids.length; i++) {
+            _assertReleased(ids[i]);
+        }
+        assertEq(address(module).balance, 0);
+        assertEq(_ethVault().balance, vault + AMOUNT);
+        _assertTokenCustody({ _escrowed: AMOUNT, _held: 0 });
+    }
+
+    /// @notice Tests that clearAndCompleteBatch skips a deposit that someone else completed
+    ///         first, emits CompletionFailed for it, and completes the rest of the batch.
+    function test_clearAndCompleteBatch_frontRunCompletion_succeeds() external {
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](2);
+        bytes32[] memory ids = new bytes32[](2);
+        _depositETH(alice, bob, AMOUNT);
+        (ids[0], items[0]) = _heldDeposit();
+        _depositETH(alice, bob, AMOUNT);
+        (ids[1], items[1]) = _heldDeposit();
+        _clear(ids[0]);
+        _completeDeposit(items[0]);
+
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(ids[0]);
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length));
+
+        assertEq(_publishedDepositCount(), 1);
+        _assertReleased(ids[1]);
+        assertEq(address(module).balance, 0);
     }
 
     /// @notice Tests that the deny list beats both the allowlist and a clear verdict. A refused

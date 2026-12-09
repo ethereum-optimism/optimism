@@ -10,6 +10,7 @@ import { Multicallable } from "@solady/utils/Multicallable.sol";
 import { BridgeHookHashing } from "src/libraries/BridgeHookHashing.sol";
 import { BridgeHookTypes } from "src/libraries/BridgeHookTypes.sol";
 import { Predeploys } from "src/libraries/Predeploys.sol";
+import { SafeCall } from "src/libraries/SafeCall.sol";
 
 // Interfaces
 import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
@@ -21,7 +22,7 @@ import { ISemver } from "interfaces/universal/ISemver.sol";
 ///         fixed Fee Vault rule and the verdicts its verdict writer records in the module. The
 ///         rules and their order are fixed. To change a rule, deploy a new policy.
 ///         multicall preserves msg.sender and applies access checks per call.
-///         Any failed call reverts the entire batch.
+///         Any failed call reverts the entire batch while clearAndCompleteBatch skips failed items.
 contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Semantic version.
     /// @custom:semver 1.1.0
@@ -33,6 +34,21 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice The highest value of holdDelay. Must stay below the Portal's minimum proof maturity
     ///         delay of 24 hours.
     uint64 internal constant HOLD_DELAY_CAP = 12 hours;
+
+    /// @notice Gas for completing a held deposit in clearAndCompleteBatch, before its data.
+    ///         About 1.5x what an escrowed-token deposit measured under EIP-8037 pricing.
+    uint256 internal constant DEPOSIT_COMPLETION_GAS = 750_000;
+
+    /// @notice Gas for completing a held withdrawal in clearAndCompleteBatch, on top of its gas
+    ///         limit and data. About 1.3x what an escrowed-token withdrawal measured above its
+    ///         gas limit, under EIP-8037 pricing.
+    uint256 internal constant WITHDRAWAL_COMPLETION_GAS = 750_000;
+
+    /// @notice Gas per byte of an item's data for completing it in clearAndCompleteBatch.
+    uint256 internal constant COMPLETION_GAS_PER_BYTE = 32;
+
+    /// @notice Gas clearAndCompleteBatch keeps for itself after each completion call.
+    uint256 internal constant BATCH_RESERVE_GAS = 50_000;
 
     /// @notice The module this policy screens for and records verdicts in.
     // nosemgrep: sol-safety-no-immutable-variables
@@ -78,6 +94,9 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Thrown when any caller tries to renounce ownership.
     error VisionPolicyV1_OwnershipNotRenounceable();
 
+    /// @notice Thrown when a batch does not have exactly one expiry per item.
+    error VisionPolicyV1_LengthMismatch();
+
     /// @notice Emitted when an address's allowlist status is set.
     /// @param account     The address.
     /// @param allowlisted Whether the address is on the allowlist.
@@ -100,6 +119,11 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Emitted when holdDelay is set.
     /// @param holdDelay The new value, in seconds.
     event HoldDelaySet(uint64 holdDelay);
+
+    /// @notice Emitted when clearAndCompleteBatch does not complete an item. The item keeps its
+    ///         verdict, so anyone can complete it later.
+    /// @param id The item identifier.
+    event CompletionFailed(bytes32 indexed id);
 
     /// @param _module             The module this policy serves.
     /// @param _owner              The address that can change the lists, the parameters and the
@@ -240,6 +264,42 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
         MODULE.completeWithdrawal(_item);
     }
 
+    /// @notice Records a clear verdict for each held item, then tries to complete it with a gas
+    ///         cap. Only the verdict writer can call. An item that fails, or whose cap does not
+    ///         fit in the gas left, emits CompletionFailed and keeps its verdict.
+    /// @param _items     The items as the module emitted them in Held.
+    /// @param _expiresAt The expiry timestamp, in seconds, of each item's verdict.
+    function clearAndCompleteBatch(BridgeHookTypes.Item[] calldata _items, uint64[] calldata _expiresAt) external {
+        if (_items.length != _expiresAt.length) revert VisionPolicyV1_LengthMismatch();
+
+        for (uint256 i = 0; i < _items.length; i++) {
+            BridgeHookTypes.Item calldata item = _items[i];
+            bytes32 id = BridgeHookHashing.hashItem(item);
+            _recordVerdict(id, _expiresAt[i]);
+
+            uint256 gasCap = _completionGas(item);
+            // Skip this item if the cap does not fit in the gas left.
+            if (gasleft() < gasCap * 64 / 63 + BATCH_RESERVE_GAS) {
+                emit CompletionFailed(id);
+                continue;
+            }
+
+            if (item.direction == BridgeHookTypes.Direction.Deposit) {
+                // eip150-safe: an out-of-gas only skips this item, which keeps its verdict.
+                try MODULE.completeDeposit{ gas: gasCap }(item) { }
+                catch {
+                    emit CompletionFailed(id);
+                }
+            } else {
+                // eip150-safe: an out-of-gas only skips this item, which keeps its verdict.
+                try MODULE.completeWithdrawal{ gas: gasCap }(item) { }
+                catch {
+                    emit CompletionFailed(id);
+                }
+            }
+        }
+    }
+
     /// @notice Adds senders to the allowlist. Only the owner can call.
     /// @param _accounts The addresses to add.
     function addToAllowlist(address[] calldata _accounts) external onlyOwner {
@@ -311,6 +371,21 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     function _isFeeVault(address _account) internal pure returns (bool) {
         return _account == Predeploys.SEQUENCER_FEE_WALLET || _account == Predeploys.BASE_FEE_VAULT
             || _account == Predeploys.L1_FEE_VAULT || _account == Predeploys.OPERATOR_FEE_VAULT;
+    }
+
+    /// @notice Returns the gas clearAndCompleteBatch gives an item's completion. A withdrawal's
+    ///         target needs its gas limit at the Portal.
+    ///         This assumes that happens two calls down the policy.
+    /// @param _item The deposit or withdrawal item.
+    /// @return gas_ The gas cap.
+    function _completionGas(BridgeHookTypes.Item calldata _item) internal pure returns (uint256 gas_) {
+        gas_ = _item.data.length * COMPLETION_GAS_PER_BYTE;
+        if (_item.direction == BridgeHookTypes.Direction.Deposit) return gas_ + DEPOSIT_COMPLETION_GAS;
+
+        // No transaction can give a target this much gas, so the cap only has to skip the item.
+        if (_item.gasLimit > type(uint64).max) return type(uint64).max;
+        gas_ += _item.gasLimit * 64 * 64 / (63 * 63) + WITHDRAWAL_COMPLETION_GAS;
+        if (_item.ethAmount != 0) gas_ += SafeCall.NEW_ACCOUNT_STATE_GAS * 64 / 63;
     }
 
     /// @notice Records a clear verdict in the module. Reverts unless the caller is the verdict
