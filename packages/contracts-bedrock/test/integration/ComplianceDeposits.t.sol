@@ -423,6 +423,25 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         module.completeDeposit(item);
     }
 
+    /// @notice Tests that a hook removed inside a nested completion leaves every completion counted.
+    function test_erc20Deposit_hookRemovedDuringNestedCompletion_reverts() external {
+        CallbackERC20 outer = new CallbackERC20();
+        CallbackERC20 inner = new CallbackERC20();
+        _depositToken(address(outer), remoteToken, alice, bob, AMOUNT);
+        (bytes32 outerId, BridgeHookTypes.Item memory outerItem) = _heldDeposit();
+        _clear(outerId);
+        _depositToken(address(inner), remoteToken, alice, bob, AMOUNT);
+        (bytes32 innerId, BridgeHookTypes.Item memory innerItem) = _heldDeposit();
+        _clear(innerId);
+        vm.roll(block.number + 1);
+        inner.setTransferFromCallback(address(this), abi.encodeCall(this.removeHookAndDeposit, ()));
+        outer.setTransferFromCallback(address(module), abi.encodeCall(IComplianceModule.completeDeposit, (innerItem)));
+
+        vm.expectRevert(IOptimismPortal.OutOfGas.selector);
+        vm.prank(anyone);
+        module.completeDeposit(outerItem);
+    }
+
     /// @notice Removes the hook pranking the ProxyAdmin owner, then deposits the max resource limit.
     function removeHookAndDeposit() external {
         vm.prank(proxyAdmin.owner());
