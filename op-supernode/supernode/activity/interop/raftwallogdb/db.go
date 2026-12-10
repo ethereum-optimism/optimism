@@ -164,26 +164,28 @@ func decodeExecMsg(buf []byte) (uint32, *messages.ExecutingMessage) {
 func indexFor(blockNum uint64) uint64 { return blockNum + 1 }
 func blockNumFor(idx uint64) uint64   { return idx - 1 }
 
-// Open opens or creates a raft-wal-backed LogsDB at dir.
+// Open opens or creates a raft-wal-backed LogsDB at dir. It logs with logger as given, so logger
+// should identify the chain.
 func Open(dir string, chainID eth.ChainID, logger log.Logger) (*DB, error) {
 	w, err := wal.Open(dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open raft-wal at %s: %w", dir, err)
 	}
-	cache, err := openContainsCache(dir, logger.New("chain", chainID))
+	cache, err := openContainsCache(dir, logger)
 	if err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("failed to open contains cache at %s: %w", dir, err)
 	}
 	d := &DB{w: w, containsCache: cache, chainID: chainID}
-	if err := d.refreshCache(); err != nil {
+	if err := d.loadBounds(); err != nil {
 		_ = d.Close()
 		return nil, err
 	}
 	return d, nil
 }
 
-func (d *DB) refreshCache() error {
+// loadBounds reads the database's first and latest block from raft-wal.
+func (d *DB) loadBounds() error {
 	first, err := d.w.FirstIndex()
 	if err != nil {
 		return fmt.Errorf("FirstIndex: %w", err)
@@ -299,17 +301,8 @@ func (d *DB) OpenBlock(blockNum uint64) (eth.BlockRef, uint32, map[uint32]*messa
 func (d *DB) Contains(query messages.ContainsQuery) (messages.BlockSeal, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	if !d.hasBlocks {
-		return messages.BlockSeal{}, interop.ErrFuture
-	}
-	if query.BlockNum > d.latest.Number {
-		if d.latestTS > query.Timestamp {
-			return messages.BlockSeal{}, interop.ErrConflict
-		}
-		return messages.BlockSeal{}, interop.ErrFuture
-	}
-	if query.BlockNum < d.firstBlock {
-		return messages.BlockSeal{}, interop.ErrSkipped
+	if err := d.checkContainsRange(query); err != nil {
+		return messages.BlockSeal{}, err
 	}
 
 	// The cache can only confirm the message. d.firstBlock does not change while a block is
@@ -321,21 +314,48 @@ func (d *DB) Contains(query messages.ContainsQuery) (messages.BlockSeal, error) 
 		return messages.BlockSeal{Hash: block.Hash, Number: query.BlockNum, Timestamp: block.Timestamp}, nil
 	}
 
-	rec, err := d.readBlockAt(indexFor(query.BlockNum))
+	seal, rec, err := d.containsFromWAL(query)
 	if err != nil {
 		return messages.BlockSeal{}, err
 	}
+	d.containsCache.put(pos, rec)
+	return seal, nil
+}
+
+// checkContainsRange returns the error Contains gives for a query outside the database's blocks.
+func (d *DB) checkContainsRange(query messages.ContainsQuery) error {
+	if !d.hasBlocks {
+		return interop.ErrFuture
+	}
+	if query.BlockNum > d.latest.Number {
+		if d.latestTS > query.Timestamp {
+			return interop.ErrConflict
+		}
+		return interop.ErrFuture
+	}
+	if query.BlockNum < d.firstBlock {
+		return interop.ErrSkipped
+	}
+	return nil
+}
+
+// containsFromWAL answers a query for a block in the database's range from the block's raft-wal
+// entry, and returns the entry.
+func (d *DB) containsFromWAL(query messages.ContainsQuery) (messages.BlockSeal, blockRecord, error) {
+	rec, err := d.readBlockAt(indexFor(query.BlockNum))
+	if err != nil {
+		return messages.BlockSeal{}, blockRecord{}, err
+	}
 	if query.LogIdx >= rec.LogCount {
-		return messages.BlockSeal{}, interop.ErrConflict
+		return messages.BlockSeal{}, blockRecord{}, interop.ErrConflict
 	}
 	if rec.Timestamp != query.Timestamp {
-		return messages.BlockSeal{}, fmt.Errorf("timestamp mismatch: expected %d, got %d: %w", query.Timestamp, rec.Timestamp, interop.ErrConflict)
+		return messages.BlockSeal{}, blockRecord{}, fmt.Errorf("timestamp mismatch: expected %d, got %d: %w", query.Timestamp, rec.Timestamp, interop.ErrConflict)
 	}
 	if d.messageChecksum(query, rec.LogHash(query.LogIdx)) != query.Checksum {
-		return messages.BlockSeal{}, fmt.Errorf("checksum mismatch: %w", interop.ErrConflict)
+		return messages.BlockSeal{}, blockRecord{}, fmt.Errorf("checksum mismatch: %w", interop.ErrConflict)
 	}
-	d.containsCache.put(pos, rec)
-	return messages.BlockSeal{Hash: rec.Hash, Number: query.BlockNum, Timestamp: rec.Timestamp}, nil
+	return messages.BlockSeal{Hash: rec.Hash, Number: query.BlockNum, Timestamp: rec.Timestamp}, rec, nil
 }
 
 // messageChecksum returns the checksum of the message the query asks for, if its log has the

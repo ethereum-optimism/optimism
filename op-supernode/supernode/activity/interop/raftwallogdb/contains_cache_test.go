@@ -1,6 +1,7 @@
 package raftwallogdb
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -79,49 +80,20 @@ func forkQueryAt(fork byte, n uint64, i uint32, timestamp uint64) messages.Conta
 
 func twoLogs(uint64) uint32 { return 2 }
 
-// containsFromWAL answers a query from the block's raft-wal entry alone, as Contains did before
-// the cache existed.
-func containsFromWAL(d *DB, query messages.ContainsQuery) (messages.BlockSeal, error) {
-	if !d.hasBlocks {
-		return messages.BlockSeal{}, interop.ErrFuture
-	}
-	if query.BlockNum > d.latest.Number {
-		if d.latestTS > query.Timestamp {
-			return messages.BlockSeal{}, interop.ErrConflict
-		}
-		return messages.BlockSeal{}, interop.ErrFuture
-	}
-	if query.BlockNum < d.firstBlock {
-		return messages.BlockSeal{}, interop.ErrSkipped
-	}
-	rec, err := d.readBlockAt(indexFor(query.BlockNum))
-	if err != nil {
+// containsUncached answers a query as Contains does, without the cache.
+func containsUncached(d *DB, query messages.ContainsQuery) (messages.BlockSeal, error) {
+	if err := d.checkContainsRange(query); err != nil {
 		return messages.BlockSeal{}, err
 	}
-	if query.LogIdx >= rec.LogCount {
-		return messages.BlockSeal{}, interop.ErrConflict
-	}
-	if rec.Timestamp != query.Timestamp {
-		return messages.BlockSeal{}, fmt.Errorf("timestamp mismatch: expected %d, got %d: %w", query.Timestamp, rec.Timestamp, interop.ErrConflict)
-	}
-	expectedChecksum := messages.ChecksumArgs{
-		BlockNumber: query.BlockNum,
-		LogIndex:    query.LogIdx,
-		Timestamp:   rec.Timestamp,
-		ChainID:     d.chainID,
-		LogHash:     rec.LogHash(query.LogIdx),
-	}.Checksum()
-	if expectedChecksum != query.Checksum {
-		return messages.BlockSeal{}, fmt.Errorf("checksum mismatch: %w", interop.ErrConflict)
-	}
-	return messages.BlockSeal{Hash: rec.Hash, Number: query.BlockNum, Timestamp: rec.Timestamp}, nil
+	seal, _, err := d.containsFromWAL(query)
+	return seal, err
 }
 
 // requireAnswersFromWAL asserts that Contains gives the answer the raft-wal entry gives, on the
 // lookup that may cache the block and on the one after it.
 func requireAnswersFromWAL(t *testing.T, db *DB, query messages.ContainsQuery) {
 	t.Helper()
-	want, wantErr := containsFromWAL(db, query)
+	want, wantErr := containsUncached(db, query)
 	for _, lookup := range []string{"first", "second"} {
 		got, err := db.Contains(query)
 		require.Equal(t, want, got, "%s lookup of %+v", lookup, query)
@@ -380,15 +352,41 @@ func TestContainsCache_ReadsOnlyCachedPositions(t *testing.T) {
 	require.Equal(t, cachedBlock{Hash: rec.Hash, Timestamp: 7}, block)
 	require.Equal(t, hash(0xAA), logHash)
 
-	var record [cachedBlockSize]byte
-	_, err = c.blocksFile.ReadAt(record[:], 3*cachedBlockSize)
+	var record [cacheRecordSize]byte
+	_, err = c.blocksFile.ReadAt(record[:], 3*cacheRecordSize)
 	require.NoError(t, err)
 	for _, pos := range []int64{2, 5, 70} {
-		_, err = c.blocksFile.WriteAt(record[:], pos*cachedBlockSize)
+		_, err = c.blocksFile.WriteAt(record[:], pos*cacheRecordSize)
 		require.NoError(t, err)
 		_, _, ok = c.logHash(uint64(pos), 0)
 		require.False(t, ok, "position %d", pos)
 	}
+}
+
+// TestContainsCache_RecordPastTheHashes puts a record under the current mask whose log count
+// runs past the written hashes, as noise from a lost page could: the lookups past the hashes miss,
+// and the cache stays on.
+func TestContainsCache_RecordPastTheHashes(t *testing.T) {
+	t.Parallel()
+	c, err := openContainsCache(t.TempDir(), testLogger(t))
+	require.NoError(t, err)
+	defer c.close()
+	c.put(3, blockRecord{Hash: hash(0xB1), Timestamp: 7, LogCount: 1, hashes: hash(0xAA).Bytes()})
+
+	var buf [cacheRecordSize]byte
+	encodeCacheRecord(buf[:], cacheRecord{block: cachedBlock{Hash: hash(0xB1), Timestamp: 7}, logCount: 3})
+	subtle.XORBytes(buf[:], buf[:], c.mask[:])
+	_, err = c.blocksFile.WriteAt(buf[:], 3*cacheRecordSize)
+	require.NoError(t, err)
+
+	_, logHash, ok := c.logHash(3, 0)
+	require.True(t, ok)
+	require.Equal(t, hash(0xAA), logHash)
+	for _, i := range []uint32{1, 2} {
+		_, _, ok := c.logHash(3, i)
+		require.False(t, ok, "log %d", i)
+	}
+	require.NotNil(t, c.blocksFile)
 }
 
 // TestContainsCache_EmptiedOnOpen leaves the cache files of other blocks at the same heights in
@@ -476,7 +474,8 @@ func TestContainsCache_ConcurrentLookups(t *testing.T) {
 }
 
 // TestContainsCache_LostPages zeroes the cache files of cached blocks, as when the kernel loses
-// their pages, then closes the files: every lookup still gets the raft-wal entry's answer.
+// their pages, then closes the files: every lookup still gets the raft-wal entry's answer, and
+// only the failed reads of the closed files turn the cache off.
 // TestContainsCache_BytesFromBeforeARewind covers a lost page that reads as earlier bytes.
 func TestContainsCache_LostPages(t *testing.T) {
 	t.Parallel()
@@ -502,7 +501,7 @@ func TestContainsCache_LostPages(t *testing.T) {
 				queries = append(queries, forkQuery(0, n, i), forkQuery(1, n, i))
 			}
 			for _, query := range queries {
-				want, wantErr := containsFromWAL(db, query)
+				want, wantErr := containsUncached(db, query)
 				got, err := db.Contains(query)
 				require.Equal(t, want, got, "%s: %+v", damage, query)
 				require.Equal(t, wantErr == nil, err == nil, "%s: %+v", damage, query)
@@ -524,23 +523,44 @@ func TestContainsCache_LostPages(t *testing.T) {
 	check("zeroed hashes")
 	zero(cacheBlocksFileName)
 	check("zeroed records")
+	require.True(t, db.containsCache.isCached(4))
+	require.Nil(t, logs.FindLog(testlog.NewMessageContainsFilter("Contains cache is off")))
 
 	require.NoError(t, db.containsCache.hashesFile.Close())
 	require.NoError(t, db.containsCache.blocksFile.Close())
 	check("closed files")
-	logs.RequireMessageContainedOnce(t, "Contains cache read failed")
-
-	// A block that cannot be written to the files turns the cache off, and that is logged.
-	head, ok := db.LatestSealedBlock()
-	require.True(t, ok)
-	sealFork(t, db, 0, head, 5, twoLogs)
-	require.Nil(t, logs.FindLog(testlog.NewMessageContainsFilter("Contains cache is off")))
-	_, err = db.Contains(forkQuery(0, 5, 0))
-	require.NoError(t, err)
 	require.Nil(t, db.containsCache.blocksFile)
 	require.NoFileExists(t, filepath.Join(dir, cacheBlocksFileName))
 	logs.RequireMessageContainedOnce(t, "Contains cache is off")
 	check("cache off")
+}
+
+// TestContainsCache_ReadFailureTurnsItOff fails the reads of a cache file: the first failed read
+// turns the cache off, and logs it.
+func TestContainsCache_ReadFailureTurnsItOff(t *testing.T) {
+	t.Parallel()
+	rec := blockRecord{Hash: hash(0xB1), Timestamp: 7, LogCount: 1, hashes: hash(0xAA).Bytes()}
+	for name, file := range map[string]func(c *containsCache) *os.File{
+		"Records": func(c *containsCache) *os.File { return c.blocksFile },
+		"Hashes":  func(c *containsCache) *os.File { return c.hashesFile },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logger, logs := testlog.CaptureLogger(t, log.LevelError)
+			c, err := openContainsCache(t.TempDir(), logger)
+			require.NoError(t, err)
+			defer c.close()
+			c.put(3, rec)
+			c.put(4, rec)
+			require.NoError(t, file(c).Close())
+			for _, pos := range []uint64{3, 4} {
+				_, _, ok := c.logHash(pos, 0)
+				require.False(t, ok, "position %d", pos)
+			}
+			require.Nil(t, c.blocksFile)
+			logs.RequireMessageContainedOnce(t, "Contains cache is off")
+		})
+	}
 }
 
 // TestContainsCache_BytesFromBeforeARewind puts the bytes that a cache file held before a Rewind
@@ -616,6 +636,7 @@ func TestContainsCache_BytesFromBeforeARewind(t *testing.T) {
 				_, err := db.Contains(forkQuery(forkAt(n), n, 1))
 				require.NoError(t, err, "block %d", n)
 			}
+			require.NotNil(t, db.containsCache.blocksFile, "stale bytes are noise, not a failed read")
 		})
 	}
 }
@@ -652,7 +673,7 @@ func TestContainsCache_LogIndexPastTheBlock(t *testing.T) {
 // truncate turns the cache off, and a record cannot span two pages.
 func TestContainsCache_WritesOnce(t *testing.T) {
 	t.Parallel()
-	require.Zero(t, 4096%cachedBlockSize, "records must not span pages")
+	require.Zero(t, 4096%cacheRecordSize, "records must not span pages")
 	require.Zero(t, 4096%logHashSize, "hashes must not span pages")
 	first := blockRecord{Hash: hash(0xB1), Timestamp: 7, LogCount: 1, hashes: hash(0xAA).Bytes()}
 	second := blockRecord{Hash: hash(0xB2), Timestamp: 8, LogCount: 1, hashes: hash(0xBB).Bytes()}
