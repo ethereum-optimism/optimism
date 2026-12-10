@@ -135,7 +135,7 @@ contract ConfigureComplianceModule is Script {
         for (uint256 i; i < roles.length; i++) {
             require(
                 roles[i] != address(_input.portal) && roles[i] != messenger,
-                string.concat("ConfigureComplianceModule: ", names[i], " must not be the Portal or the L1 messenger")
+                string.concat("ConfigureComplianceModule: role held by the Portal or the L1 messenger: ", names[i])
             );
         }
 

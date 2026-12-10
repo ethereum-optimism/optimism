@@ -203,7 +203,7 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
                 vm.expectRevert(
                     bytes(
                         string.concat(
-                            "ConfigureComplianceModule: ", roles[j], " must not be the Portal or the L1 messenger"
+                            "ConfigureComplianceModule: role held by the Portal or the L1 messenger: ", roles[j]
                         )
                     )
                 );
