@@ -1,6 +1,7 @@
 package raftwallogdb
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -360,6 +361,32 @@ func TestContainsCache_ReadsOnlyCachedPositions(t *testing.T) {
 		_, _, ok = c.logHash(uint64(pos), 0)
 		require.False(t, ok, "position %d", pos)
 	}
+}
+
+// TestContainsCache_RecordPastTheHashes puts a record under the current mask whose log count
+// runs past the written hashes, as noise from a lost page could: the lookups past the hashes miss,
+// and the cache stays on.
+func TestContainsCache_RecordPastTheHashes(t *testing.T) {
+	t.Parallel()
+	c, err := openContainsCache(t.TempDir(), testLogger(t))
+	require.NoError(t, err)
+	defer c.close()
+	c.put(3, blockRecord{Hash: hash(0xB1), Timestamp: 7, LogCount: 1, hashes: hash(0xAA).Bytes()})
+
+	var buf [cacheRecordSize]byte
+	encodeCacheRecord(buf[:], cacheRecord{block: cachedBlock{Hash: hash(0xB1), Timestamp: 7}, logCount: 3})
+	subtle.XORBytes(buf[:], buf[:], c.mask[:])
+	_, err = c.blocksFile.WriteAt(buf[:], 3*cacheRecordSize)
+	require.NoError(t, err)
+
+	_, logHash, ok := c.logHash(3, 0)
+	require.True(t, ok)
+	require.Equal(t, hash(0xAA), logHash)
+	for _, i := range []uint32{1, 2} {
+		_, _, ok := c.logHash(3, i)
+		require.False(t, ok, "log %d", i)
+	}
+	require.NotNil(t, c.blocksFile)
 }
 
 // TestContainsCache_EmptiedOnOpen leaves the cache files of other blocks at the same heights in

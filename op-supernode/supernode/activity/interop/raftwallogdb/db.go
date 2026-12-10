@@ -164,18 +164,19 @@ func decodeExecMsg(buf []byte) (uint32, *messages.ExecutingMessage) {
 func indexFor(blockNum uint64) uint64 { return blockNum + 1 }
 func blockNumFor(idx uint64) uint64   { return idx - 1 }
 
-// Open opens or creates a raft-wal-backed LogsDB at dir.
+// Open opens or creates a raft-wal-backed LogsDB at dir. It logs with logger as given, so logger
+// should identify the chain.
 func Open(dir string, chainID eth.ChainID, logger log.Logger) (*DB, error) {
 	w, err := wal.Open(dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open raft-wal at %s: %w", dir, err)
 	}
-	containsCache, err := openContainsCache(dir, logger)
+	cache, err := openContainsCache(dir, logger)
 	if err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("failed to open contains cache at %s: %w", dir, err)
 	}
-	d := &DB{w: w, containsCache: containsCache, chainID: chainID}
+	d := &DB{w: w, containsCache: cache, chainID: chainID}
 	if err := d.loadBounds(); err != nil {
 		_ = d.Close()
 		return nil, err
