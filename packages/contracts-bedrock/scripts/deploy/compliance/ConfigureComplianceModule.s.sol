@@ -108,8 +108,8 @@ contract ConfigureComplianceModule is Script {
         console.log("VisionPolicyV1:", address(policy_));
     }
 
-    /// @notice Asserts that the broadcaster controls the unconfigured module and that custody stays
-    ///         separate from the chain's upgrade authority.
+    /// @notice Asserts that the broadcaster controls the unconfigured module, that custody stays
+    ///         separate from the chain's upgrade authority, and that no role can be used from L2.
     /// @param _input The input parameters.
     function assertValidInput(Input memory _input) public {
         require(address(_input.module) != address(0), "ConfigureComplianceModule: module not set");
@@ -119,12 +119,25 @@ contract ConfigureComplianceModule is Script {
         require(_input.moduleOwner != address(0), "ConfigureComplianceModule: moduleOwner not set");
         require(_input.policyOwner != address(0), "ConfigureComplianceModule: policyOwner not set");
         require(_input.verdictWriter != address(0), "ConfigureComplianceModule: verdictWriter not set");
+        require(_input.maxVerdictValidity != 0, "ConfigureComplianceModule: maxVerdictValidity not set");
 
         vm.prank(address(0));
         require(
             IProxy(payable(address(_input.module))).admin() == msg.sender,
             "ConfigureComplianceModule: broadcaster is not the module admin"
         );
+
+        // Make sure neither the portal or L1CrossDomainMessenger hold any of the module's role.
+        // Both contracts call targets with calldata chosen in L2.
+        address messenger = _input.portal.systemConfig().l1CrossDomainMessenger();
+        address[4] memory roles = [_input.custodyAdmin, _input.moduleOwner, _input.policyOwner, _input.verdictWriter];
+        string[4] memory names = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 i; i < roles.length; i++) {
+            require(
+                roles[i] != address(_input.portal) && roles[i] != messenger,
+                string.concat("ConfigureComplianceModule: ", names[i], " must not be the Portal or the L1 messenger")
+            );
+        }
 
         // The custody admin can take all held value, so it must be neither the chain's upgrade
         // authority, directly or through its ProxyAdmin, nor the temporary key.
@@ -140,6 +153,10 @@ contract ConfigureComplianceModule is Script {
             _input.custodyAdmin != msg.sender, "ConfigureComplianceModule: custodyAdmin must not be the broadcaster"
         );
         require(_input.moduleOwner != msg.sender, "ConfigureComplianceModule: moduleOwner must not be the broadcaster");
+        require(_input.policyOwner != msg.sender, "ConfigureComplianceModule: policyOwner must not be the broadcaster");
+        require(
+            _input.verdictWriter != msg.sender, "ConfigureComplianceModule: verdictWriter must not be the broadcaster"
+        );
 
         // A withdrawal without a verdict must become holdable before it could be finalized.
         require(

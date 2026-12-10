@@ -176,6 +176,51 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         script.run(input);
     }
 
+    /// @notice Tests that the policy's roles cannot stay with the temporary key.
+    function test_run_broadcasterPolicyRole_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.policyOwner = address(this);
+        vm.expectRevert("ConfigureComplianceModule: policyOwner must not be the broadcaster");
+        script.run(input);
+
+        input = _input();
+        input.verdictWriter = address(this);
+        vm.expectRevert("ConfigureComplianceModule: verdictWriter must not be the broadcaster");
+        script.run(input);
+    }
+
+    /// @notice Tests that no role can be the Portal or the L1 messenger.
+    function test_run_l2ReachableRole_reverts() public {
+        address[2] memory reachable = [address(optimismPortal2), address(l1CrossDomainMessenger)];
+        string[4] memory roles = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 i; i < reachable.length; i++) {
+            for (uint256 j; j < roles.length; j++) {
+                ConfigureComplianceModule.Input memory input = _input();
+                if (j == 0) input.custodyAdmin = reachable[i];
+                else if (j == 1) input.moduleOwner = reachable[i];
+                else if (j == 2) input.policyOwner = reachable[i];
+                else input.verdictWriter = reachable[i];
+                vm.expectRevert(
+                    bytes(
+                        string.concat(
+                            "ConfigureComplianceModule: ", roles[j], " must not be the Portal or the L1 messenger"
+                        )
+                    )
+                );
+                script.run(input);
+            }
+        }
+    }
+
+    /// @notice Tests that a zero maxVerdictValidity, which an unset input holds and which makes
+    ///         every verdict write revert, is rejected.
+    function test_run_zeroMaxVerdictValidity_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.maxVerdictValidity = 0;
+        vm.expectRevert("ConfigureComplianceModule: maxVerdictValidity not set");
+        script.run(input);
+    }
+
     /// @notice Tests that every role must be set.
     function test_run_zeroRole_reverts() public {
         ConfigureComplianceModule.Input memory input = _input();
