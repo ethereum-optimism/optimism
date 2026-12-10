@@ -13,7 +13,9 @@ extern crate alloc;
 
 use alloc::{string::ToString, sync::Arc};
 use alloy_consensus::{BlockHeader, Header};
-use alloy_primitives::{B256, U256};
+use alloy_primitives::B256;
+#[cfg(feature = "std")]
+use alloy_primitives::U256;
 use core::fmt::Debug;
 use evm2::Precompiles;
 use op_alloy_consensus::{

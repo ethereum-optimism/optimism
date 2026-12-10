@@ -91,4 +91,4 @@ portable = [
 	"evm2/portable",
 	"reth-evm/portable"
 ]
-rpc = ["reth-rpc-eth-api", "reth-optimism-primitives/serde", "reth-optimism-primitives/reth-codec", "op-alloy-rpc-types", "alloy-rpc-types-eth"]
+rpc = ["std", "reth-rpc-eth-api", "reth-optimism-primitives/serde", "reth-optimism-primitives/reth-codec", "op-alloy-rpc-types", "alloy-rpc-types-eth"]
