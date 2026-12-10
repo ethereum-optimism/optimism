@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,19 +19,41 @@ const (
 	cacheBlocksFileName = "contains-cache.blocks"
 	cacheHashesFileName = "contains-cache.hashes"
 
-	// cachedBlockSize is the size of one record of contains-cache.blocks:
+	// cacheRecordSize is the size of one record of contains-cache.blocks:
 	//
 	//	[ 0..32) block hash
 	//	[32..40) timestamp  (uint64 BE)
 	//	[40..48) offset of the block's first log hash in contains-cache.hashes (uint64 BE)
 	//	[48..52) log count  (uint32 BE)
 	//	[52..64) zero
-	cachedBlockSize = 64
+	cacheRecordSize = 64
 )
 
 type cachedBlock struct {
 	Hash      common.Hash
 	Timestamp uint64
+}
+
+// cacheRecord is the record of a cached block in contains-cache.blocks.
+type cacheRecord struct {
+	block        cachedBlock
+	hashesOffset uint64
+	logCount     uint32
+}
+
+func encodeCacheRecord(buf []byte, r cacheRecord) {
+	copy(buf[0:32], r.block.Hash[:])
+	binary.BigEndian.PutUint64(buf[32:40], r.block.Timestamp)
+	binary.BigEndian.PutUint64(buf[40:48], r.hashesOffset)
+	binary.BigEndian.PutUint32(buf[48:52], r.logCount)
+}
+
+func decodeCacheRecord(buf []byte) cacheRecord {
+	return cacheRecord{
+		block:        cachedBlock{Hash: common.BytesToHash(buf[0:32]), Timestamp: binary.BigEndian.Uint64(buf[32:40])},
+		hashesOffset: binary.BigEndian.Uint64(buf[40:48]),
+		logCount:     binary.BigEndian.Uint32(buf[48:52]),
+	}
 }
 
 // containsCache lets Contains confirm a message without reading the source block's raft-wal
@@ -41,10 +64,10 @@ type cachedBlock struct {
 // held when the block was cached. That differs from a raft-wal read only if the entry can no
 // longer be read. Contains takes every other answer, and the data of a block that is not
 // cached, from the raft-wal entry. So a cache that is empty or turned off costs
-// time and changes no answer, and no error of a cache file is an error of a lookup. A cache that
-// turns off logs it, because lookups are then as slow as they were without it, and so does the
-// first read of the files that fails. Open fails if it cannot create the files, so a database
-// never starts without its cache.
+// time and changes no answer, and no error of a cache file is an error of a lookup. Any read or
+// write of the files that fails turns the cache off until the next Open, and logs it, because
+// lookups are then as slow as they were without it. Open fails if it cannot create the files, so
+// a database never starts without its cache.
 //
 // The cache is two files next to the raft-wal segments (raft-wal ignores files without its
 // suffix):
@@ -83,9 +106,7 @@ type containsCache struct {
 
 	cached    []uint64              // bit set: position → the block there is cached
 	hashesEnd uint64                // where the next cached block's hashes go
-	mask      [cachedBlockSize]byte // XORed into each record, and its first half into each hash
-
-	readFailure sync.Once
+	mask      [cacheRecordSize]byte // XORed into each record, and its first half into each hash
 }
 
 // openContainsCache opens an empty cache in dir.
@@ -108,16 +129,13 @@ func (c *containsCache) newMask() {
 	_, _ = rand.Read(c.mask[:]) // never fails
 }
 
-func (c *containsCache) logOff(err error) {
+// disable turns the cache off after a file error, and logs it. The caller holds c.mu.
+func (c *containsCache) disable(err error) {
+	if c.blocksFile == nil {
+		return
+	}
 	c.log.Error("Contains cache is off until restart: every lookup reads a whole raft-wal entry", "err", err)
-}
-
-// logReadFailure logs the first read of a cached block that fails. Lookups into such a block
-// read its raft-wal entry until the cache is next emptied.
-func (c *containsCache) logReadFailure(err error) {
-	c.readFailure.Do(func() {
-		c.log.Error("Contains cache read failed: lookups into the block read its whole raft-wal entry", "err", err)
-	})
+	c.turnOff()
 }
 
 func (c *containsCache) isCached(pos uint64) bool {
@@ -126,31 +144,39 @@ func (c *containsCache) isCached(pos uint64) bool {
 }
 
 // logHash returns the block at pos and the hash of its log i, if the block is cached and the
-// cache holds that hash. It reports false in every other case, a failed read included.
+// cache holds that hash. It reports false in every other case. A failed read turns the cache off.
 func (c *containsCache) logHash(pos uint64, i uint32) (cachedBlock, common.Hash, bool) {
+	block, h, ok, err := c.readLogHash(pos, i)
+	if err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.disable(err)
+	}
+	return block, h, ok
+}
+
+func (c *containsCache) readLogHash(pos uint64, i uint32) (cachedBlock, common.Hash, bool, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if !c.isCached(pos) {
-		return cachedBlock{}, common.Hash{}, false
+		return cachedBlock{}, common.Hash{}, false, nil
 	}
-	var buf [cachedBlockSize]byte
-	if _, err := c.blocksFile.ReadAt(buf[:], int64(pos*cachedBlockSize)); err != nil {
-		c.logReadFailure(err)
-		return cachedBlock{}, common.Hash{}, false
+	var buf [cacheRecordSize]byte
+	if _, err := c.blocksFile.ReadAt(buf[:], int64(pos*cacheRecordSize)); err != nil {
+		return cachedBlock{}, common.Hash{}, false, fmt.Errorf("read record of position %d: %w", pos, err)
 	}
 	subtle.XORBytes(buf[:], buf[:], c.mask[:])
-	hashOffset := binary.BigEndian.Uint64(buf[40:48])
-	logCount := binary.BigEndian.Uint32(buf[48:52])
-	if i >= logCount {
-		return cachedBlock{}, common.Hash{}, false
+	rec := decodeCacheRecord(buf[:])
+	// A record read from a lost page unmasks to noise, which can point past the written hashes.
+	if i >= rec.logCount || rec.hashesOffset > c.hashesEnd || uint64(i) >= (c.hashesEnd-rec.hashesOffset)/logHashSize {
+		return cachedBlock{}, common.Hash{}, false, nil
 	}
 	var h common.Hash
-	if _, err := c.hashesFile.ReadAt(h[:], int64(hashOffset+uint64(i)*logHashSize)); err != nil {
-		c.logReadFailure(err)
-		return cachedBlock{}, common.Hash{}, false
+	if _, err := c.hashesFile.ReadAt(h[:], int64(rec.hashesOffset+uint64(i)*logHashSize)); err != nil {
+		return cachedBlock{}, common.Hash{}, false, fmt.Errorf("read log hash %d of position %d: %w", i, pos, err)
 	}
 	subtle.XORBytes(h[:], h[:], c.mask[:logHashSize])
-	return cachedBlock{Hash: common.BytesToHash(buf[0:32]), Timestamp: binary.BigEndian.Uint64(buf[32:40])}, h, true
+	return rec.block, h, true, nil
 }
 
 // put caches the block at pos from its raft-wal entry.
@@ -160,17 +186,17 @@ func (c *containsCache) put(pos uint64, rec blockRecord) {
 	if c.blocksFile == nil || c.isCached(pos) {
 		return
 	}
-	var buf [cachedBlockSize]byte
-	copy(buf[0:32], rec.Hash[:])
-	binary.BigEndian.PutUint64(buf[32:40], rec.Timestamp)
-	binary.BigEndian.PutUint64(buf[40:48], c.hashesEnd)
-	binary.BigEndian.PutUint32(buf[48:52], rec.LogCount)
+	var buf [cacheRecordSize]byte
+	encodeCacheRecord(buf[:], cacheRecord{
+		block:        cachedBlock{Hash: rec.Hash, Timestamp: rec.Timestamp},
+		hashesOffset: c.hashesEnd,
+		logCount:     rec.LogCount,
+	})
 	subtle.XORBytes(buf[:], buf[:], c.mask[:])
 	_, hashesErr := c.hashesFile.WriteAt(c.masked(rec.hashes), int64(c.hashesEnd))
-	_, blockErr := c.blocksFile.WriteAt(buf[:], int64(pos*cachedBlockSize))
+	_, blockErr := c.blocksFile.WriteAt(buf[:], int64(pos*cacheRecordSize))
 	if err := errors.Join(hashesErr, blockErr); err != nil {
-		c.logOff(err)
-		c.turnOff()
+		c.disable(err)
 		return
 	}
 
@@ -202,10 +228,9 @@ func (c *containsCache) reset() {
 	if c.blocksFile == nil {
 		return
 	}
-	// If the files keep their bytes, later writes would write some bytes a second time.
+	// Frees the disk space of the emptied cache. The new mask already turns the old bytes to noise.
 	if err := errors.Join(c.blocksFile.Truncate(0), c.hashesFile.Truncate(0)); err != nil {
-		c.logOff(err)
-		c.turnOff()
+		c.disable(err)
 	}
 }
 
