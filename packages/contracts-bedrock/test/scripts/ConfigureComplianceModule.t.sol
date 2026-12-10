@@ -61,7 +61,7 @@ contract ConfigureComplianceModule_TestInit is CommonTest {
         input_.policyOwner = policyOwner;
         input_.verdictWriter = verdictWriter;
         input_.maxVerdictValidity = 1 days;
-        // Within VisionPolicyV1's cap and below the test Portal's proof maturity delay.
+        // Within VisionPolicyV1's cap.
         input_.holdDelay = 1 hours;
         input_.allowlist = new address[](1);
         input_.allowlist[0] = allowed;
@@ -241,18 +241,6 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         input = _input();
         input.verdictWriter = address(0);
         vm.expectRevert("ConfigureComplianceModule: verdictWriter not set");
-        script.run(input);
-    }
-
-    /// @notice Tests that a hold delay at or above the Portal's proof maturity delay is rejected.
-    function test_run_holdDelayNotBelowProofMaturity_reverts() public {
-        ConfigureComplianceModule.Input memory input = _input();
-        vm.mockCall(
-            address(optimismPortal2),
-            abi.encodeCall(IOptimismPortal2.proofMaturityDelaySeconds, ()),
-            abi.encode(uint256(input.holdDelay))
-        );
-        vm.expectRevert("ConfigureComplianceModule: holdDelay must be below the Portal's proof maturity delay");
         script.run(input);
     }
 

@@ -63,7 +63,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
 
     /// @notice Address of the L2 account which initiated a withdrawal in this transaction.
     ///         If the value of this variable is the default L2 sender address, then we are NOT
-    ///         inside of a call to finalizeWithdrawalTransaction.
+    ///         calling a withdrawal's target in finalizeWithdrawalTransaction or
+    ///         completeWithdrawalTransaction.
     address public l2Sender;
 
     /// @notice A list of withdrawal hashes which have been successfully finalized.

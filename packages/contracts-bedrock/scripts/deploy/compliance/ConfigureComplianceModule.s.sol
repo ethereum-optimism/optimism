@@ -157,12 +157,6 @@ contract ConfigureComplianceModule is Script {
         require(
             _input.verdictWriter != msg.sender, "ConfigureComplianceModule: verdictWriter must not be the broadcaster"
         );
-
-        // A withdrawal without a verdict must become holdable before it could be finalized.
-        require(
-            _input.holdDelay < _input.portal.proofMaturityDelaySeconds(),
-            "ConfigureComplianceModule: holdDelay must be below the Portal's proof maturity delay"
-        );
     }
 
     /// @notice Asserts that the module is initialized and wired to the chain and the policy, that

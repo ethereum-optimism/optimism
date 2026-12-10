@@ -67,8 +67,8 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     mapping(bytes32 => Record) internal _items;
 
     /// @notice Total escrowed amount held for each L1 token across all L2 token pairs.
-    ///         Includes held deposits and withdrawals. Excludes mintable tokens, which the
-    ///         bridge burns instead of transferring here.
+    ///         Includes held deposits and withdrawals. Excludes mintable tokens, which the bridge
+    ///         burns on deposit and mints on withdrawal, so only their message is held.
     mapping(address l1Token => uint256 amount) public heldTokensTotal;
 
     /// @notice Thrown when the caller is not the Portal.
