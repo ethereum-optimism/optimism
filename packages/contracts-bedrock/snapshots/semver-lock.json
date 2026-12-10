@@ -25,7 +25,7 @@
   },
   "src/L1/OptimismPortal2.sol:OptimismPortal2": {
     "initCodeHash": "0x9626918e18730c072bc7bb26be4e81d7ec9a956f4c0f5e78cf8f9c44140a3c36",
-    "sourceCodeHash": "0xe088c622b113c68a856a61a600d38a2a2a0529c8d1d1a23284cff7c2c84d0852"
+    "sourceCodeHash": "0x0ebdd8c0ee4c2f1bb5791654ee79eb3cb1d3ff1828160f901b686b0bc8956269"
   },
   "src/L1/SuperchainConfig.sol:SuperchainConfig": {
     "initCodeHash": "0x54277894f57cf988465a397cda2840e2e70e5e362c146c3b201e366da1390c9f",
@@ -156,12 +156,12 @@
     "sourceCodeHash": "0xa4fdafff1b7745bdbb46fa26d2e14b6f69c6b705a34816da0eb6544b03f3ae34"
   },
   "src/compliance/ComplianceModule.sol:ComplianceModule": {
-    "initCodeHash": "0x1486cd02fb30dbcb63267b2e5b023b4d4acb9707d4d3fb7fb074242d74d07ff8",
-    "sourceCodeHash": "0x241bc9b4a0dd72dbdd1434185153962860bdca767584c22f146ade9c66002126"
+    "initCodeHash": "0xa5b4600a72921303e8a0eccedf6504f6ca98698048353a6d3960736b8fdf35b6",
+    "sourceCodeHash": "0x1990f12c8c0debc9b10d9b4e6ce59ecdc25537bbe5bd1bcef1859baf17fe8df0"
   },
   "src/compliance/VisionPolicyV1.sol:VisionPolicyV1": {
-    "initCodeHash": "0x2bdfb1e54c8ae7eaf675df32c707e3fd7ab9bec71dcb470014bb7df8708f447e",
-    "sourceCodeHash": "0xcb0ac1039ded22b6c33f2fb8db58da9cde27a142912a2c13aaae82db8e27c9cb"
+    "initCodeHash": "0xa268bde005717e8c8204bf63410bb86637b20dfc3b07015b982f57ab182a8a85",
+    "sourceCodeHash": "0x6033a81d872686f5ba4e0a39a66c0613b71a24c20b8c3cd7dfa48e89c566dfe7"
   },
   "src/dispute/AnchorStateRegistry.sol:AnchorStateRegistry": {
     "initCodeHash": "0x18d8dfc7dde36b3778514aa0e7b93148d0a89a461621d6aede07e8cf2d540166",
