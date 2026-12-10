@@ -28,7 +28,7 @@ func blockID(num uint64, b byte) eth.BlockID {
 
 func tempDB(t *testing.T) *DB {
 	t.Helper()
-	db, err := Open(t.TempDir(), eth.ChainIDFromUInt64(10))
+	db, err := Open(t.TempDir(), eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return db
@@ -476,7 +476,7 @@ func TestClear_Empty(t *testing.T) {
 func TestPersistence(t *testing.T) {
 	dir := t.TempDir()
 	chain := eth.ChainIDFromUInt64(10)
-	db, err := Open(dir, chain)
+	db, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	parent := blockID(0, 0xA0)
 	require.NoError(t, db.SealBlock(common.Hash{}, parent, 0))
@@ -485,7 +485,7 @@ func TestPersistence(t *testing.T) {
 	require.NoError(t, db.SealBlock(parent.Hash, blk1, 100))
 	require.NoError(t, db.Close())
 
-	db2, err := Open(dir, chain)
+	db2, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	defer db2.Close()
 	latest, ok := db2.LatestSealedBlock()
@@ -500,7 +500,7 @@ func TestPersistence(t *testing.T) {
 func TestPreSealCrashLosesPending(t *testing.T) {
 	dir := t.TempDir()
 	chain := eth.ChainIDFromUInt64(10)
-	db, err := Open(dir, chain)
+	db, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	parent := blockID(5, 0x05)
 	require.NoError(t, db.SealBlock(common.Hash{}, parent, 500))
@@ -508,7 +508,7 @@ func TestPreSealCrashLosesPending(t *testing.T) {
 	require.NoError(t, db.AddLog(hash(0xBB), parent, 1, nil))
 	require.NoError(t, db.Close())
 
-	db2, err := Open(dir, chain)
+	db2, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	defer db2.Close()
 	latest, ok := db2.LatestSealedBlock()
@@ -656,7 +656,7 @@ func TestPersistence_AfterRewind(t *testing.T) {
 	// firstBlock and latest from the trimmed WAL.
 	dir := t.TempDir()
 	chain := eth.ChainIDFromUInt64(10)
-	db, err := Open(dir, chain)
+	db, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	first := blockID(100, 0x64)
 	require.NoError(t, db.SealBlock(hash(0x63), first, 1000))
@@ -667,7 +667,7 @@ func TestPersistence_AfterRewind(t *testing.T) {
 	require.NoError(t, db.Rewind(target))
 	require.NoError(t, db.Close())
 
-	db2, err := Open(dir, chain)
+	db2, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	defer db2.Close()
 
@@ -696,7 +696,7 @@ func TestPersistence_AfterClear(t *testing.T) {
 	// orphaned segments from the prior incarnation.
 	dir := t.TempDir()
 	chain := eth.ChainIDFromUInt64(10)
-	db, err := Open(dir, chain)
+	db, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	parent := blockID(0, 0xA0)
 	require.NoError(t, db.SealBlock(common.Hash{}, parent, 0))
@@ -704,7 +704,7 @@ func TestPersistence_AfterClear(t *testing.T) {
 	require.NoError(t, db.Clear())
 	require.NoError(t, db.Close())
 
-	db2, err := Open(dir, chain)
+	db2, err := Open(dir, chain, testLogger(t))
 	require.NoError(t, err)
 	defer db2.Close()
 	_, ok := db2.LatestSealedBlock()
