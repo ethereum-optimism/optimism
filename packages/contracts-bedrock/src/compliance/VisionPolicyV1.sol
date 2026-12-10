@@ -25,8 +25,8 @@ import { ISemver } from "interfaces/universal/ISemver.sol";
 ///         Any failed call reverts the entire batch while clearAndCompleteBatch skips failed items.
 contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Semantic version.
-    /// @custom:semver 1.1.0
-    string public constant version = "1.1.0";
+    /// @custom:semver 1.2.0
+    string public constant version = "1.2.0";
 
     /// @notice The highest value of maxVerdictValidity.
     uint64 internal constant MAX_VERDICT_VALIDITY_CAP = 5 days;
