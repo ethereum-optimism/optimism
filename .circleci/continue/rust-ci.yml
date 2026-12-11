@@ -790,6 +790,10 @@ jobs:
           profile: release
           enable_sccache: false
       - gcp-cli/install
+      - run:
+          name: "Select prestate publisher service account"
+          command: |
+            echo "export GCP_SERVICE_ACCOUNT_EMAIL=${PRESTATES_SERVICE_ACCOUNT_OVERRIDE:-${GCP_SERVICE_ACCOUNT_EMAIL}}" >> "$BASH_ENV"
       - gcp-oidc-authenticate:
           gcp_cred_config_file_path: /tmp/gcp_cred_config.json
           oidc_token_file_path: /tmp/oidc_token.json
@@ -804,6 +808,7 @@ jobs:
           working_directory: rust
           command: |
             set -euo pipefail
+            PRESTATES_BUCKET="${PRESTATES_BUCKET_OVERRIDE:-oplabs-network-data}"
             BRANCH_NAME=$(echo "<< pipeline.git.branch >>" | tr '/' '-')
             # Variant -> artifacts dir comes from the justfile so CI and the
             # build can't disagree about where a variant landed. Read it into an
@@ -836,11 +841,11 @@ jobs:
                 echo "Publishing commit hash data"
                 INFO_FILE=$(mktemp)
                 (echo "Commit=<< pipeline.git.revision >>" && echo "Prestate: ${PRESTATE_HASH}") > "${INFO_FILE}"
-                gsutil cp "${INFO_FILE}" "gs://oplabs-network-data/proofs/kona/cannon/${BRANCH_NAME}-${VARIANT}.bin.gz.txt"
+                gsutil cp "${INFO_FILE}" "gs://${PRESTATES_BUCKET}/proofs/kona/cannon/${BRANCH_NAME}-${VARIANT}.bin.gz.txt"
                 rm "${INFO_FILE}"
                 OBJECT="${BRANCH_NAME}-${VARIANT}"
               fi
-              gsutil cp "kona/${DIR}/prestate.bin.gz" "gs://oplabs-network-data/proofs/kona/cannon/${OBJECT}.bin.gz"
+              gsutil cp "kona/${DIR}/prestate.bin.gz" "gs://${PRESTATES_BUCKET}/proofs/kona/cannon/${OBJECT}.bin.gz"
             done
             echo "Successfully published ${#ENTRIES[@]} prestate artifacts to GCS"
       # No cache save: builds in Docker, host registry stays empty.
@@ -872,6 +877,10 @@ jobs:
           needs_clang: false
           enable_sccache: false
       - gcp-cli/install
+      - run:
+          name: "Select prestate publisher service account"
+          command: |
+            echo "export GCP_SERVICE_ACCOUNT_EMAIL=${PRESTATES_SERVICE_ACCOUNT_OVERRIDE:-${GCP_SERVICE_ACCOUNT_EMAIL}}" >> "$BASH_ENV"
       - gcp-oidc-authenticate:
           gcp_cred_config_file_path: /tmp/gcp_cred_config.json
           oidc_token_file_path: /tmp/oidc_token.json
@@ -953,11 +962,12 @@ jobs:
           working_directory: rust/kona/sp1
           command: |
             set -euo pipefail
+            PRESTATES_BUCKET="${PRESTATES_BUCKET_OVERRIDE:-oplabs-network-data}"
             : "${SP1_AGG_VKEY:?}"
             BRANCH="<< pipeline.git.branch >>"
             TAG="<< pipeline.git.tag >>"
-            GCS_DIR=gs://oplabs-network-data/proofs/kona/sp1
-            HTTP_DIR=https://storage.googleapis.com/oplabs-network-data/proofs/kona/sp1
+            GCS_DIR=gs://${PRESTATES_BUCKET}/proofs/kona/sp1
+            HTTP_DIR=https://storage.googleapis.com/${PRESTATES_BUCKET}/proofs/kona/sp1
 
             # Object base name and the kona-sp1-version provenance value: the
             # commit for a develop build, the tag for a release.

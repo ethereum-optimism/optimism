@@ -71,7 +71,6 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     IVisionPolicyV1 internal policy;
 
     function setUp() public virtual override {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
         skipIfForkTest("ComplianceIntegration_TestInit: upgrades the chain from its local deploy config");
 

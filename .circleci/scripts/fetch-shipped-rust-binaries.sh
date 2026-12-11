@@ -20,8 +20,8 @@
 set -euo pipefail
 
 TAG="${1:-${CIRCLE_SHA1:?}}"
-REPO=ethereum-optimism/optimism
-REGISTRY=us-docker.pkg.dev/oplabs-tools-artifacts/images
+REPO="${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}"
+REGISTRY="${IMAGES_REGISTRY_OVERRIDE:-us-docker.pkg.dev/oplabs-tools-artifacts/images}"
 BINARIES=(op-reth kona-node kona-host op-zk-proposer)
 WAIT_MINUTES=90
 EXPORT_DIR=.circleci-cache/shipped-rust-binaries

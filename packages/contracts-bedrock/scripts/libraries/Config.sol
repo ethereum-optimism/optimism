@@ -341,11 +341,6 @@ library Config {
         return vm.envOr("L2_FORK_CHAIN", string("op"));
     }
 
-    /// @notice Returns true if the development feature BRIDGE_HOOK is enabled.
-    function devFeatureBridgeHook() internal view returns (bool) {
-        return vm.envOr("DEV_FEATURE__BRIDGE_HOOK", false);
-    }
-
     /// @notice Returns true if the development feature OP_PRIVATE is enabled.
     function devFeatureOpPrivate() internal view returns (bool) {
         return vm.envOr("DEV_FEATURE__OP_PRIVATE", false);

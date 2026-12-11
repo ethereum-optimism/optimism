@@ -15,8 +15,8 @@ pragma solidity ^0.8.0;
 ///
 ///        1. Add the new feature bit in this file. Do not reuse a retired value unless the reuse is
 ///           intentional and reviewed. Retired values: 0x1 (OPTIMISM_PORTAL_INTEROP), 0x10
-///           (CANNON_KONA), 0x1000 (CUSTOM_GAS_TOKEN), 0x10000 (OPCM_V2), 0x100000 (L2CM) and
-///           0x1000000 (ZK_DISPUTE_GAME).
+///           (CANNON_KONA), 0x1000 (CUSTOM_GAS_TOKEN), 0x10000 (OPCM_V2), 0x100000 (L2CM),
+///           0x1000000 (ZK_DISPUTE_GAME) and 0x100000000 (BRIDGE_HOOK).
 ///        2. Add the matching Go flag in `op-core/devfeatures/devfeatures.go`. The Go value MUST
 ///           match the Solidity value byte-for-byte.
 ///        3. Add the env var reader in `packages/contracts-bedrock/scripts/libraries/Config.sol`.
@@ -40,9 +40,6 @@ library DevFeatures {
     /// @notice The feature that enables the super root games migration path in OPCM upgrade.
     bytes32 public constant SUPER_ROOT_GAMES_MIGRATION =
         bytes32(0x0000000000000000000000000000000000000000000000000000000010000000);
-
-    /// @notice The feature that enables bridge hook configuration on OptimismPortal2.
-    bytes32 public constant BRIDGE_HOOK = bytes32(0x0000000000000000000000000000000000000000000000000000000100000000);
 
     /// @notice The feature that enables OP Private.
     bytes32 public constant OP_PRIVATE = bytes32(0x0000000000000000000000000000000000000000000000000000001000000000);

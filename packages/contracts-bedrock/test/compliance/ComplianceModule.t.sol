@@ -17,8 +17,8 @@ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import { AddressAliasHelper } from "src/vendor/AddressAliasHelper.sol";
 import { BridgeHookHashing } from "src/libraries/BridgeHookHashing.sol";
 import { BridgeHookTypes } from "src/libraries/BridgeHookTypes.sol";
-import { DevFeatures } from "src/libraries/DevFeatures.sol";
 import { Encoding } from "src/libraries/Encoding.sol";
+import { Features } from "src/libraries/Features.sol";
 import { Predeploys } from "src/libraries/Predeploys.sol";
 import { Types } from "src/libraries/Types.sol";
 
@@ -56,7 +56,7 @@ abstract contract ComplianceModule_TestInit is CommonTest {
 
     function setUp() public virtual override {
         super.setUp();
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
+        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
 
         moduleProxyAdmin = IProxyAdmin(
             DeployUtils.create1({
