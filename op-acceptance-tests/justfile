@@ -116,7 +116,9 @@ acceptance-test:
         grep -RIn "MarkFlaky(" ./op-acceptance-tests/tests > "$FLAKY_REPORT" || true
     fi
 
-    TEST_PACKAGES=("./op-acceptance-tests/tests/...")
+    # ACCEPTANCE_TEST_PACKAGES: space-separated package patterns, relative to the repo root.
+    read -ra TEST_PACKAGES <<< "${ACCEPTANCE_TEST_PACKAGES:-./op-acceptance-tests/tests/...}"
+    echo "TEST PACKAGES: ${TEST_PACKAGES[*]}"
 
     # CircleCI test-level splitting: when running under `parallelism: N > 1`,
     # split the test set across CIRCLE_NODE_TOTAL nodes using historical timings

@@ -1,8 +1,8 @@
 //! A task to consolidate the engine state.
 
 use crate::{
-    ConsolidateTaskError, EngineClient, EngineState, ExecutableEngineTask, ImportedBlockSink,
-    SourceSafeHeads,
+    ConsolidateTaskError, DeniedBlocks, EngineClient, EngineState, ExecutableEngineTask,
+    ImportedBlockSink, SourceSafeHeads,
 };
 use async_trait::async_trait;
 use kona_genesis::RollupConfig;
@@ -42,17 +42,25 @@ pub struct ConsolidateTask {
     pub input: ConsolidateInput,
     /// Where to hand the decoded block once the engine has canonicalized it.
     pub block_sink: Arc<dyn ImportedBlockSink>,
+    /// The blocks a cross-chain verifier denied, which derived attributes never import.
+    pub denied: DeniedBlocks,
 }
 
 impl ConsolidateTask {
-    /// Creates a new [`ConsolidateTask`] with the specified input
-    pub const fn new(
+    /// Creates a new [`ConsolidateTask`] with the specified input, for a node that follows no
+    /// cross-chain verifier.
+    pub fn new(
         client: Arc<EngineClient>,
         cfg: Arc<RollupConfig>,
         input: ConsolidateInput,
         block_sink: Arc<dyn ImportedBlockSink>,
     ) -> Self {
-        Self { client, cfg, input, block_sink }
+        Self { client, cfg, input, block_sink, denied: DeniedBlocks::none() }
+    }
+
+    /// Consults `denied` before importing a block from derived attributes.
+    pub fn with_denied_blocks(self, denied: DeniedBlocks) -> Self {
+        Self { denied, ..self }
     }
 }
 

@@ -411,10 +411,9 @@ mod tests {
     use super::*;
     use crate::{
         EngineSyncState, EngineTaskError, EngineTaskErrorSeverity, ExecutableEngineTask,
-        NoopBlockSink,
+        NoopBlockSink, SafeLabel,
         task_queue::tasks::consolidate::test_helpers::{
-            RecordingSink, block_info_of, engine_state_with_safe_head, genesis_pinned_block,
-            with_safe_head,
+            RecordingSink, block_info_of, genesis_pinned_block, with_safe_head,
         },
         test_utils::{
             RpcMock, TestEngineStateBuilder, source_safe_heads, test_block_info, test_engine_client,
@@ -427,6 +426,12 @@ mod tests {
     use kona_protocol::{BlockInfo, L2BlockInfo};
     use op_alloy_rpc_types::Transaction;
     use std::sync::Arc;
+
+    /// A follower's engine state, whose safe label the source's cross-safe head moves, as kona
+    /// sets it up for `--l2-follow-source`.
+    fn follower_state_builder() -> TestEngineStateBuilder {
+        TestEngineStateBuilder::new().with_safe_label(SafeLabel::Delegated)
+    }
 
     /// What the execution layer answers for the block at the source's safe head's height.
     fn el_block(el_has_block: bool, block: RpcBlock<Transaction>) -> Option<RpcBlock<Transaction>> {
@@ -456,8 +461,12 @@ mod tests {
     ) {
         let (block, cfg) = genesis_pinned_block(10);
         let source_safe_head = block_info_of(&cfg, &block);
-        let mut state =
-            engine_state_with_safe_head(initial_safe_head(starts_at_target, source_safe_head));
+        let initial_safe_head = initial_safe_head(starts_at_target, source_safe_head);
+        let mut state = follower_state_builder()
+            .with_unsafe_head(test_block_info(20))
+            .with_safe_head(initial_safe_head)
+            .with_finalized_head(test_block_info(5))
+            .build();
         let expected_sync_state = with_safe_head(&state, source_safe_head);
         let (client, l1, l2) = test_engine_client(cfg.clone());
         l2.expect_params(
@@ -574,7 +583,7 @@ mod tests {
     /// An engine state with the unsafe head at 20 and the finalized head at 5 on the engine's
     /// chain, and its local-safe and safe heads at the given heights, which differ under interop.
     fn engine_state_with_safe_labels(local_safe: u64, safe: u64) -> EngineState {
-        TestEngineStateBuilder::new()
+        follower_state_builder()
             .with_unsafe_head(engine_chain_block(20))
             .with_local_safe_head(engine_chain_block(local_safe))
             .with_safe_head(engine_chain_block(safe))
@@ -906,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn stale_safe_label_is_left_to_the_reset() {
         let (local_safe, cross_safe) = (engine_chain_block(20), engine_chain_block(12));
-        let mut state = TestEngineStateBuilder::new()
+        let mut state = follower_state_builder()
             .with_unsafe_head(engine_chain_block(20))
             .with_local_safe_head(other_chain_block(12))
             .with_safe_head(other_chain_block(12))
@@ -927,7 +936,7 @@ mod tests {
     #[tokio::test]
     async fn cross_safe_head_is_not_judged_against_a_syncing_el() {
         let (local_safe, cross_safe) = (engine_chain_block(20), engine_chain_block(17));
-        let mut state = TestEngineStateBuilder::new()
+        let mut state = follower_state_builder()
             .with_unsafe_head(engine_chain_block(20))
             .with_safe_head(engine_chain_block(15))
             .with_finalized_head(engine_chain_block(5))
@@ -1211,7 +1220,7 @@ mod tests {
     #[tokio::test]
     async fn labels_out_of_order_move_the_safe_label_with_the_local_safe_label() {
         let source_head = engine_chain_block(12);
-        let mut state = TestEngineStateBuilder::new()
+        let mut state = follower_state_builder()
             .with_unsafe_head(engine_chain_block(10))
             .with_safe_head(engine_chain_block(15))
             .with_finalized_head(engine_chain_block(5))
@@ -1244,7 +1253,7 @@ mod tests {
     async fn labels_out_of_order_below_the_unsafe_head_move_the_safe_label_with_the_local_safe_label()
      {
         let source_head = engine_chain_block(18);
-        let mut state = TestEngineStateBuilder::new()
+        let mut state = follower_state_builder()
             .with_unsafe_head(engine_chain_block(20))
             .with_safe_head(engine_chain_block(22))
             .with_finalized_head(engine_chain_block(5))

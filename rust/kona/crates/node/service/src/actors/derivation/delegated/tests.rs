@@ -13,6 +13,7 @@ use kona_engine::{
 };
 use kona_protocol::{BlockInfo, L2BlockInfo, SyncStatus};
 use rstest::rstest;
+use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
     time::{self, Instant},
@@ -38,6 +39,17 @@ struct Harness {
 
 impl Harness {
     fn new(replies: impl IntoIterator<Item = SyncStatusReply>) -> Self {
+        Self::with_delegate(ScriptedDelegate::strict(replies))
+    }
+
+    /// A harness whose delegate answers each poll with its reply after the reply's delay.
+    fn with_delayed_replies(
+        replies: impl IntoIterator<Item = (Duration, SyncStatusReply)>,
+    ) -> Self {
+        Self::with_delegate(ScriptedDelegate::strict_delayed(replies))
+    }
+
+    fn with_delegate(delegate: ScriptedDelegate) -> Self {
         let mut l1 = TestChainProvider::default();
         for number in [SAFE_ORIGIN, FINALIZED_ORIGIN, CURRENT_L1] {
             l1.insert_block(number, canonical_l1_block(number));
@@ -46,7 +58,6 @@ impl Harness {
         let (engine_request_tx, engine_requests) = mpsc::channel(8);
         let (current_l1_tx, current_l1) = watch::channel(None);
         let (engine_state, engine_state_rx) = watch::channel(EngineState::default());
-        let delegate = ScriptedDelegate::strict(replies);
         let actor = HarnessActor::new(
             QueuedDerivationEngineClient::new(engine_request_tx),
             derivation_request_rx,
@@ -622,4 +633,41 @@ async fn lagging_safe_heads_are_forwarded_once_per_engine_view(
     harness.actor.step().await.unwrap();
 
     assert_eq!(harness.forwarded(), second_poll_forwards(&status));
+}
+
+/// Lagging heads are remembered whole: a delegate whose local-safe head stays behind the engine's
+/// but whose safe head moves is forwarded again, so the engine can move its safe label.
+#[tokio::test(start_paused = true)]
+async fn lagging_heads_with_a_moved_safe_head_are_forwarded_again() {
+    let first = SyncStatus { safe_l2: l2_block(18, SAFE_ORIGIN), ..delegate_status() };
+    let second = SyncStatus { safe_l2: l2_block(19, SAFE_ORIGIN), ..delegate_status() };
+    let mut harness = Harness::new([Ok(first.clone()), Ok(second.clone())]);
+    harness.complete_engine_sync_with(engine_safe_at(25)).await;
+    harness.publish_engine_state(engine_safe_at(25), true);
+    harness.actor.step().await.unwrap();
+    assert_eq!(harness.forwarded(), forwarded_for(&first));
+
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(harness.forwarded(), forwarded_for(&second));
+}
+
+/// A poll whose request hangs past the poll interval and then fails, as a stalled delegate's does
+/// once the request times out, is followed by the next poll a full interval later rather than at
+/// once, so the failed request is closed before the delegate is asked again.
+#[tokio::test(start_paused = true)]
+async fn poll_after_a_failed_fetch_waits_a_full_interval() {
+    let hang = DERIVATION_DELEGATE_POLL_INTERVAL + Duration::from_secs(1);
+    let mut harness = Harness::with_delayed_replies([
+        (hang, Err("request timed out")),
+        (Duration::ZERO, DelegateReply::Valid.sync_status()),
+    ]);
+    harness.complete_engine_sync().await;
+    harness.actor.step().await.unwrap();
+    let failed_at = Instant::now();
+
+    harness.actor.step().await.unwrap();
+
+    assert_eq!(Instant::now() - failed_at, DERIVATION_DELEGATE_POLL_INTERVAL);
+    assert_eq!(harness.forwarded(), forwarded_for(&delegate_status()));
 }

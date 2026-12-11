@@ -3,7 +3,8 @@ use crate::{
     ChainIdAndOutput, DecimalChainId, OutputV0Response, SuperRootApiServer,
     SuperRootAtTimestampResponse,
     test_utils::{
-        BlockOutput, GENESIS_TIME, l1_block, l2_block, recorded_query_client, timestamp_of,
+        BlockOutput, GENESIS_TIME, expect_output_read, expect_slow_output_read, l1_block, l2_block,
+        recorded_query_client, recorded_transport, timestamp_of,
     },
 };
 use alloy_eips::BlockNumHash;
@@ -15,7 +16,7 @@ use kona_interop::{OutputRootWithChain, SuperRoot};
 use kona_protocol::OutputRoot;
 use kona_safedb::{SafeDatabase, SafeDb, SafeHeadRecord};
 use rstest::rstest;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tempfile::TempDir;
 
 const CHAIN_ID: u64 = 901;
@@ -257,6 +258,46 @@ async fn an_output_read_failure_returns_an_internal_error() {
     assert_eq!(error.code(), ErrorCode::InternalError.code());
     l1.assert_finished();
     l2.assert_finished();
+}
+
+/// Derivation's L1 block moving on during the query, as while a node catches up through L1
+/// blocks without batches, leaves the claim of the first read true, so that read is answered.
+/// One moved back or cleared, as an undo right before the view was read leaves it, has the query
+/// done again, so the answer never pairs a view with derivation's L1 block from before it.
+#[rstest]
+#[case::moving_on(Some(CURRENT_L1 + 5), Some(CURRENT_L1))]
+#[case::moving_back(Some(CURRENT_L1 - 5), Some(CURRENT_L1 - 5))]
+#[case::cleared(None, None)]
+#[tokio::test(start_paused = true)]
+async fn derivations_l1_block_moving_during_the_query(
+    #[case] moved_to: Option<u64>,
+    #[case] answered: Option<u64>,
+) {
+    let (_directory, database) = recorded();
+    let config = rollup_config();
+    let read = BlockOutput { block: l2_block(3), output: output(3) };
+    let record = database.as_ref().unwrap().l1_at_safe_head(3).unwrap();
+    let (engine, transport) = recorded_transport(config.clone(), None, None);
+    expect_slow_output_read(&transport, Some(read), Some(record), Duration::from_secs(1));
+    if answered != Some(CURRENT_L1) {
+        expect_output_read(&transport, Some(read), Some(record));
+    }
+    let (_, state) = tokio::sync::watch::channel(engine_state());
+    let (current_l1_tx, current_l1) = tokio::sync::watch::channel(Some(l1_block(CURRENT_L1)));
+    let rpc = SuperRootRpc::new(engine, state, current_l1, config, database);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        current_l1_tx.send_replace(moved_to.map(l1_block));
+    });
+
+    let response = rpc.superroot_at_timestamp(U64::from(timestamp_of(3))).await.unwrap();
+
+    transport.assert_finished();
+    assert!(response.data.is_some());
+    assert_eq!(
+        response.current_l1,
+        answered.map(|number| l1_block(number).id()).unwrap_or_default()
+    );
 }
 
 mod distance_tests;

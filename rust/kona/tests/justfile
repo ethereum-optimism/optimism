@@ -211,6 +211,26 @@ action-tests-single-run test_name='.*' parallel="0" *args='':
     --jsonfile=./tmp/testlogs/log.json \
     -- -count=1 -parallel=$PARALLEL -timeout=60m -run "{{test_name}}"
 
+# In the authority action tests, per chain a kona-node and its op-reth derive the chain from the
+# action L1 and follow lokahi for its safe and finalized heads. The tests take kona-node, op-reth,
+# lokahi and op-reth-test-engine from RUST_BINARY_PATH_<NAME>, else build them when RUST_JIT_BUILD
+# is set, else use the newest local build. TEST_TIMEOUT overrides the go test timeout. The package
+# is excluded from the monorepo go-tests suite.
+# Run the authority action tests in authority/, as CI does.
+action-tests-authority test_name='.*':
+  #!/bin/bash
+  set -euo pipefail
+
+  # The tests link the gitignored superchain-configs.zip of op-core/superchain/bundle.
+  just --justfile "{{SOURCE}}/../../../justfile" build-superchain-go
+
+  cd "{{SOURCE}}/authority"
+  mkdir -p ./tmp/test-results ./tmp/testlogs
+  {{SOURCE}}/../../../ops/scripts/gotestsum-split.sh --format=testname \
+    --junitfile=./tmp/test-results/results.xml \
+    --jsonfile=./tmp/testlogs/log.json \
+    -- -count=1 -timeout="${TEST_TIMEOUT:-60m}" -run "{{test_name}}" .
+
 # Run the kona-sp1 super-range guest in SP1 execute mode against the action-test chain.
 #
 # Builds the guest ELFs (Dockerized SP1 toolchain), the super-range-executor binary and

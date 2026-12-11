@@ -17,8 +17,10 @@
 //! cross-safe head, as its safe block: one that only an L1 reorg can revert, while a local-safe
 //! block can still be replaced if its messages turn out invalid. The batcher reads the
 //! local-safe head from `optimism_syncStatus` to know which blocks are already on L1. In derived
-//! mode both labels are the same block, since kona verifies no cross-chain messages. In followed
-//! mode they differ while an op-supernode source hasn't verified up to its local-safe head yet.
+//! mode both labels are the same block, since kona verifies no cross-chain messages, unless a
+//! cross-chain verifier moves the cross-safe head ([`crate::SafeLabel::Verified`]). In followed
+//! mode they differ while an op-supernode source hasn't verified up to its local-safe head yet;
+//! there the source's cross-safe head moves the label ([`crate::SafeLabel::Delegated`]).
 //!
 //! [`derived`] consolidates derived attributes, and [`followed`] consolidates safe heads followed
 //! from a source, with the scenarios that decide what the labels become.

@@ -2,11 +2,12 @@
 
 use crate::{
     DecimalChainId, OutputV0Response, OutputWithRequiredL1, SuperRootApiServer,
-    SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response,
+    SuperRootAtTimestampResponse, SuperRootResponseData, SuperV1Response, l1_state,
+    local_safe::{HistoryError, LocalSafeHistory},
     safe_db_error::safe_db_error,
 };
 use alloy_eips::BlockNumHash;
-use alloy_primitives::{B256, U64};
+use alloy_primitives::U64;
 use async_trait::async_trait;
 use jsonrpsee::{
     core::RpcResult,
@@ -16,7 +17,7 @@ use kona_engine::{EngineQueryClient, EngineState, EngineSyncState};
 use kona_genesis::RollupConfig;
 use kona_interop::{OutputRootWithChain, SuperRoot};
 use kona_protocol::{BlockInfo, OutputRoot};
-use kona_safedb::{SafeDb, SafeDbError, SafeHeadRecord};
+use kona_safedb::SafeDb;
 use std::{collections::BTreeMap, sync::Arc};
 
 const MAX_HISTORY_READ_ATTEMPTS: usize = 3;
@@ -24,32 +25,28 @@ const MAX_HISTORY_READ_ATTEMPTS: usize = 3;
 /// The server for [`SuperRootApiServer`].
 #[derive(Debug)]
 pub struct SuperRootRpc {
-    engine_client: EngineQueryClient,
     engine_state: tokio::sync::watch::Receiver<EngineState>,
     /// The L1 block that derivation has reached, published by the derivation pipeline.
     current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
     rollup_config: Arc<RollupConfig>,
-    safe_db: Option<Arc<dyn SafeDb>>,
+    history: LocalSafeHistory,
 }
 
 impl SuperRootRpc {
     /// Constructs a new [`SuperRootRpc`].
-    pub const fn new(
+    pub fn new(
         engine_client: EngineQueryClient,
         engine_state: tokio::sync::watch::Receiver<EngineState>,
         current_l1: tokio::sync::watch::Receiver<Option<BlockInfo>>,
         rollup_config: Arc<RollupConfig>,
         safe_db: Option<Arc<dyn SafeDb>>,
     ) -> Self {
-        Self { engine_client, engine_state, current_l1, rollup_config, safe_db }
+        let history = LocalSafeHistory::new(engine_client, rollup_config.clone(), safe_db);
+        Self { engine_state, current_l1, rollup_config, history }
     }
 
     fn chain_id(&self) -> DecimalChainId {
         DecimalChainId(self.rollup_config.l2_chain_id.id())
-    }
-
-    fn current_l1(&self) -> BlockNumHash {
-        self.current_l1.borrow().map(|block| block.id()).unwrap_or_default()
     }
 
     /// The part of the response that describes the node's progress rather than the requested
@@ -70,20 +67,6 @@ impl SuperRootRpc {
         }
     }
 
-    fn safe_head_record(&self, block_number: u64) -> RpcResult<SafeHeadRecord> {
-        if block_number == self.rollup_config.genesis.l2.number {
-            return Ok(SafeHeadRecord {
-                l1: BlockNumHash { hash: B256::ZERO, number: 0 },
-                safe_head: self.rollup_config.genesis.l2,
-            });
-        }
-        self.safe_db
-            .as_ref()
-            .ok_or(SafeDbError::NotEnabled)
-            .and_then(|database| database.l1_at_safe_head(block_number))
-            .map_err(|error| safe_db_error(error, format_args!("l1AtSafeHead@{block_number}")))
-    }
-
     async fn verified_output(
         &self,
         block_number: u64,
@@ -93,42 +76,16 @@ impl SuperRootRpc {
             if block_number > sync.local_safe_head().block_info.number {
                 return Ok(None);
             }
-            let record = self.safe_head_record(block_number)?;
-            if record.safe_head.number > sync.local_safe_head().block_info.number {
-                tracing::warn!(attempt, block_number, recorded_head = ?record.safe_head, "Recorded history is ahead of the local-safe head; retrying");
-                continue;
-            }
-            let output = self
-                .engine_client
-                .output_at_ancestor(block_number, record.safe_head)
-                .await
-                .map_err(|error| {
-                    tracing::error!(
-                        block_number,
-                        recorded_head = ?record.safe_head,
-                        ?error,
-                        "Failed to read output for super root"
-                    );
-                    ErrorObject::from(ErrorCode::InternalError)
-                })?;
+            let read = self.history.read(block_number, &sync).await.map_err(history_error)?;
             let current_sync = self.engine_state.borrow().sync_state;
-            let history_unchanged = self.safe_head_record(block_number)? == record;
             // An unchanged local-safe head also rules out, in practice, the EL switching away
             // from the recorded head and back during the read: as long as this node alone drives
             // the EL's forkchoice, restoring the same local-safe head takes rewinding and
             // re-deriving every block up to it within that read.
-            let safe_head_unchanged = current_sync.local_safe_head() == sync.local_safe_head();
-            if let Some((block, output)) = output {
-                let within_safe_head = block.block_info.number <
-                    sync.local_safe_head().block_info.number ||
-                    block.block_info.id() == sync.local_safe_head().block_info.id();
-                if history_unchanged &&
-                    safe_head_unchanged &&
-                    within_safe_head &&
-                    block.block_info.number == block_number
-                {
-                    return Ok(Some((output, record.l1, current_sync)));
-                }
+            if let Some(read) = read &&
+                current_sync.local_safe_head() == sync.local_safe_head()
+            {
+                return Ok(Some((read.output, read.required_l1, current_sync)));
             }
             tracing::warn!(
                 attempt,
@@ -142,6 +99,20 @@ impl SuperRootRpc {
             "Unable to read consistent safe head history"
         );
         Err(ErrorObject::owned(-32000, "safe head history changed during query; retry", None::<()>))
+    }
+}
+
+/// The error answered for a failed read of the local-safe history: a database error in the shape
+/// op-node answers it.
+fn history_error(error: HistoryError) -> ErrorObject<'static> {
+    match error {
+        HistoryError::SafeDb { block_number, error } => {
+            safe_db_error(error, format_args!("l1AtSafeHead@{block_number}"))
+        }
+        error @ HistoryError::Engine { .. } => {
+            tracing::error!(%error, "Failed to read the output of a local-safe block");
+            ErrorObject::from(ErrorCode::InternalError)
+        }
     }
 }
 
@@ -165,9 +136,33 @@ impl SuperRootApiServer for SuperRootRpc {
         }
         let block_number = config.block_number_from_timestamp(timestamp);
 
-        let current_l1 = self.current_l1();
-        let Some((output, required_l1, sync)) = self.verified_output(block_number).await? else {
-            return Ok(self.progress_only(current_l1, &self.engine_state.borrow().sync_state));
+        // Derivation's L1 block is read before the view and again after it, see
+        // `l1_state::moved_back`.
+        let mut read = None;
+        for attempt in 1..=MAX_HISTORY_READ_ATTEMPTS {
+            let current_l1 = l1_state::current_l1(&self.current_l1);
+            let verified = self.verified_output(block_number).await?;
+            let sync = self.engine_state.borrow().sync_state;
+            let after = l1_state::current_l1(&self.current_l1);
+            if !l1_state::moved_back(current_l1, after) {
+                read = Some((current_l1.unwrap_or_default(), verified, sync));
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                block_number,
+                "Derivation's L1 block moved back during super-root query; retrying"
+            );
+        }
+        let Some((current_l1, verified, sync)) = read else {
+            return Err(ErrorObject::owned(
+                -32000,
+                "derivation's L1 block moved back during query; retry",
+                None::<()>,
+            ));
+        };
+        let Some((output, required_l1, sync)) = verified else {
+            return Ok(self.progress_only(current_l1, &sync));
         };
         let output_root = output.hash();
         let chain_id = self.chain_id();

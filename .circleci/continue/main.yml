@@ -856,7 +856,7 @@ jobs:
       - rust-build:
           directory: rust
           profile: release
-          package: "kona-host kona-client kona-node op-zk-proposer"
+          package: "kona-host kona-client kona-node op-zk-proposer lokahi"
           save_cache: true
           fetch_workspace: true
       - persist_to_workspace:
@@ -864,6 +864,7 @@ jobs:
           paths:
             - "rust/target/release/kona-*"
             - "rust/target/release/op-zk-proposer"
+            - "rust/target/release/lokahi"
 
   rust-op-reth-binary:
     docker:
@@ -2106,6 +2107,64 @@ jobs:
             - notify-failures-on-develop:
                 mentions: "<<parameters.mentions>>"
 
+  # Runs the authority action tests (rust/kona/tests/authority), which go-tests excludes with the
+  # rest of rust/. kona-node, op-reth, lokahi and op-reth-test-engine come prebuilt from the
+  # rust-kona-binaries and rust-op-reth-binary workspaces, so the job runs on the image that built
+  # them (glibc must match).
+  kona-authority-action-tests:
+    docker:
+      - image: <<pipeline.parameters.c-rust_base_image>>
+    # As kona-proof-action-tests: building the Go test binary takes most of the time.
+    resource_class: xlarge.gen2
+    steps:
+      - checkout-with-mise:
+          checkout-method: blobless
+          enable-mise-cache: true
+      - attach_workspace:
+          at: .
+      - checkout-contracts-lib
+      - go-restore-cache:
+          namespace: kona-authority-action-tests
+      - run:
+          name: Run authority action tests
+          working_directory: rust/kona
+          no_output_timeout: 30m
+          command: |
+            RELEASE_DIR="$(cd .. && pwd)/target/release"
+            export RUST_BINARY_PATH_KONA_NODE="$RELEASE_DIR/kona-node"
+            export RUST_BINARY_PATH_OP_RETH="$RELEASE_DIR/op-reth"
+            export RUST_BINARY_PATH_LOKAHI="$RELEASE_DIR/lokahi"
+            export RUST_BINARY_PATH_OP_RETH_TEST_ENGINE="$RELEASE_DIR/op-reth-test-engine"
+            for bin in "$RUST_BINARY_PATH_KONA_NODE" "$RUST_BINARY_PATH_OP_RETH" \
+                "$RUST_BINARY_PATH_LOKAHI" "$RUST_BINARY_PATH_OP_RETH_TEST_ENGINE"; do
+              [ -x "$bin" ] || { echo "$bin missing from the attached workspace" >&2; exit 1; }
+            done
+            # Below no_output_timeout, so a hang ends with Go's goroutine dump and the JUnit file.
+            export TEST_TIMEOUT=20m
+            # Keeps the processes' full logs, which the test log has only from warnings up.
+            export KONA_AUTHORITY_TEST_LOG_DIR="$(cd tests/authority && pwd)/tmp/processes"
+            just action-tests-authority
+      # The process directories hold op-reth datadirs too, so only their logs are uploaded.
+      - run:
+          name: Collect process logs
+          when: always
+          command: |
+            SRC=rust/kona/tests/authority/tmp/processes
+            DST=rust/kona/tests/authority/tmp/testlogs/processes
+            [ -d "$SRC" ] || exit 0
+            find "$SRC" -type f -name '*.log' | while read -r f; do
+              mkdir -p "$DST/$(dirname "${f#"$SRC"/}")"
+              cp "$f" "$DST/${f#"$SRC"/}"
+            done
+      - go-save-cache:
+          namespace: kona-authority-action-tests
+      - store_test_results:
+          path: rust/kona/tests/authority/tmp/test-results
+          when: always
+      - store_artifacts:
+          path: rust/kona/tests/authority/tmp/testlogs
+          when: always
+
   go-tests-with-fault-proof-deps:
     parameters:
       image:
@@ -2190,9 +2249,13 @@ jobs:
         type: string
         default: "fusaka"
       l2_cl_kind:
-        description: "L2 consensus layer client (op-node or kona-node)"
+        description: "L2 consensus layer client (op-node, kona-node, or op-reth for kona inside op-reth)"
         type: string
         default: "op-node"
+      supernode_kind:
+        description: "Interop verifier of the supernode presets (op-supernode or lokahi)"
+        type: string
+        default: "op-supernode"
       no_output_timeout:
         description: Timeout for when CircleCI kills the job if there's no output
         type: string
@@ -2211,6 +2274,11 @@ jobs:
       acceptance_test_jobs:
         description: "Override ACCEPTANCE_TEST_JOBS (tests run at once) for this run; empty
           leaves the justfile default in place"
+        type: string
+        default: ""
+      acceptance_test_packages:
+        description: "Override ACCEPTANCE_TEST_PACKAGES (the Go packages to test) for this run;
+          empty tests the whole op-acceptance-tests/tests tree"
         type: string
         default: ""
       notify_on_fail:
@@ -2267,6 +2335,7 @@ jobs:
           command: |
             echo "export DEVSTACK_L1_FORK=<<parameters.l1_fork>>" >> "$BASH_ENV"
             echo "export DEVSTACK_L2CL_KIND=<<parameters.l2_cl_kind>>" >> "$BASH_ENV"
+            echo "export DEVSTACK_SUPERNODE_KIND=<<parameters.supernode_kind>>" >> "$BASH_ENV"
       # Restore cached Go modules (downloaded once by prep-go-modules) plus the
       # per-job build cache. Modules are already present, so the test run below
       # does not need a separate `go mod download`.
@@ -2280,6 +2349,9 @@ jobs:
           command: |
             if [ -n "<<parameters.acceptance_test_jobs>>" ]; then
               export ACCEPTANCE_TEST_JOBS="<<parameters.acceptance_test_jobs>>"
+            fi
+            if [ -n "<<parameters.acceptance_test_packages>>" ]; then
+              export ACCEPTANCE_TEST_PACKAGES="<<parameters.acceptance_test_packages>>"
             fi
             LOG_LEVEL=info just acceptance-test
       # memory.events counts OOM kills, which can otherwise look like flaky tests. memory.peak
@@ -2301,11 +2373,17 @@ jobs:
             LOG_DIR=$(ls -td -- logs/* | head -1)
             cat "$LOG_DIR"/failed/*.log || true
           when: on_fail
-      # Save the module cache for future runs
-      - go-save-cache:
-          namespace: op-acceptance-tests
-          # Safe: every node builds the same packages (go test -list).
-          prune: true
+      # Save the build cache for future runs. Only a run over the whole tree saves it: the jobs
+      # share the key, the first save of a commit wins, and a subset's pruned cache would lack
+      # the other packages.
+      - when:
+          condition:
+            equal: ["", << parameters.acceptance_test_packages >>]
+          steps:
+            - go-save-cache:
+                namespace: op-acceptance-tests
+                # Safe: every node builds the same packages (go test -list).
+                prune: true
       # Store test results and artifacts
       - when:
           condition: always
@@ -2702,6 +2780,15 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
             - slack
+      - kona-authority-action-tests:
+          requires:
+            - contracts-bedrock-build
+            - rust-kona-binaries
+            - rust-op-reth-binary
+            - prep-superchain
+            - prep-go-modules
+          context:
+            - circleci-repo-readonly-authenticated-github-token
       - cannon-prestate:
           context:
             - circleci-repo-readonly-authenticated-github-token
@@ -2796,9 +2883,9 @@ workflows:
             # for the gitignored superchain-configs.zip op-acceptance-tests //go:embeds
             - prep-superchain
       # IN-MEMORY - kona/op-reth
-      # 2 nodes, not 4: tests on presets that start no kona-node skip here (op-devstack presets'
-      # skipOpNodeOnlyPresetOnKonaNode), leaving about a third of the test time. The longest
-      # test, TestExecuteStep_CannonKona at about 400 s, still bounds the wall time.
+      # The supernode presets run here on lokahi, with a kona-node per chain, and on op-supernode
+      # in the op-node job, which serves as the control. 4 nodes, as op-node: the supernode presets
+      # hold most of the test time.
       - op-acceptance-tests: &memory_all_kona
           name: memory-all-kona-op-reth-<<matrix.l1_fork>>
           image: <<pipeline.parameters.c-rust_base_image>>
@@ -2806,7 +2893,8 @@ workflows:
             parameters:
               l1_fork: *acceptance_l1_forks
           l2_cl_kind: kona-node
-          parallelism: 2
+          supernode_kind: lokahi
+          parallelism: 4
           acceptance_test_jobs: "16"
           no_output_timeout: 120m
           context:
@@ -2814,6 +2902,16 @@ workflows:
             - slack
             - discord
           requires: *memory_all_requires
+      # IN-MEMORY - op-reth with kona inside, lokahi
+      # lokahi also serves chains whose kona runs inside op-reth, so its own tests, the supernode
+      # interop tests and the interop reorg tests run again in that mode; the kona-node job above
+      # runs the whole tree. One node, as these packages take about a fifth of that job's test time.
+      - op-acceptance-tests:
+          <<: *memory_all_kona
+          name: memory-lokahi-unified-<<matrix.l1_fork>>
+          l2_cl_kind: op-reth
+          acceptance_test_packages: ./op-acceptance-tests/tests/lokahi/... ./op-acceptance-tests/tests/supernode/interop/... ./op-acceptance-tests/tests/interop/reorgs/...
+          parallelism: 1
       # Fault proofs run in the develop merge queue (or on develop in repos without one) rather
       # than on every PR. On a PR branch the filter drops them, and so does the gate.
       - cannon-stf-verify:
@@ -2892,8 +2990,10 @@ workflows:
             - semgrep-scan-local: terminal
             - semgrep-test: terminal
             - go-actions-tests: terminal
+            - kona-authority-action-tests: terminal
             - memory-all-opn-op-reth-fusaka: terminal
             - memory-all-kona-op-reth-fusaka: terminal
+            - memory-lokahi-unified-fusaka: terminal
             - kona-build-sp1-elfs: terminal
             # Go test/lint jobs previously fanned in via the bedrock-go-tests helper.
             - cannon-go-lint-and-test: terminal
@@ -3148,6 +3248,8 @@ workflows:
             alias: shipped-memory-all-kona
             parameters:
               l1_fork: *acceptance_l1_forks
+          # The shipped binaries have no lokahi.
+          supernode_kind: op-supernode
           notify_on_fail: false
           requires: *shipped_memory_all_requires
       # Pages on-call once if any job here fails, including a build job that

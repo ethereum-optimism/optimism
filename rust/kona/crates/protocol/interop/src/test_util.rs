@@ -3,7 +3,7 @@
 #![allow(missing_docs, unreachable_pub, unused)]
 
 use crate::{
-    BlockWithReceipts, BlocksWithReceipts, ExecutingMessage, MessageIdentifier, RawMessagePayload,
+    BlockWithReceipts, BlocksWithReceipts, ExecutingMessage, MessageIdentifier, payload_hash,
     traits::{InitiatingLogs, InteropProvider, LogCommitment},
 };
 use alloy_consensus::{Header, Receipt, ReceiptWithBloom, Sealed};
@@ -233,7 +233,7 @@ impl LeafList {
             receipts
                 .iter()
                 .flat_map(OpReceiptEnvelope::logs)
-                .map(|log| leaf(&log.address, &keccak256(RawMessagePayload::from(log).as_ref())))
+                .map(|log| leaf(&log.address, &payload_hash(log)))
                 .collect(),
         )
     }
