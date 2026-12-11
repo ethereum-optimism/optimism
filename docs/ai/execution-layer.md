@@ -25,16 +25,16 @@ Stack carries on top of upstream Ethereum execution.
   operator fees, the OP precompile set and the fork-to-L1-spec mapping.
 - **alloy-op-evm** (`rust/alloy-op-evm`) executes a block on op-revm: system calls, the DA
   footprint, post-exec refunds and receipts. op-reth and kona-executor build on these two.
-- **op-evm2** (`rust/op-evm2`) implements the transaction level on the
+- **op-evm2** (`rust/op-evm2`) implements both levels on the
   [evm2](https://github.com/alloy-rs/evm2) engine: transaction handlers in `src/handler/`,
-  precompiles in `src/precompiles.rs` and fees in `src/l1block.rs`. Its tests check it against
-  op-revm.
+  precompiles in `src/precompiles.rs`, fees in `src/l1block.rs` and the block executor in
+  `src/block/`. Its tests check it against op-revm and alloy-op-evm.
 
-A transaction execution rule lives in both op-evm2 and op-revm, so a change to one side needs the
-same change on the other. The required `rust-op-evm2-parity` check fails a PR that changes
-`rust/op-revm/src/` without changing `rust/op-evm2/`. For a change with no op-evm2 counterpart,
-add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit of the PR. Run it locally with
-`just check-op-evm2-parity` from `rust/`.
+An execution rule lives in both op-evm2 and the op-revm / alloy-op-evm pair, so a change to one
+side needs the same change on the other. The required `rust-op-evm2-parity` check fails a PR that
+changes `rust/op-revm/src/` or `rust/alloy-op-evm/src/` without changing `rust/op-evm2/`. For a
+change with no op-evm2 counterpart, add the trailer `Op-Evm2-Parity: n/a (<reason>)` to a commit
+of the PR. Run it locally with `just check-op-evm2-parity` from `rust/`.
 
 `rust/Cargo.toml` pins evm2 by a full `rev`. The required `rust-reth-tag-pin` job also runs
 `just check-evm2-pin`, which fails unless every evm2 git dependency and `[patch]` entry pins that

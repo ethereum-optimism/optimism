@@ -339,16 +339,17 @@ impl TrieDBProvider for ExecutorTestFixtureCreator {
     }
 }
 
-/// A simple [`TrieDBProvider`] that reads data from a disk-based key-value store.
-#[derive(Debug)]
+/// A simple [`TrieDBProvider`] that reads data from a disk-based key-value store. Its clones
+/// share the store.
+#[derive(Debug, Clone)]
 pub struct DiskTrieNodeProvider {
-    kv_store: DB,
+    kv_store: Arc<DB>,
 }
 
 impl DiskTrieNodeProvider {
     /// Creates a new [`DiskTrieNodeProvider`] with the given [`rocksdb`] K/V store.
-    pub const fn new(kv_store: DB) -> Self {
-        Self { kv_store }
+    pub fn new(kv_store: DB) -> Self {
+        Self { kv_store: Arc::new(kv_store) }
     }
 }
 

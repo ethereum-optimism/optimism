@@ -21,6 +21,9 @@ pub struct OpTxResultExt {
     pub l1_fee: U256,
     /// The operator fee credited to the operator fee vault.
     pub operator_fee: U256,
+    /// The post-execution gas refund that the gas of this result is lowered by. The EVM reports
+    /// zero: only a block executor grants one.
+    pub post_exec_refund: u64,
 }
 
 /// Why a deposit failed. A deposit is never invalid: the L1 has already included it.

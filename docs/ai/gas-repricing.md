@@ -115,11 +115,11 @@ op-node and kona must agree on each item in this section.
 | State gas refund in `rust/op-revm/src/handler.rs` | L2 | Copied schedule | The handler refunds the EIP-2780 and EIP-8037 state gas on the first frame. New state gas prices change this refund. |
 | L1 fee formulas (`rust/op-revm/src/l1block.rs`, `rust/op-revm/src/constants.rs`, `rust/op-evm2/src/l1block.rs`, `rust/op-evm2/src/constants.rs`) | L1 | Copied schedule | `NON_ZERO_BYTE_COST` is 16. The Ecotone and Fjord fees use 16 gas for each L1 calldata byte and ignore the L1 calldata floor. |
 | Operator fee (`rust/op-revm/src/l1block.rs`, `rust/op-evm2/src/l1block.rs`) | L2 | Gas-scaled formula | The operator fee and its refund scale with gas used. |
-| DA footprint (`rust/op-revm/src/transaction.rs`, `rust/alloy-op-evm/src/block/mod.rs`, `rust/op-evm2/src/transaction.rs`) | L2 | Limit bound | The DA footprint goes in `blobGasUsed` and competes with the block gas limit. A repricing changes how gas used compares with the DA footprint. |
+| DA footprint (`rust/op-revm/src/transaction.rs`, `rust/alloy-op-evm/src/block/mod.rs`, `rust/op-evm2/src/transaction.rs`, `rust/op-evm2/src/block/mod.rs`) | L2 | Limit bound | The DA footprint goes in `blobGasUsed` and competes with the block gas limit. A repricing changes how gas used compares with the DA footprint. |
 | DA footprint admission (`check_da_footprint` in `rust/op-reth/crates/txpool/src/validator.rs`, `is_tx_over_limits` in `rust/op-reth/crates/payload/src/builder.rs`) | L2 | Limit bound | The pool and the builder reject a transaction if its DA footprint is above the block gas limit, or the operator gas limit if it is lower. A repricing changes how gas used compares with this limit. |
 | Jovian base fee (`rust/op-reth/crates/chainspec/src/basefee.rs`, `rust/kona/crates/proof/executor/src/builder/env.rs`) | L2 | Introspection | The base fee uses the larger of gas used and blob gas used. A repricing changes which value is larger. |
-| SDM refunds (`rust/alloy-op-evm/src/block/mod.rs`, `rust/alloy-op-evm/src/post_exec/inspector.rs`) | L2 | Copied schedule | The rebates refund the EIP-2929 cold access surcharges. The refund cap and the EIP-7623 floor also limit them. A new access price changes the correct rebate. |
-| Block gas checks (`rust/alloy-op-evm/src/block/mod.rs`, `rust/op-reth/crates/payload/src/builder.rs`) | L2 | Limit bound | The executor and builder check each transaction gas limit against the remaining block gas. `validate_block_gas` does not apply the EIP-7825 cap. |
+| SDM refunds (`rust/alloy-op-evm/src/block/mod.rs`, `rust/alloy-op-evm/src/post_exec/inspector.rs`, `rust/op-evm2/src/block/mod.rs`, `rust/op-evm2/src/block/settlement.rs`, `rust/op-evm2/src/post_exec/`) | L2 | Copied schedule | The rebates refund the EIP-2929 cold access surcharges. The refund cap and the EIP-7623 floor also limit them. A new access price changes the correct rebate. |
+| Block gas checks (`rust/alloy-op-evm/src/block/mod.rs`, `rust/op-evm2/src/block/mod.rs`, `rust/op-reth/crates/payload/src/builder.rs`) | L2 | Limit bound | The executor and builder check each transaction gas limit against the remaining block gas. `validate_block_gas` does not apply the EIP-7825 cap. |
 | `L1_INFO_GAS_OVERHEAD` (70000) and `build_gas_limit` (`rust/op-reth/crates/txpool/src/validator.rs`) | L2 | Fixed gas | The pool reserves this gas for the L1 info deposit. It subtracts the gas from the block gas limit and from the operator gas limit. If the deposit uses more gas, the pool can accept transactions that no block can include. |
 | `l1GasUsed` receipt field (`rust/op-reth/crates/rpc/src/eth/receipt.rs`, `rust/op-reth/crates/evm/src/l1.rs`) | L1 | Copied schedule | The field uses 16 gas for each calldata byte. |
 
@@ -289,7 +289,7 @@ search for these patterns:
 - **op-revm:**
   - Tests in `rust/op-revm/src/handler.rs`, `l1block.rs`, and `precompiles.rs` use exact intrinsic gas, calldata gas, and precompile gas.
   - `rust/revm-ee-tests/` snapshot files store exact gas results.
-- **op-evm2:** tests in `rust/op-evm2/src/l1block.rs` and `rust/op-evm2/tests/` use exact intrinsic gas, calldata gas, and precompile gas.
+- **op-evm2:** tests in `rust/op-evm2/src/l1block.rs`, `rust/op-evm2/src/block/tests/`, and `rust/op-evm2/tests/` use exact intrinsic gas, calldata gas, precompile gas, and refunds.
 - **alloy-op-evm:** refund and gas cap tests are in `rust/alloy-op-evm/src/tests.rs`, `rust/alloy-op-evm/src/block/tests*`, and `rust/alloy-op-evm/src/env.rs`.
 - **op-reth:**
   - The txpool, payload builder, EVM, consensus, and base fee crates have tests that use 21000 gas or exact fee values.

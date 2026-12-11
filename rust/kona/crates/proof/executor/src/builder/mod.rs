@@ -7,3 +7,6 @@ mod assemble;
 pub use assemble::compute_receipts_root;
 
 mod env;
+
+#[cfg(all(test, feature = "evm2"))]
+mod evm2_tests;

@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 # evm2
-evm2.workspace = true
+evm2 = { workspace = true, features = ["block"] }
 
 # alloy
 alloy-consensus.workspace = true
@@ -24,6 +24,7 @@ alloy-eips.workspace = true
 alloy-primitives.workspace = true
 
 # op-alloy
+alloy-op-hardforks.workspace = true
 op-alloy-consensus.workspace = true
 op-alloy-flz.workspace = true
 
@@ -32,6 +33,10 @@ once_cell = { workspace = true, features = ["alloc", "race"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+alloy-evm = { workspace = true, features = ["std"] }
+alloy-op-evm = { workspace = true, features = ["std"] }
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
 op-revm = { workspace = true, features = [
 	"std",
 	"optional_balance_check",
@@ -55,7 +60,6 @@ revm = { workspace = true, features = [
 	"portable",
 ] }
 proptest.workspace = true
-alloy-op-hardforks.workspace = true
 rstest.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 
