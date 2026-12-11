@@ -366,7 +366,9 @@ func initL1Handlers(cfg *config.Config, node *OpNode) (ethereum.Subscription, et
 
 	// Keep subscribed to the L1 heads, which keeps the L1 maintainer pointing to the best headers to sync
 	l1HeadsSub := gethevent.ResubscribeErr(time.Second*10, func(ctx context.Context, err error) (gethevent.Subscription, error) {
-		if err != nil {
+		if errors.Is(err, eth.ErrInvalidHead) {
+			node.log.Error("L1 RPC sent an invalid head, check the L1 RPC; resubscribing", "err", err)
+		} else if err != nil {
 			node.log.Warn("resubscribing after failed L1 subscription", "err", err)
 		}
 		return eth.WatchHeadChanges(ctx, node.l1Source, onL1Head)

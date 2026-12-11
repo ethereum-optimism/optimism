@@ -123,12 +123,13 @@ contract DeployOPChain is Script {
 
         bool enableCannonKona = respectedGameType.raw() == GameTypes.CANNON_KONA.raw();
         bool enableSuperCannonKona = respectedGameType.raw() == GameTypes.SUPER_CANNON_KONA.raw();
+        bool enableZK = respectedGameType.raw() == GameTypes.ZK_DISPUTE_GAME.raw();
         // A permissionless deploy also registers the permissioned game of its family as the
         // guardian fallback.
         bool enablePermissionedCannon =
             enableCannonKona || respectedGameType.raw() == GameTypes.PERMISSIONED_CANNON.raw();
         bool enableSuperPermissioned =
-            enableSuperCannonKona || respectedGameType.raw() == GameTypes.SUPER_PERMISSIONED.raw();
+            enableSuperCannonKona || enableZK || respectedGameType.raw() == GameTypes.SUPER_PERMISSIONED.raw();
         // Build dispute game configs - OPCMV2 requires all 6 game type configs.
         // Order must match VALID_GAME_TYPES in OPContractsManagerV2._assertValidFullConfig().
         IOPContractsManagerUtils.DisputeGameConfig[] memory disputeGameConfigs =
@@ -179,8 +180,20 @@ contract DeployOPChain is Script {
             )
         );
 
-        // Config 5: ZK_DISPUTE_GAME (disabled for initial deployment)
-        disputeGameConfigs[5] = _createGameConfig(false, 0, GameTypes.ZK_DISPUTE_GAME, bytes(""));
+        // Config 5: ZK_DISPUTE_GAME
+        disputeGameConfigs[5] = _createGameConfig(
+            enableZK,
+            DEFAULT_INIT_BOND,
+            GameTypes.ZK_DISPUTE_GAME,
+            abi.encode(
+                IOPContractsManagerUtils.ZKDisputeGameConfig({
+                    absolutePrestate: _input.disputeAbsolutePrestate,
+                    maxChallengeDuration: _input.zkMaxChallengeDuration,
+                    maxProveDuration: _input.zkMaxProveDuration,
+                    challengerBond: _input.zkChallengerBond
+                })
+            )
+        );
 
         config_ = IOPContractsManagerV2.FullConfig({
             saltMixer: _input.saltMixer,
@@ -286,9 +299,11 @@ contract DeployOPChain is Script {
     {
         uint32 rawGameType = _disputeGameType.raw();
 
-        // The Kona games are the only **permissionless** types and PERMISSIONED_CANNON /
-        // SUPER_PERMISSIONED the only **permissioned** ones supported for an initial deploy.
-        permissionless_ = rawGameType == GameTypes.CANNON_KONA.raw() || rawGameType == GameTypes.SUPER_CANNON_KONA.raw();
+        // The Kona games and ZK_DISPUTE_GAME are the only **permissionless** types and
+        // PERMISSIONED_CANNON / SUPER_PERMISSIONED the only **permissioned** ones supported for an
+        // initial deploy.
+        permissionless_ = rawGameType == GameTypes.CANNON_KONA.raw() || rawGameType == GameTypes.SUPER_CANNON_KONA.raw()
+            || rawGameType == GameTypes.ZK_DISPUTE_GAME.raw();
         bool permissioned =
             rawGameType == GameTypes.PERMISSIONED_CANNON.raw() || rawGameType == GameTypes.SUPER_PERMISSIONED.raw();
 
@@ -505,16 +520,20 @@ contract DeployOPChain is Script {
         (bool permissionless, GameType respectedGameType) = _initialDeployGameSelection(_i.disputeGameType, superRoot);
         address expectedPermissionedDGImpl =
             superRoot ? implementations.superPermissionedDisputeGameImpl : implementations.permissionedDisputeGameImpl;
-        address expectedFaultDGImpl =
-            superRoot ? implementations.superFaultDisputeGameImpl : implementations.faultDisputeGameImpl;
-        address expectedRespectedDGImpl = permissionless ? expectedFaultDGImpl : expectedPermissionedDGImpl;
+        // Only the Kona games set the faultDisputeGame output.
+        address expectedRespectedDGImpl = expectedPermissionedDGImpl;
+        address expectedFaultDGImpl = address(0);
+        if (respectedGameType.raw() == GameTypes.ZK_DISPUTE_GAME.raw()) {
+            expectedRespectedDGImpl = implementations.zkDisputeGameImpl;
+        } else if (permissionless) {
+            expectedFaultDGImpl =
+                superRoot ? implementations.superFaultDisputeGameImpl : implementations.faultDisputeGameImpl;
+            expectedRespectedDGImpl = expectedFaultDGImpl;
+        }
         ChainAssertions.checkDisputeGameFactory(
             _o.disputeGameFactoryProxy, _i.opChainProxyAdminOwner, expectedRespectedDGImpl, true, respectedGameType
         );
-        require(
-            address(_o.faultDisputeGame) == (permissionless ? expectedRespectedDGImpl : address(0)),
-            "DeployOPChain: faultDisputeGame output mismatch"
-        );
+        require(address(_o.faultDisputeGame) == expectedFaultDGImpl, "DeployOPChain: faultDisputeGame output mismatch");
         require(
             address(_o.permissionedDisputeGame) == expectedPermissionedDGImpl,
             "DeployOPChain: permissionedDisputeGame output mismatch"

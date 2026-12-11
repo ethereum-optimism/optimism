@@ -33,6 +33,10 @@ abstract contract NetworkUpgradeTxns_TestInit is Test {
 /// @title NetworkUpgradeTxns_SerializeTxn_Test
 /// @notice Tests the `serializeTxn` function.
 contract NetworkUpgradeTxns_SerializeTxn_Test is NetworkUpgradeTxns_TestInit {
+    function setUp() public pure {
+        warmJsonCheatcodes();
+    }
+
     /// @notice Test that serializeTxn correctly serializes all fields with fuzzed inputs.
     function testFuzz_serializeTxn_succeeds(
         address _from,

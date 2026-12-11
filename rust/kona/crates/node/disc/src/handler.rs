@@ -32,12 +32,14 @@ pub enum HandlerRequest {
     ///
     /// Manually inserts a peer record into the table, typically used for
     /// adding bootstrap nodes or peers discovered through other channels.
+    /// Only discv5's table filter checks the record, not the allowed subnets.
     AddEnr(Enr),
 
     /// Request an ENR from a specific network address.
     ///
     /// Initiates a discovery query to retrieve the ENR for a peer at the
     /// given address. Used for peer verification and metadata retrieval.
+    /// It contacts the address whether or not it is in the allowed subnets.
     RequestEnr {
         /// Channel to receive the result of the ENR request.
         out: oneshot::Sender<Result<Enr, RequestError>>,
@@ -125,7 +127,8 @@ impl Discv5Handler {
         self.request(HandlerRequest::LocalEnr).await
     }
 
-    /// Requests an [`Enr`] from the node at a [`Multiaddr`].
+    /// Requests an [`Enr`] from the node at a [`Multiaddr`], whether or not it is in the allowed
+    /// subnets.
     pub async fn request_enr(
         &self,
         addr: Multiaddr,

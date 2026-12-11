@@ -42,6 +42,8 @@ url.workspace = true
 
 [dev-dependencies]
 httpmock.workspace = true
+kona-sp1-client-utils = { workspace = true, features = ["log-commitment-test-utils"] }
+kona-sp1-elfs.workspace = true
 metrics-util = { workspace = true, features = ["debugging"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

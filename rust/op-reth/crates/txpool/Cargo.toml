@@ -74,3 +74,4 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 # pulling in a new HTTP-mock crate (e.g. wiremock).
 jsonrpsee-server.workspace = true
 jsonrpsee.workspace = true
+serde_json.workspace = true

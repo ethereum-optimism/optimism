@@ -8,6 +8,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
 	sharedchallenger "github.com/ethereum-optimism/optimism/op-devstack/shared/challenger"
+	"github.com/ethereum-optimism/optimism/op-e2e/e2eutils/intentbuilder"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/retry"
 	"github.com/ethereum-optimism/optimism/op-service/txintent/bindings"
@@ -16,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethTypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -202,6 +204,16 @@ func ZKDisputeGameConfigForRuntime() *opcm.ZKDisputeGameConfig {
 		MaxProveDuration:     259200,            // 3 days
 		ChallengerBond:       new(big.Int).Set(defaultZKChallengerBond),
 	}
+}
+
+// withZKInitialGame makes ZK_DISPUTE_GAME the respected game of the initial deployment. op-deployer
+// fixes the durations at the standard values, so only the prestate and the bond come from
+// ZKDisputeGameConfigForRuntime.
+func withZKInitialGame(_ devtest.T, _ devkeys.Keys, builder intentbuilder.Builder) {
+	zk := ZKDisputeGameConfigForRuntime()
+	builder.WithGlobalOverride("respectedGameType", uint32(gameTypes.ZKDisputeGameType))
+	builder.WithGlobalOverride("faultGameAbsolutePrestate", zk.AbsolutePrestate)
+	builder.WithGlobalOverride("zkGameChallengerBond", hexutil.EncodeBig(zk.ChallengerBond))
 }
 
 func PrestateForGameType(t devtest.CommonT, gameType gameTypes.GameType) common.Hash {

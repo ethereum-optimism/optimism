@@ -339,6 +339,8 @@ func newReplacedBlockSystem(t devtest.T, opts ...presets.Option) (*presets.Simpl
 		presets.WithZKProposerOption(sysgo.WithZKOwnedCreator(ownedCreatorKey)),
 		// WithZK pins Jovian at genesis; executing messages need Lagoon.
 		presets.WithDeployerOptions(sysgo.WithInteropAtGenesis()),
+		// A permissive filter lets the denied executing message into the txpool and a block.
+		presets.WithPermissiveInteropFilter(),
 	}, opts...)...)
 	return sys, hidden
 }

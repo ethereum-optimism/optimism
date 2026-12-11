@@ -53,7 +53,8 @@ Supporting libraries for the SP1 fault proof system:
   programs; used as a library by the proposer and as the `kona-sp1-super-range-executor`
   validity-checker binary in acceptance tests
 - **`zkvm-canary`**: The `kona-zkvm-canary` service, which continuously executes both
-  `super-range` modes against finalized live-network snapshots without producing proofs
+  `super-range` modes, and the `log-commitment` program the consolidation needs, against finalized
+  live-network snapshots without producing proofs
 
 ### Chain configuration
 
@@ -101,8 +102,9 @@ So the `super-range` and `super-aggregation` vkeys depend on the `log-commitment
 `just build-elfs-native` for local iteration and the fast per-PR compile check; CI persists the
 native manifest with the generated ELFs. Native ELF hashes may differ across build environments
 because paths and other environment details are embedded. The daily reproducibility job
-rebuilds each `kona-sp1` registry version from `kona-sp1-program/v<version>` using that tag's
-Docker `just build-elfs` recipe and compares only its `super-aggregation` vkey to the registry.
+rebuilds each `kona-sp1` registry version, and each `kona-sp1-program/v<version>` tag except
+four early RCs, using that tag's Docker `just build-elfs` recipe. It compares only the
+`super-aggregation` vkey to the registry, so a tag without a registry entry fails the job.
 For tags that have the `verify-elfs` recipe, it also runs it on the rebuilt set.
 
 Host-toolchain workspace builds need neither ELFs nor `vkeys.toml`. Host binaries load guest
@@ -861,7 +863,14 @@ Concurrency interaction:
 `kona-zkvm-canary` checks that the published `super-range` guest agrees with a finalized,
 L1-pinned live-network view. One process owns one network and one artifact URL.
 It selects a consecutive finalized span, runs range mode and consolidation mode sequentially,
-and classifies their results. The L1 pin is the earlier of the supernode's fully processed block
+and classifies their results. When the consolidation reads blocks below a local-safe head that
+have no log-commitment entry, the canary first runs the published `log-commitment` ELF once over
+all of those blocks, collects the consolidation witness again with that one batch, and executes the
+consolidation with the batch's public values and no proof of it: SP1 execution treats the guest's
+`verify_sp1_proof` calls as no-ops, and only proving checks them. The log-commitment stage only
+produces the consolidation's input, so any failure in it is an `input_error`, or a `timeout` when
+the attempt deadline elapses while fetching receipts, and never a correctness outcome. The L1 pin
+is the earlier of the supernode's fully processed block
 (`CurrentL1 - 1`) and L1's `finalized` block; a snapshot whose `required_l1` is above that chosen
 pin is an input error. The pin and required L1 block identities are checked against the L1 RPC's
 canonical blocks. `CurrentL1` is used by number to bound the pin and verify processing progress;
@@ -879,13 +888,19 @@ canary exposes neither a mock mode nor a native-core switch.
 
 ### Artifact identity and startup
 
-`KONA_ZKVM_CANARY_PRESTATES_URL` is the direct URL of a gzip-compressed `super-range` ELF. Startup
-downloads and decompresses it in memory, computes the decompressed ELF's SHA-256 digest, and
-derives its SP1 verification-key hash. Each scheduler cycle refetches the same URL. Unchanged bytes
-reuse the existing SP1 identity; changed bytes derive a new identity and produce a new attempt
-fingerprint. The URL may therefore name either an immutable release or a moving artifact such as
-`develop.bin.gz`. The aggregation ELF is not downloaded. The service image contains only the host
-binary, not a locally generated guest ELF.
+`KONA_ZKVM_CANARY_PRESTATES_URL` is the direct URL of a gzip-compressed `super-range` ELF, and its
+name must end in `.range.bin.gz`. Startup downloads and decompresses it in memory, computes the
+decompressed ELF's SHA-256 digest, and derives its SP1 verification-key hash. It also downloads the
+`log-commitment` ELF published beside it, the same URL with `.log.bin.gz` in place of
+`.range.bin.gz`. Each scheduler cycle refetches the range URL. Unchanged bytes reuse the existing
+SP1 identity and log-commitment ELF; changed bytes derive a new identity, refetch the
+log-commitment ELF, and produce a new attempt fingerprint. The URL may therefore name either an
+immutable release or a moving artifact such as `develop.range.bin.gz`. CI uploads the
+log-commitment ELF before the range ELF, so a new range ELF finds its own log-commitment ELF beside
+it. Two overlapping publishes can leave a mismatched pair until the next publish, which can fail
+the log stage or change its PGU but never produce a correctness outcome. The canary downloads only
+these two ELFs, not the aggregation ELF. The service image contains only the host binary, not a
+locally generated guest ELF.
 
 Startup is fail-fast and ordered: parse and validate all configuration, load the artifact and
 derive its identity, bind the host-utils metrics server, register canary metrics, then emit the
@@ -908,8 +923,8 @@ Required configuration:
 | `KONA_ZKVM_CANARY_L1_RPC` | L1 execution JSON-RPC endpoint used to pin and canonicalize block identities |
 | `KONA_ZKVM_CANARY_L1_BEACON_RPC` | L1 beacon API endpoint used for blob sidecars during witness collection |
 | `KONA_ZKVM_CANARY_L2_RPCS` | Comma-separated `<chain-id>=<http(s)-url>` L2 execution endpoints; decimal and `0x` chain IDs are accepted and duplicates are rejected |
-| `KONA_ZKVM_CANARY_PRESTATES_URL` | Direct gzip-compressed `super-range` ELF URL; `file://` is diagnostic and `--once` only |
-| `KONA_ZKVM_CANARY_GUEST_CYCLE_LIMIT` | Non-zero maximum cycles for each range or consolidation guest execution; no default |
+| `KONA_ZKVM_CANARY_PRESTATES_URL` | Direct gzip-compressed `super-range` ELF URL ending in `.range.bin.gz`, with the `.log.bin.gz` `log-commitment` ELF beside it; `file://` is diagnostic and `--once` only |
+| `KONA_ZKVM_CANARY_GUEST_CYCLE_LIMIT` | Non-zero maximum cycles for each range, log-commitment, or consolidation guest execution; no default |
 
 Optional execution, scheduling, and input limits:
 
@@ -937,7 +952,7 @@ Optional structured logging configuration:
 
 The logger also observes `RUST_LOG` and `NO_COLOR`. TLS and HTTP clients may observe the standard
 certificate and proxy variables. `KONA_SP1_ELF_DIR` is not a canary input: the canary uses only its
-downloaded in-memory artifact. `TRACE_FILE` must be unset; startup rejects it because SP1's
+two downloaded in-memory ELFs. `TRACE_FILE` must be unset; startup rejects it because SP1's
 cycle-tracker feature can otherwise persist a profile, while the canary has a no-file-output
 contract.
 
@@ -945,14 +960,16 @@ contract.
 
 The bounds serve different purposes:
 
-- `GUEST_CYCLE_LIMIT` is applied independently to range and consolidation execution. SP1 stops an
-  execution that exceeds it and releases that work; the run outcome is `cycle_limit_exceeded`, not
-  a guest rejection or divergence.
+- `GUEST_CYCLE_LIMIT` is applied independently to range, log-commitment, and consolidation
+  execution. SP1 stops an execution that exceeds it and releases that work; for range or
+  consolidation the run outcome is `cycle_limit_exceeded`, not a guest rejection or divergence,
+  and for log-commitment it is `input_error`.
 - `MEMORY_LIMIT` is passed to the in-process SP1 CPU emulator and bounds memory tracked by its
   internal accounting. Allocator overhead and other process memory are outside that accounting, so
   this is not a hard RSS ceiling. The process metrics below expose observed resident and virtual
   memory; the orchestrator or cgroup remains the hard process-memory backstop.
-- `ATTEMPT_DEADLINE_SECONDS` covers artifact refresh, selection, and witness collection. It does
+- `ATTEMPT_DEADLINE_SECONDS` covers artifact refresh, selection, and witness collection, including
+  the log-commitment stage's receipt fetch and the second consolidation collection. It does
   not interrupt SP1 setup or execution: SP1 uses blocking work that Tokio cannot cancel. A setup
   that finishes after the deadline records `timeout` before snapshot selection begins.
 
@@ -977,36 +994,37 @@ canary metric namespace is `kona_zkvm_canary`:
 | `kona_zkvm_canary_runs_total{outcome}` | Attempt count by `valid`, `guest_rejected`, `output_mismatch`, `input_error`, `cycle_limit_exceeded`, or `timeout` |
 | `kona_zkvm_canary_last_run_duration_seconds` | Total duration of the latest attempt |
 | `kona_zkvm_canary_last_input_selection_duration_seconds` | Canonical snapshot selection duration of the latest attempt |
-| `kona_zkvm_canary_last_stage_witness_duration_seconds{mode}` / `kona_zkvm_canary_last_stage_execute_duration_seconds{mode}` | Latest witness and SP1 execution duration for `range` or `consolidation` |
+| `kona_zkvm_canary_last_stage_witness_duration_seconds{mode}` / `kona_zkvm_canary_last_stage_execute_duration_seconds{mode}` | Latest witness and SP1 execution duration for `range`, `log_commitment`, or `consolidation`; a log-commitment witness is its receipt fetch, and a consolidation witness includes both collections when a log-commitment batch was needed |
 | `kona_zkvm_canary_selected_span_length` / `kona_zkvm_canary_selected_chain_count` | Timestamp and chain counts in the latest selected input |
 | `kona_zkvm_canary_executed_l2_gas` | Total gas used by L2 blocks in the latest selected span with a range PGU, summed across chains; an absent PGU leaves the prior gauge unchanged |
 | `kona_zkvm_canary_finalized_target_lag_seconds` | Wall-clock lag of the latest attempted finalized target |
-| `kona_zkvm_canary_report_target_timestamp{mode}` | Target associated with the latest completed SP1 report for the mode |
-| `kona_zkvm_canary_report_pgu{mode}` | Latest normalized SP1 proving-gas-unit estimate; an absent SP1 value leaves the prior gauge unchanged |
+| `kona_zkvm_canary_report_target_timestamp{mode}` | Target associated with the latest completed SP1 report for the mode; for `log_commitment`, the target of the latest consolidation report |
+| `kona_zkvm_canary_report_pgu{mode}` | Latest normalized SP1 proving-gas-unit estimate; an absent SP1 value leaves the prior gauge unchanged. `mode="log_commitment"` changes only with a consolidation report: it is the PGU of that consolidation's batch, or `0` when the consolidation needed none, and then the mode's other report and duration gauges are `0` too |
 | `kona_zkvm_canary_report_instructions{mode}` / `kona_zkvm_canary_report_syscalls{mode}` | Latest instruction and syscall totals |
 | `kona_zkvm_canary_report_record_bytes{mode}` | Latest estimated SP1 execution-record size; not process memory |
 | `kona_zkvm_canary_report_exit_code{mode}` | Latest SP1 guest exit code |
+| `kona_zkvm_canary_log_commitment_batches` | Log-commitment batches (`0` or `1`) carried by the latest consolidation report. Each adds about 1.1M PGU-equivalent of recursion work that no PGU gauge counts, so the consolidation and its batch cost about `report_pgu{mode="consolidation"} + report_pgu{mode="log_commitment"} + 1.1M × batches` |
 
 Host-utils additionally exports unprefixed process samples including
 `process_resident_memory_bytes`, `process_virtual_memory_bytes`,
 `process_virtual_memory_max_bytes`, `process_cpu_seconds_total`, file-descriptor counts, thread
-count, and process start time where the platform supports them. Because both guest modes run in
-the service process, resident-memory samples include SP1 execution rather than a child process.
+count, and process start time where the platform supports them. Because every guest execution runs
+in the service process, resident-memory samples include SP1 execution rather than a child process.
 Metric labels never contain RPC URLs, run IDs, roots, chain IDs, error strings, opcode names, or
 syscall names. Per-phase cycle and invocation totals remain available in the bounded
-`range_report` and `consolidation_report` fields of each structured attempt log; they are not
-exported as Prometheus series.
+`range_report`, `log_commitment_report`, and `consolidation_report` fields of each structured
+attempt log; they are not exported as Prometheus series.
 
 ### One-shot diagnostics
 
 `--once` calls the same `Runner::run_one` selection and execution path as the loop. It emits the
-terminal outcome and both bounded range/consolidation report summaries as structured fields, then
-exits `0` for `valid`, `1` for `guest_rejected` or `output_mismatch`, and `2` for every other
-outcome. It accepts no result path and writes no artifact, witness, report, or result file. For a
-local artifact:
+terminal outcome and the bounded range, log-commitment, and consolidation report summaries as
+structured fields, then exits `0` for `valid`, `1` for `guest_rejected` or `output_mismatch`, and
+`2` for every other outcome. It accepts no result path and writes no artifact, witness, report, or
+result file. For a local artifact, with `develop.log.bin.gz` in the same directory:
 
 ```bash
-KONA_ZKVM_CANARY_PRESTATES_URL="file:///absolute/path/to/develop.bin.gz" \
+KONA_ZKVM_CANARY_PRESTATES_URL="file:///absolute/path/to/develop.range.bin.gz" \
 KONA_ZKVM_CANARY_GUEST_CYCLE_LIMIT="..." \
 KONA_ZKVM_CANARY_SUPERROOT_RPC="http://127.0.0.1:9545" \
 KONA_ZKVM_CANARY_L1_RPC="http://127.0.0.1:8545" \

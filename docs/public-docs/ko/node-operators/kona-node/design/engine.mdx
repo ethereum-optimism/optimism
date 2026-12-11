@@ -137,7 +137,7 @@ pub struct InsertTask {
 
 #### ConsolidateTask {#consolidatetask}
 
-derivation을 통해 safe 체인을 진행시킵니다.
+derive된 attributes로부터, 또는 Light CL 모드(`--l2-follow-source`)에서는 소스가 보고하는 safe head로부터 safe 체인을 진행시킵니다.
 
 ```rust
 pub struct ConsolidateTask {
@@ -145,14 +145,14 @@ pub struct ConsolidateTask {
     pub client: Arc<EngineClient>,
     /// The RollupConfig.
     pub cfg: Arc<RollupConfig>,
-    /// The input for consolidation (either attributes or block info).
+    /// The input for consolidation (either derived attributes or source safe heads).
     pub input: ConsolidateInput,
     /// Where to hand the decoded block once the engine has canonicalized it.
     pub block_sink: Arc<dyn ImportedBlockSink>,
 }
 ```
 
-consolidation이 실패하면 작업은 attributes로 직접 블록을 빌드하고 봉인한 후 새 safe head로 가져옵니다. Holocene 이후에는 실행 계층이 해당 블록을 거부하면 deposit 전용 블록으로 대체되고 derivation 파이프라인의 현재 채널이 flush됩니다.
+derive된 attributes를 사용할 때 consolidation이 실패하면 작업은 attributes로 직접 블록을 빌드하고 봉인한 후 새 safe head로 가져옵니다. Holocene 이후에는 실행 계층이 해당 블록을 거부하면 deposit 전용 블록으로 대체되고 derivation 파이프라인의 현재 채널이 flush됩니다.
 
 #### FinalizeTask {#finalizetask}
 

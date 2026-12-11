@@ -501,7 +501,7 @@ func testContinueRejectsMixedPermissionlessFamilies(t *testing.T) {
 	nonceBefore := pendingNonce(t, env)
 
 	err := deployer.Continue(env.ctx, env.config())
-	require.ErrorContains(t, err, "cannot mix CANNON_KONA and SUPER_CANNON_KONA")
+	require.ErrorContains(t, err, "only one permissionless initial game type")
 	require.Equal(t, nonceBefore, pendingNonce(t, env))
 }
 

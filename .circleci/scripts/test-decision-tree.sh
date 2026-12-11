@@ -48,12 +48,11 @@ run_scenario() {
     fi
   done
 
-  # Seed the JSON and run the routing policy as the pipeline would. REPO is
-  # pinned so the result doesn't depend on which project runs the test.
-  local repo="${REPO:-ethereum-optimism/optimism}"
+  # Seed the JSON and run the routing policy as the pipeline would.
+  local publisher="${CI_ACTIVE:-true}"
   echo "${json_seed}" > "${OUTPUT}"
   TRIGGER_SOURCE="${trigger}" BRANCH="${branch}" TAG="${tag}" SCHEDULE_NAME="${schedule}" \
-    CIRCLE_PROJECT_USERNAME="${repo%%/*}" CIRCLE_PROJECT_REPONAME="${repo#*/}" \
+    CI_ACTIVE="${publisher}" \
     bash "${ROUTING_SCRIPT}" > /dev/null || true
 
   local _json
@@ -186,14 +185,14 @@ run_scenario \
 
 # Other repos sharing this config have no merge queue, so they still test after
 # merge, minus the routing.yml public_repo_only workflows.
-REPO="ethereum-optimism/other" run_scenario \
+CI_ACTIVE=false run_scenario \
   "After merge (develop), outside the public repo" \
   "webhook" "develop" "" "" \
   '{}' \
   main release contracts_feature_tests rust_ci rust_e2e_ci \
   --not develop_fault_proofs develop_kontrol_tests develop_rust_cache kona_publish_prestates circleci_schedule_trigger_check
 
-REPO="ethereum-optimism/other" run_scenario \
+CI_ACTIVE=false run_scenario \
   "PR (feature branch), CircleCI changed, outside the public repo" \
   "webhook" "feat/my-thing" "" "" \
   '{"c-rust_changes_detected": true, "c-contracts_changed": true, "c-circleci_changed": true, "c-docs_changes_detected": false, "c-only_docs_changes": false}' \
@@ -212,7 +211,7 @@ run_scenario \
   '{}' \
   scheduled_preimage_reproducibility scheduled_stale_check scheduled_heavy_fuzz_tests scheduled_daily_tests scheduled_shipped_binaries scheduled_sp1_elf_smoke scheduled_rust_advisories circleci_schedule_trigger_check
 
-REPO="ethereum-optimism/other" run_scenario \
+CI_ACTIVE=false run_scenario \
   "Scheduled: build_daily, outside the public repo" \
   "scheduled_pipeline" "" "" "build_daily" \
   '{}' \

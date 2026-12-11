@@ -9,6 +9,13 @@ use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_primitives::{DepositReceipt, OpReceipt};
 
+/// Whether the receipt root at `timestamp` omits the deposit nonce of deposit receipts, which is
+/// the case between Regolith and Canyon.
+pub(crate) fn receipt_root_strips_deposit_nonce(chain_spec: &OpChainSpec, timestamp: u64) -> bool {
+    chain_spec.is_regolith_active_at_timestamp(timestamp) &&
+        !chain_spec.is_canyon_active_at_timestamp(timestamp)
+}
+
 /// Calculates the receipt root for a header.
 pub fn calculate_receipt_root_optimism(
     receipts: &[ReceiptWithBloom<&OpReceipt>],
@@ -20,9 +27,7 @@ pub fn calculate_receipt_root_optimism(
     // encoding. In the Regolith Hardfork, we must strip the deposit nonce from the
     // receipts before calculating the receipt root. This was corrected in the Canyon
     // hardfork.
-    if chain_spec.is_regolith_active_at_timestamp(timestamp) &&
-        !chain_spec.is_canyon_active_at_timestamp(timestamp)
-    {
+    if receipt_root_strips_deposit_nonce(chain_spec, timestamp) {
         let receipts = receipts
             .iter()
             .map(|receipt| {

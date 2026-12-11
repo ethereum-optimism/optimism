@@ -24,7 +24,7 @@ highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
 allow = []
-deny = [{ name = "openssl", wrappers = ["kona-gossip", "native-tls"] }]
+deny = [{ name = "openssl", wrappers = ["native-tls"] }]
 skip = []
 skip-tree = []
 

@@ -2,9 +2,10 @@ package eth
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
-	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -13,6 +14,10 @@ import (
 
 // HeadSignalFn is used as callback function to accept head-signals
 type HeadSignalFn func(ctx context.Context, sig L1BlockRef)
+
+// ErrInvalidHead is returned by a WatchHeadChanges subscription when the source sends a header that
+// fails CheckHeader.
+var ErrInvalidHead = errors.New("invalid new head")
 
 type NewHeadSource interface {
 	SubscribeNewHead(ctx context.Context, ch chan<- *types.Header) (ethereum.Subscription, error)
@@ -44,12 +49,10 @@ func WatchHeadChanges(ctx context.Context, src NewHeadSource, fn HeadSignalFn) (
 		for {
 			select {
 			case header := <-headChanges:
-				fn(eventsCtx, L1BlockRef{
-					Hash:       header.Hash(),
-					Number:     bigs.Uint64Strict(header.Number),
-					ParentHash: header.ParentHash,
-					Time:       header.Time,
-				})
+				if err := CheckHeader(header); err != nil {
+					return fmt.Errorf("%w: %w", ErrInvalidHead, err)
+				}
+				fn(eventsCtx, *BlockRefFromHeader(header))
 			case <-eventsCtx.Done():
 				return nil
 			case err := <-sub.Err(): // if the underlying subscription fails, stop

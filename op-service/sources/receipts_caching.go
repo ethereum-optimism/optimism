@@ -18,15 +18,20 @@ type CachingReceiptsProvider struct {
 	cache *caching.LRUCache[common.Hash, optypes.Receipts]
 
 	// lock fetching process for each block hash to avoid duplicate requests
-	fetching   map[common.Hash]*sync.Mutex
-	fetchingMu sync.Mutex // only protects map
+	fetching   map[common.Hash]*receiptFetchLock
+	fetchingMu sync.Mutex // protects the map and each lock's users count
+}
+
+type receiptFetchLock struct {
+	sync.Mutex
+	users int
 }
 
 func NewCachingReceiptsProvider(inner ReceiptsProvider, m caching.Metrics, cacheSize int) *CachingReceiptsProvider {
 	return &CachingReceiptsProvider{
 		inner:    inner,
 		cache:    caching.NewLRUCache[common.Hash, optypes.Receipts](m, "receipts", cacheSize),
-		fetching: make(map[common.Hash]*sync.Mutex),
+		fetching: make(map[common.Hash]*receiptFetchLock),
 	}
 }
 
@@ -34,21 +39,28 @@ func NewCachingRPCReceiptsProvider(client rpcClient, log log.Logger, config RPCR
 	return NewCachingReceiptsProvider(NewRPCReceiptsFetcher(client, log, config), m, cacheSize)
 }
 
-func (p *CachingReceiptsProvider) getOrCreateFetchingLock(blockHash common.Hash) *sync.Mutex {
+func (p *CachingReceiptsProvider) retainFetchingLock(blockHash common.Hash) *receiptFetchLock {
 	p.fetchingMu.Lock()
 	defer p.fetchingMu.Unlock()
-	if mu, ok := p.fetching[blockHash]; ok {
-		return mu
+
+	mu := p.fetching[blockHash]
+	if mu == nil {
+		mu = new(receiptFetchLock)
+		p.fetching[blockHash] = mu
 	}
-	mu := new(sync.Mutex)
-	p.fetching[blockHash] = mu
+	mu.users++
 	return mu
 }
 
-func (p *CachingReceiptsProvider) deleteFetchingLock(blockHash common.Hash) {
+func (p *CachingReceiptsProvider) releaseFetchingLock(blockHash common.Hash, mu *receiptFetchLock) {
 	p.fetchingMu.Lock()
 	defer p.fetchingMu.Unlock()
-	delete(p.fetching, blockHash)
+
+	mu.users--
+	// Callers already waiting must share this lock with new callers.
+	if mu.users == 0 {
+		delete(p.fetching, blockHash)
+	}
 }
 
 // FetchReceipts fetches receipts for the given block and transaction hashes
@@ -59,26 +71,21 @@ func (p *CachingReceiptsProvider) FetchReceipts(ctx context.Context, blockInfo e
 		return r, nil
 	}
 
-	mu := p.getOrCreateFetchingLock(block.Hash)
+	mu := p.retainFetchingLock(block.Hash)
+	defer p.releaseFetchingLock(block.Hash, mu)
 	mu.Lock()
 	defer mu.Unlock()
 	// Other routine might have fetched in the meantime
 	if r, ok := p.cache.Get(block.Hash); ok {
-		// we might have created a new lock above while the old
-		// fetching job completed.
-		p.deleteFetchingLock(block.Hash)
 		return r, nil
 	}
 
 	r, err := p.inner.FetchReceipts(ctx, blockInfo, txHashes)
 	if err != nil {
-		p.deleteFetchingLock(block.Hash)
 		return nil, err
 	}
 
 	p.cache.Add(block.Hash, r)
-	// result now in cache, can delete fetching lock
-	p.deleteFetchingLock(block.Hash)
 	return r, nil
 }
 

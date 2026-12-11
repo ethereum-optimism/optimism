@@ -61,6 +61,19 @@ pub trait MaybeInteropTransaction {
     }
 }
 
+/// The earliest timestamp of a block that can include a transaction the pool holds while
+/// `tip_timestamp` is the newest block's.
+///
+/// A pooled transaction can only land in a later block, and block timestamps strictly increase,
+/// so `tip_timestamp + 1` is the tightest lower bound. It never overestimates the including block's
+/// timestamp, so the "initiated before included" rule checked against it is at least as strict as
+/// the rule checked against that block. The wall clock is not such a bound: a sequencer's blocks
+/// can lag real time.
+#[inline]
+pub const fn earliest_inclusion_timestamp(tip_timestamp: u64) -> u64 {
+    tip_timestamp + 1
+}
+
 /// Helper to keep track of cross transaction interop validity
 /// Checks if provided timestamp fits into tx validation window
 #[inline]
