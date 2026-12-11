@@ -1,7 +1,7 @@
 use crate::{
     RollupNodeApiServer, RollupRpc, SafeHeadResponse,
     safe_db_error::SAFE_DB_ERROR_CODE,
-    test_utils::{l1_block, l1_watcher_at, l2_block, query_client},
+    test_utils::{l1_block, l2_block, query_client, unpublished_l1_state},
 };
 use alloy_primitives::U64;
 use jsonrpsee::types::ErrorCode;
@@ -23,7 +23,7 @@ fn rpc(safe_db: Option<Arc<dyn SafeDb>>) -> RollupRpc {
         None,
         state,
         query_client(config),
-        l1_watcher_at(None),
+        unpublished_l1_state(),
         safe_db,
     )
 }

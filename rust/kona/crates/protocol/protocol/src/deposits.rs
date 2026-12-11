@@ -57,17 +57,9 @@ pub enum DepositError {
     /// Opaque content length overflow.
     #[error("Opaque content length overflow: {0}")]
     OpaqueContentOverflow(Bytes),
-    /// Opaque data length exceeds the deposit log event data length.
-    /// Specified: [usize] (data length), Actual: [usize] (opaque data length).
-    #[error("Specified opaque data length {1} exceeds the deposit log event data length {0}")]
-    OpaqueDataOverflow(u64, usize),
     /// Opaque data padding overflow.
     #[error("Opaque data padding overflow")]
     OpaqueDataPaddingOverflow,
-    /// Opaque data with padding exceeds the specified data length.
-    /// Specified: [usize] (data length), Actual: [usize] (opaque data length).
-    #[error("Opaque data with padding exceeds the specified data length: {1} > {0}")]
-    PaddedOpaqueDataOverflow(usize, u64),
     /// An invalid deposit version.
     #[error("Invalid deposit version: {0}")]
     InvalidVersion(B256),

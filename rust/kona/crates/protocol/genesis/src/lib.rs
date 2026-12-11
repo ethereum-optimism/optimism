@@ -57,6 +57,9 @@ pub use interop::{
 mod genesis;
 pub use genesis::ChainGenesis;
 
+mod fork_order;
+pub use fork_order::ForkOrderError;
+
 mod rollup;
 pub use rollup::{
     FJORD_MAX_SEQUENCER_DRIFT, GRANITE_CHANNEL_TIMEOUT, MAX_RLP_BYTES_PER_CHANNEL_BEDROCK,

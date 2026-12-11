@@ -32,11 +32,11 @@ op-alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 # Encoding
 ethereum_ssz.workspace = true
 snap.workspace = true
+sha2.workspace = true
 
 # Networking
 futures.workspace = true
 discv5.workspace = true
-openssl = { workspace = true, features = ["vendored"] }
 libp2p-identity = { workspace = true, features = ["secp256k1"] }
 libp2p = { workspace = true, features = ["macros", "tokio", "tcp", "noise", "gossipsub", "ping", "yamux", "identify", "metrics"] }
 ipnet = { workspace = true, features = ["serde"] }
@@ -56,7 +56,6 @@ metrics.workspace = true
 rstest.workspace = true
 libp2p-stream.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
-tempfile.workspace = true
 multihash.workspace = true
 serde_json.workspace = true
 alloy-eips.workspace = true

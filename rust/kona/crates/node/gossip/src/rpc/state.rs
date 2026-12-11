@@ -1,6 +1,7 @@
 //! Published gossip state for queries outside the network actor.
 
-use crate::{CanonicalIp, CanonicalNet, ConnectionGate, Event, GossipDriver};
+use crate::{ConnectionGate, Event, GossipDriver};
+use kona_peers::{CanonicalIp, CanonicalNet};
 use libp2p::{
     Multiaddr, PeerId,
     gossipsub::{self, TopicHash},

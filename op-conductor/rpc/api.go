@@ -34,7 +34,7 @@ type API interface {
 	Paused(ctx context.Context) (bool, error)
 	// Stopped returns true if op-conductor is stopped.
 	Stopped(ctx context.Context) (bool, error)
-	// SequencerHealthy returns true if the sequencer is healthy.
+	// SequencerHealthy reports whether a health check has confirmed the sequencer is healthy.
 	SequencerHealthy(ctx context.Context) (bool, error)
 
 	// Consensus related APIs

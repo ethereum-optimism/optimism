@@ -13,7 +13,7 @@
 // firstBlock from this point forward, so the detection only runs once per
 // process lifetime.
 //
-// Removal: delete this file and the single call from refreshCache. Behaviour
+// Removal: delete this file and the single call from loadBounds. Behaviour
 // for post-#20726 databases is unchanged because the detection is a no-op
 // when the first entry has a non-zero parent hash.
 
@@ -26,7 +26,7 @@ import (
 )
 
 // hidePreVirtualParentLayout hides a pre-#20726 virtual-parent entry, if
-// present, by advancing d.firstBlock past it. Must be called with the cache
+// present, by advancing d.firstBlock past it. Must be called with the bounds
 // already populated (hasBlocks/firstBlock/latest set).
 func (d *DB) hidePreVirtualParentLayout() error {
 	// No data, genesis-anchored DB, or only the (possibly virtual) entry

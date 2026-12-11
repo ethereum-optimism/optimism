@@ -15,8 +15,13 @@ pub enum FinalizeTaskError {
     /// The target would move the finalized head backward, or onto another chain.
     #[error("Finalization target breaks finality: {0}")]
     BreaksFinality(#[from] FinalityViolation),
-    /// The block to finalize was not found.
-    #[error("The block to finalize was not found: Number {0}")]
+    /// The execution layer has no block at the height of a target at or below the safe head.
+    ///
+    /// The safe head can be ahead of the blocks an execution layer has committed while it syncs,
+    /// and one that restarted can have lost the newest blocks it had not yet written to disk. The
+    /// target is skipped: the next derived block resubmits finality, and a block the execution
+    /// layer really lost resets the engine through consolidation.
+    #[error("The execution layer has no block {0} to finalize, at or below the safe head")]
     BlockNotFound(u64),
     /// The block is not safe yet, and therefore cannot be finalized. A reset can lower the safe
     /// head below a target that was safe when it was requested, and a delegate can run ahead of
@@ -42,7 +47,7 @@ pub enum FinalizeTaskError {
     /// An error occurred while transforming the RPC block into [`L2BlockInfo`].
     ///
     /// [`L2BlockInfo`]: kona_protocol::L2BlockInfo
-    #[error(transparent)]
+    #[error("The execution layer's block to finalize is invalid: {0}")]
     FromBlock(#[from] FromBlockError),
     /// The pinned target is not the engine's canonical block at its height.
     #[error("Finalization target {target:?} is not canonical; the engine has {canonical:?}")]
@@ -66,11 +71,12 @@ pub enum FinalizeTaskError {
 impl EngineTaskError for FinalizeTaskError {
     fn severity(&self) -> EngineTaskErrorSeverity {
         match self {
+            Self::BlockNotFound(_) |
             Self::BlockNotSafe { .. } |
             Self::BreaksFinality(_) |
             Self::NotCanonical { .. } |
             Self::NotYetAvailable { .. } => EngineTaskErrorSeverity::Skip,
-            Self::BlockNotFound(_) | Self::BlockNumberMismatch { .. } | Self::FromBlock(_) => {
+            Self::BlockNumberMismatch { .. } | Self::FromBlock(_) => {
                 EngineTaskErrorSeverity::Critical
             }
             Self::ForkchoiceUpdateFailed(inner) => inner.severity(),

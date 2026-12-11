@@ -4,8 +4,6 @@
 //! `MemoryOverlayOpProofsStateProviderRef` layers that buffer on top of persistent
 //! storage so that block execution can read from the full chain view.
 
-#![allow(dead_code)]
-
 #[cfg(feature = "metrics")]
 mod metrics;
 pub(super) mod overlay;

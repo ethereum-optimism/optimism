@@ -16,20 +16,7 @@ use reth_trie::{
 use reth_trie_common::{
     BranchNodeCompact, HashedPostStateSorted, Nibbles, StoredNibbles, updates::TrieUpdatesSorted,
 };
-use std::{fmt::Debug, ops::RangeInclusive, time::Duration};
-
-/// Duration metrics for block processing.
-#[derive(Debug, Default, Clone)]
-pub struct OperationDurations {
-    /// Total time to process a block (end-to-end) in seconds
-    pub total_duration_seconds: Duration,
-    /// Time spent executing the block (EVM) in seconds
-    pub execution_duration_seconds: Duration,
-    /// Time spent calculating state root in seconds
-    pub state_root_duration_seconds: Duration,
-    /// Time spent writing trie updates to storage in seconds
-    pub write_duration_seconds: Duration,
-}
+use std::{fmt::Debug, ops::RangeInclusive};
 
 /// Diff of trie updates and post state for a block.
 #[derive(Debug, Clone, Default)]

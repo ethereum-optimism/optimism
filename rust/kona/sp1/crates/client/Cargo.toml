@@ -24,7 +24,6 @@ revm.workspace = true
 kona-preimage = { workspace = true, features = ["serde", "rkyv"] }
 kona-derive.workspace = true
 kona-proof.workspace = true
-kona-executor.workspace = true
 kona-driver.workspace = true
 kona-protocol.workspace = true
 kona-genesis.workspace = true
@@ -43,7 +42,6 @@ spin.workspace = true
 
 # kzg
 kzg-rs.workspace = true
-cfg-if.workspace = true
 
 # EIP-2537 BLS12-381
 sp1_bls12_381.workspace = true
@@ -57,7 +55,7 @@ serde_json.workspace = true
 # Exposes the canonical super-aggregation fixture to downstream guest tests. Kept narrowly named
 # to avoid Zepter propagating unrelated dependency test features.
 aggregation-test-utils = []
-# Exposes the log-commitment receipt fixtures to the SP1 executor tests.
+# Exposes the log-commitment receipt fixtures to the SP1 executor and zkVM canary tests.
 log-commitment-test-utils = []
 
 [lints]

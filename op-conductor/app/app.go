@@ -79,7 +79,7 @@ func Lifecycle(cfg Config) cliapp.LifecycleAction {
 		logcli.SetGlobalLogHandler(logger.Handler())
 		opservice.ValidateEnvVars(flags.EnvVarPrefix, ctx.App.Flags, logger)
 
-		conductorCfg, err := conductor.NewConfig(ctx, logger)
+		conductorCfg, err := conductor.ReadCLIConfig(ctx, logger)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read config: %w", err)
 		}

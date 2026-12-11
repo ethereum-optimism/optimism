@@ -165,7 +165,8 @@ func (s *Service) initMetricsServer(cfg *Config) error {
 func dialL2RPC(ctx context.Context, logger log.Logger, rpcURL string, retryInterval time.Duration) (client.RPC, eth.ChainID, error) {
 	rpcClient, err := client.NewRPC(ctx, logger, rpcURL,
 		client.WithDialAttempts(startAttempts),
-		client.WithFixedDialBackoff(retryInterval))
+		client.WithFixedDialBackoff(retryInterval),
+		client.WithMaxResponseSize(client.MaxReceiptsResponseSize))
 	if err != nil {
 		return nil, eth.ChainID{}, fmt.Errorf("failed to connect to %s: %w", rpcURL, err)
 	}
@@ -266,6 +267,7 @@ func (s *Service) initBackend(ctx context.Context, cfg *Config) error {
 		CrossValidator:              crossValidator,
 		Passthrough:                 cfg.Passthrough,
 		LegacyCheckAccessListFormat: cfg.LegacyCheckAccessListFormat,
+		MaxAccessEntries:            cfg.MaxAccessEntries,
 
 		ReorgRecoveryEnabled: cfg.ReorgRecoveryEnabled,
 		FailsafeLogInterval:  cfg.FailsafeLogInterval,

@@ -3,6 +3,7 @@ package conductor
 import (
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
@@ -14,7 +15,7 @@ import (
 
 func TestNewConfigWithoutRegistry(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		testConductorCLIConfig(t, nil, 1000, nil)
+		testConductorCLIConfig(t, nil, 1000, time.Second, nil)
 	})
 	t.Run("legacy settings", func(t *testing.T) {
 		t.Setenv("OP_CONDUCTOR_NETWORK", "unknown-network")
@@ -24,14 +25,16 @@ func TestNewConfigWithoutRegistry(t *testing.T) {
 			"--rollup.config", t.TempDir() + "/missing.json",
 			"--override.canyon", "0",
 			"--override.keep-karst-upgrade-gas=false",
-		}, 256, []string{
+			"--healthcheck.unsafe-interval", "0",
+			"--raft.election-timeout", "2s",
+		}, 256, 2*time.Second, []string{
 			"network", "rollup.config", "override.canyon",
 			"override.pectrablobschedule", "override.keep-karst-upgrade-gas",
 		})
 	})
 }
 
-func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, deprecated []string) {
+func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, electionTimeout time.Duration, deprecated []string) {
 	t.Helper()
 	logger, captured := testlog.CaptureLogger(t, slog.LevelWarn)
 	app := cli.NewApp()
@@ -55,6 +58,7 @@ func testConductorCLIConfig(t *testing.T, extraArgs []string, cacheSize int, dep
 		require.NoError(t, err)
 		require.NoError(t, cfg.Check())
 		require.Equal(t, cacheSize, cfg.ExecutionHeaderCacheSize)
+		require.Equal(t, electionTimeout, cfg.RaftElectionTimeout)
 		return nil
 	}
 	args := []string{
@@ -93,4 +97,94 @@ func TestConfigCheckRollupBoostAndNextMutuallyExclusive(t *testing.T) {
 	err := cfg.Check()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "only one of rollup-boost or rollup-boost next healthchecks can be enabled")
+}
+
+// TestConfigCheck_HTTPBodyLimit tests the HTTP body limit validation in Config.Check()
+func TestConfigCheck_HTTPBodyLimit(t *testing.T) {
+	tests := []struct {
+		name          string
+		bodyLimitMB   int
+		expectError   bool
+		errorContains string
+	}{
+		{
+			name:        "valid: default 5MB",
+			bodyLimitMB: 5,
+			expectError: false,
+		},
+		{
+			name:        "valid: 64MB (recommended)",
+			bodyLimitMB: 64,
+			expectError: false,
+		},
+		{
+			name:        "valid: 128MB (large)",
+			bodyLimitMB: 128,
+			expectError: false,
+		},
+		{
+			name:        "valid: 10MB",
+			bodyLimitMB: 10,
+			expectError: false,
+		},
+		{
+			name:        "valid: 4MB",
+			bodyLimitMB: 4,
+			expectError: false,
+		},
+		{
+			name:        "valid: 1MB",
+			bodyLimitMB: 1,
+			expectError: false,
+		},
+		{
+			name:          "invalid: 0MB",
+			bodyLimitMB:   0,
+			expectError:   true,
+			errorContains: "HTTP body limit must be greater than 0, got 0MB",
+		},
+		{
+			name:          "invalid: -1MB (negative)",
+			bodyLimitMB:   -1,
+			expectError:   true,
+			errorContains: "HTTP body limit must be greater than 0, got -1MB",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newValidConfig(t)
+			cfg.HTTPBodyLimitMB = tt.bodyLimitMB
+
+			err := cfg.Check()
+
+			if tt.expectError {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.errorContains)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// newValidConfig creates a valid Config for testing
+func newValidConfig(t *testing.T) Config {
+	return Config{
+		ConsensusAddr:   "127.0.0.1",
+		ConsensusPort:   50050,
+		RaftServerID:    "test-node",
+		RaftStorageDir:  t.TempDir(),
+		RaftBootstrap:   true,
+		NodeRPC:         "http://localhost:8545",
+		ExecutionRPC:    "http://localhost:8551",
+		Paused:          false,
+		HTTPBodyLimitMB: 5, // Default valid value
+		HealthCheck: HealthCheckConfig{
+			Interval:       1,
+			UnsafeInterval: 3,
+			SafeInterval:   5,
+			MinPeerCount:   1,
+		},
+	}
 }

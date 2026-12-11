@@ -433,7 +433,7 @@ func (c *LogsDBChainIngester) initLogsDB() error {
 		c.log.Warn("Using temporary directory for logs DB", "path", dbDir)
 	}
 
-	db, err := raftwallogdb.Open(dbDir, c.chainID)
+	db, err := raftwallogdb.Open(dbDir, c.chainID, c.log)
 	if err != nil {
 		return fmt.Errorf("failed to open logs DB: %w", err)
 	}

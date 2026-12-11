@@ -26,7 +26,8 @@ pub struct L1ConfigBuilder {
     /// The duration in seconds of an L1 slot. This can be used to hardcode a fixed slot
     /// duration if the l1-beacon's slot configuration is not available.
     pub slot_duration_override: Option<u64>,
-    /// How often the L1 finalized block is polled.
+    /// How often the L1 safe and finalized blocks are polled, which bounds how old `safe_l1` and
+    /// `finalized_l1` in `optimism_syncStatus` can be.
     pub epoch_poll_interval: Duration,
 }
 
@@ -47,7 +48,8 @@ pub struct RollupNodeBuilder {
     pub rpc_config: Option<RpcBuilder>,
     /// The [`SequencerConfig`].
     pub sequencer_config: Option<SequencerConfig>,
-    /// The L2 CL RPC to delegate derivation to. It must expose `optimism_syncStatus`.
+    /// The L2 CL RPC to delegate derivation to. It must expose `optimism_syncStatus` and
+    /// `optimism_outputAtBlock`.
     /// When present, the node does not run derivation, instead trusting the delegate.
     pub derivation_delegate_url: Option<Url>,
     /// The interop dependency set for this chain.

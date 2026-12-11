@@ -552,7 +552,7 @@ func executeIndexedFault(
 // identifiers at the EL tx pool level.
 func TestExecMessageInvalidAttributes(gt *testing.T) {
 	t := devtest.ParallelT(gt)
-	sys := presets.NewTwoL2SupernodeInterop(t, 0, presets.WithInteropFilter())
+	sys := presets.NewTwoL2SupernodeInterop(t, 0)
 	require := sys.T.Require()
 	logger := t.Logger()
 

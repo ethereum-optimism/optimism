@@ -2,6 +2,7 @@ package filter
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum-optimism/optimism/op-core/interop"
+	"github.com/ethereum-optimism/optimism/op-interop-filter/flags"
 	"github.com/ethereum-optimism/optimism/op-interop-filter/metrics"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
@@ -262,6 +265,145 @@ func TestBackend_CheckAccessList_SupportLegacyCheckAccessListFormat(t *testing.T
 
 	err := backend.CheckAccessList(context.Background(), nil, safety.LocalUnsafe, makeExecDescriptor(0, 150, 0))
 	require.NoError(t, err)
+}
+
+func newTestBackendWithMockValidator(chainID uint64) (*Backend, *mockCrossValidator) {
+	return newTestBackendWithMaxAccessEntries(chainID, 0)
+}
+
+func newTestBackendWithMaxAccessEntries(chainID uint64, maxAccessEntries int) (*Backend, *mockCrossValidator) {
+	cv := &mockCrossValidator{}
+	return NewBackend(context.Background(), BackendParams{
+		Logger:           testlog.Logger(&testing.T{}, log.LevelCrit),
+		Metrics:          metrics.NoopMetrics,
+		Chains:           map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(chainID): newMockChainIngester()},
+		CrossValidator:   cv,
+		MaxAccessEntries: maxAccessEntries,
+	}), cv
+}
+
+// validAccess builds an encodable access entry on testChainA.
+func validAccess(timestamp, blockNum uint64, logIdx uint32) messages.Access {
+	checksum := messages.ChecksumArgs{
+		BlockNumber: blockNum,
+		LogIndex:    logIdx,
+		Timestamp:   timestamp,
+		ChainID:     eth.ChainIDFromUInt64(testChainA),
+	}.Checksum()
+	return makeAccess(testChainA, timestamp, blockNum, logIdx, checksum)
+}
+
+// A repeated entry must not cost a block-record read per copy.
+func TestBackend_CheckAccessList_ValidatesRepeatedEntryOnce(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	access := validAccess(100, 10, 0)
+	accesses := make([]messages.Access, flags.DefaultMaxAccessEntries)
+	for i := range accesses {
+		accesses[i] = access
+	}
+
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.NoError(t, err)
+	require.Equal(t, 1, cv.validateCalls)
+}
+
+func TestBackend_CheckAccessList_DistinctEntriesAllValidated(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	accesses := []messages.Access{
+		validAccess(100, 10, 0),
+		validAccess(100, 10, 1),
+		validAccess(100, 10, 0),
+		validAccess(101, 11, 0),
+	}
+
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.NoError(t, err)
+	require.Equal(t, 3, cv.validateCalls)
+}
+
+func TestBackend_CheckAccessList_RejectsTooManyEntriesBeforeValidating(t *testing.T) {
+	backend, cv := newTestBackendWithMaxAccessEntries(testChainA, 2)
+	exec := makeExecDescriptor(testChainA, 150, 0)
+
+	atCap := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 1)}
+	require.NoError(t, backend.CheckAccessList(context.Background(), messages.EncodeAccessList(atCap), safety.LocalUnsafe, exec))
+	require.Equal(t, 2, cv.validateCalls)
+
+	cv.validateCalls = 0
+	distinct := []messages.Access{atCap[0], atCap[1], validAccess(100, 10, 2)}
+	err := backend.CheckAccessList(context.Background(), messages.EncodeAccessList(distinct), safety.LocalUnsafe, exec)
+	require.ErrorIs(t, err, ErrTooManyAccessEntries)
+	require.Equal(t, interop.GetErrorCode(errors.New("unknown")), interop.GetErrorCode(err))
+
+	// Repeats count towards the cap: they have no use, and only inflate the request.
+	repeated := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 0), validAccess(100, 10, 0)}
+	err = backend.CheckAccessList(context.Background(), messages.EncodeAccessList(repeated), safety.LocalUnsafe, exec)
+	require.ErrorIs(t, err, ErrTooManyAccessEntries)
+	require.Zero(t, cv.validateCalls)
+}
+
+func TestBackend_DefaultsMaxAccessEntries(t *testing.T) {
+	backend, _ := newTestBackendWithMockValidator(testChainA)
+	require.Equal(t, flags.DefaultMaxAccessEntries, backend.maxAccessEntries)
+}
+
+// The caller (op-reth) gives up after a timeout; the filter must stop working for it too.
+func TestBackend_CheckAccessList_StopsWhenContextCancelled(t *testing.T) {
+	backend, cv := newTestBackendWithMockValidator(testChainA)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cv.onValidate = cancel
+	accesses := []messages.Access{
+		validAccess(100, 10, 0),
+		validAccess(100, 10, 1),
+		validAccess(100, 10, 2),
+	}
+
+	err := backend.CheckAccessList(ctx, messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, cv.validateCalls)
+}
+
+// checkMetrics records the outcome metrics of CheckAccessList.
+type checkMetrics struct {
+	metrics.Metricer
+	checks     []bool
+	rejections []string
+	cancelled  int
+}
+
+func (m *checkMetrics) RecordCheckAccessList(success bool) { m.checks = append(m.checks, success) }
+func (m *checkMetrics) RecordCheckAccessListRejection(r string) {
+	m.rejections = append(m.rejections, r)
+}
+func (m *checkMetrics) RecordCheckAccessListCancelled()         { m.cancelled++ }
+func (m *checkMetrics) RecordCheckAccessListDuration(_ float64) {}
+
+// A request the caller gave up on got no answer, so it is neither a failed check nor a rejection.
+func TestBackend_CheckAccessList_CancellationIsNotAFailedCheck(t *testing.T) {
+	m := &checkMetrics{Metricer: metrics.NoopMetrics}
+	cv := &mockCrossValidator{}
+	backend := NewBackend(context.Background(), BackendParams{
+		Logger:         testlog.Logger(&testing.T{}, log.LevelCrit),
+		Metrics:        m,
+		Chains:         map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(testChainA): newMockChainIngester()},
+		CrossValidator: cv,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cv.onValidate = cancel
+	accesses := []messages.Access{validAccess(100, 10, 0), validAccess(100, 10, 1)}
+
+	err := backend.CheckAccessList(ctx, messages.EncodeAccessList(accesses),
+		safety.LocalUnsafe, makeExecDescriptor(testChainA, 150, 0))
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, m.checks)
+	require.Empty(t, m.rejections)
+	require.Equal(t, 1, m.cancelled)
 }
 
 // =============================================================================

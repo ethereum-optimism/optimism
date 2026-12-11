@@ -45,8 +45,6 @@ api_dispatch:
     - scheduled_stale_check
   heavy_fuzz_dispatch:
     - scheduled_heavy_fuzz_tests
-  publish_contract_artifacts_dispatch:
-    - publish_contract_artifacts
   l2_fork_test_dispatch:
     - l2_fork_test
   rust_ci_dispatch:
@@ -63,8 +61,8 @@ api_dispatch:
 # published for this repo's commits, so other repos sharing this config lack the
 # credentials, schedules or images they need.
 public_repo_only:
-  - publish_contract_artifacts
   - kona_publish_prestates
+  - develop_rust_cache
   - circleci_schedule_trigger_check
   - scheduled_shipped_binaries
 
@@ -83,9 +81,10 @@ change_patterns:
     rust_changes_detected: "^(rust|op-e2e|op-core/nuts|\\.circleci)/|^mise\\.toml$"
   # "all": c-<name> is true iff EVERY changed file matches (and there is at
   # least one). Used for the safe-by-default docs-only fast path: any path not
-  # enumerated still falls through to the full main workflow.
+  # enumerated still falls through to the full main workflow. Only doc formats
+  # and the Mintlify nav file count, so code and config under docs/ still run main.
   all:
-    only_docs_changes: "^docs/"
+    only_docs_changes: "^docs/.*\\.(md|mdx|pdf|png|jpe?g|gif|webp|svg|ico|woff2?|drawio|txt|css)$|^docs/public-docs/docs\\.json$"
 
 # Pipeline parameters forwarded to continuation configs. Everything else in the
 # parameters JSON is stripped before the continuation step (see finalize).
@@ -94,4 +93,3 @@ passthrough_params:
   - c-rust_base_image
   - c-base_image
   - c-go-cache-version
-  - c-publish_contract_artifacts_ref

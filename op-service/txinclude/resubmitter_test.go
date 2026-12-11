@@ -94,10 +94,12 @@ func TestResubmitterFatalErrors(t *testing.T) {
 
 func TestResubmitterInteropRejections(t *testing.T) {
 	for _, test := range []struct {
-		err   error
-		fatal bool
+		err     error
+		fatalAs error
 	}{
-		{err: errors.New("interop filter rejected access list: conflicting data exists in the database"), fatal: true},
+		{err: errors.New("interop filter rejected access list: conflicting data exists in the database"), fatalAs: txinclude.ErrInteropAccessListRejected},
+		{err: errors.New("interop filter rejected access list: no interop filter configured"), fatalAs: txinclude.ErrInteropAccessListRejected},
+		{err: errors.New("cross chain tx is invalid before interop"), fatalAs: txinclude.ErrCrossChainTxPreInterop},
 		{err: errors.New("interop quorum not reached: 0 definitive responses, 1 required")},
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -107,8 +109,8 @@ func TestResubmitterInteropRejections(t *testing.T) {
 			}
 		}}
 		err := txinclude.NewResubmitter(inner, time.Millisecond).SendTransaction(ctx, types.NewTx(&types.DynamicFeeTx{}))
-		if test.fatal {
-			require.ErrorIs(t, err, txinclude.ErrInteropAccessListRejected)
+		if test.fatalAs != nil {
+			require.ErrorIs(t, err, test.fatalAs)
 			require.Equal(t, uint64(1), inner.calls)
 		} else {
 			require.ErrorIs(t, err, context.Canceled)

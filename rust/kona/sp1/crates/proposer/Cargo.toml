@@ -22,6 +22,7 @@ kona-sp1-super-range-executor.workspace = true
 kona-interop.workspace = true
 kona-registry.workspace = true
 kona-sources.workspace = true
+op-version.workspace = true
 
 # sp1
 sp1-core-executor.workspace = true

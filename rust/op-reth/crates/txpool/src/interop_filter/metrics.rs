@@ -1,6 +1,6 @@
 //! Optimism interop txpool metrics.
 
-use crate::interop_filter::InteropTxValidatorError;
+use crate::interop_filter::{InteropTxValidatorError, NoQuorumCause};
 use op_alloy_rpc_types::SuperchainDAError;
 use reth_metrics::{
     Metrics,
@@ -39,9 +39,9 @@ const ENDPOINT_QUERY_LATENCY: &str = "optimism_transaction_pool.interop.endpoint
 ///
 /// A check cancelled by fast-accept or by the poll's short-circuit, and a
 /// [too recent](InteropTxValidatorError::is_message_too_recent) answer leave it unchanged. That
-/// answer still misses quorum, so `rejected_no_quorum` can fire at full headroom, and a filter
-/// whose ingestion stalled keeps its last value; its `verdicts{verdict="valid"}` rate falls
-/// against its peers instead, and the filter's own
+/// answer still misses quorum, so `rejected_no_quorum{reason="message_not_yet_seen"}` can fire at
+/// full headroom, and a filter whose ingestion stalled keeps its last value; its
+/// `verdicts{verdict="valid"}` rate falls against its peers instead, and the filter's own
 /// `op_interop_filter_default_ingestion_lag_seconds` rises.
 pub(crate) const ENDPOINT_UP: &str = "optimism_transaction_pool.interop.endpoint.up";
 
@@ -54,13 +54,21 @@ pub(crate) const RESULT_REJECTED_PRE_INTEROP: &str = "rejected_pre_interop";
 /// Rejected because failsafe is active (fast-path cached gate, or an endpoint reported failsafe
 /// during the check). All interop txs are rejected while failsafe is on.
 pub(crate) const RESULT_REJECTED_FAILSAFE: &str = "rejected_failsafe";
+/// Rejected because the tx declares more than
+/// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES) accesses. A local gate — the
+/// filter is not contacted.
+pub(crate) const RESULT_REJECTED_TOO_MANY_ENTRIES: &str = "rejected_too_many_entries";
 /// The filter reached quorum and the verdict was invalid (a genuine invalid-entry verdict). The
 /// `reason` label carries the DA reason.
 pub(crate) const RESULT_REJECTED_INVALID: &str = "rejected_invalid";
 /// The endpoints that responded definitively disagreed (a mix of valid and invalid).
 pub(crate) const RESULT_REJECTED_DISAGREEMENT: &str = "rejected_disagreement";
-/// Too few definitive verdicts were collected to satisfy the configured quorum (fail closed).
+/// Too few definitive verdicts were collected to satisfy the configured quorum (fail closed). The
+/// `reason` label carries the [`NoQuorumCause`]: `message_not_yet_seen` means the filters answered
+/// but had not yet seen the initiating message, and every `filter_*` reason is a filter problem.
 pub(crate) const RESULT_REJECTED_NO_QUORUM: &str = "rejected_no_quorum";
+/// Rejected because no interop filter is configured. A local gate — no filter to contact.
+pub(crate) const RESULT_REJECTED_NO_FILTER: &str = "rejected_no_filter";
 /// No trustworthy answer was produced for this tx (a non-response surfaced as the decision). The
 /// quorum aggregator never returns this — it folds non-responses into `rejected_no_quorum` — so
 /// this is a defensive catch-all that keeps every decision counted.
@@ -251,10 +259,11 @@ pub(crate) const fn decision_for_error(
         // A definitive rejection that is not a recognized DA code (e.g. a generic `-32602`).
         InteropTxValidatorError::Rejected { .. } => (RESULT_REJECTED_INVALID, REASON_OTHER),
         InteropTxValidatorError::Disagreement { .. } => (RESULT_REJECTED_DISAGREEMENT, REASON_NONE),
-        InteropTxValidatorError::QuorumNotReached { .. } => {
-            (RESULT_REJECTED_NO_QUORUM, REASON_NONE)
+        InteropTxValidatorError::QuorumNotReached { cause, .. } => {
+            (RESULT_REJECTED_NO_QUORUM, cause.as_str())
         }
         InteropTxValidatorError::FailsafeEnabled => (RESULT_REJECTED_FAILSAFE, REASON_NONE),
+        InteropTxValidatorError::NoFilterConfigured => (RESULT_REJECTED_NO_FILTER, REASON_NONE),
         InteropTxValidatorError::Timeout(_) => (RESULT_ERRORED, REASON_TIMEOUT),
         // Non-responses that never surface as the aggregate's decision; counted defensively.
         InteropTxValidatorError::DataUnavailable { .. } | InteropTxValidatorError::Other(_) => {
@@ -272,7 +281,11 @@ const STRUCTURAL_DECISIONS: &[(&str, &str)] = &[
     (RESULT_REJECTED_PRE_INTEROP, REASON_NONE),
     (RESULT_REJECTED_FAILSAFE, REASON_NONE),
     (RESULT_REJECTED_DISAGREEMENT, REASON_NONE),
-    (RESULT_REJECTED_NO_QUORUM, REASON_NONE),
+    (RESULT_REJECTED_NO_FILTER, REASON_NONE),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::MessageNotYetSeen.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::FilterInitializing.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::FilterTimeout.as_str()),
+    (RESULT_REJECTED_NO_QUORUM, NoQuorumCause::FilterUnavailable.as_str()),
     (RESULT_ERRORED, REASON_TIMEOUT),
     (RESULT_ERRORED, REASON_OTHER),
     // A definitive rejection that carries no recognized DA reason (e.g. a generic `-32602`).
@@ -491,9 +504,18 @@ mod tests {
         assert_eq!(
             decision_for_error(&InteropTxValidatorError::QuorumNotReached {
                 received: 1,
-                required: 2
+                required: 2,
+                cause: NoQuorumCause::MessageNotYetSeen,
             }),
-            (RESULT_REJECTED_NO_QUORUM, REASON_NONE)
+            (RESULT_REJECTED_NO_QUORUM, "message_not_yet_seen")
+        );
+        assert_eq!(
+            decision_for_error(&InteropTxValidatorError::QuorumNotReached {
+                received: 0,
+                required: 1,
+                cause: NoQuorumCause::FilterUnavailable,
+            }),
+            (RESULT_REJECTED_NO_QUORUM, "filter_unavailable")
         );
         assert_eq!(
             decision_for_error(&InteropTxValidatorError::FailsafeEnabled),
@@ -535,7 +557,26 @@ mod tests {
         let errors = [
             InteropTxValidatorError::Rejected { code: -32602, message: String::new() },
             InteropTxValidatorError::Disagreement { valid: 1, invalid: 1 },
-            InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::MessageNotYetSeen,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::FilterInitializing,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::FilterTimeout,
+            },
+            InteropTxValidatorError::QuorumNotReached {
+                received: 1,
+                required: 2,
+                cause: NoQuorumCause::FilterUnavailable,
+            },
             InteropTxValidatorError::FailsafeEnabled,
             InteropTxValidatorError::Timeout(1),
             InteropTxValidatorError::DataUnavailable { code: -1 },

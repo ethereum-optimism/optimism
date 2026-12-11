@@ -4,8 +4,7 @@
 
 use crate::{SUPER_ROOT_VERSION, SuperRootError, SuperRootResult};
 use alloc::vec::Vec;
-use alloy_eips::BlockNumHash;
-use alloy_primitives::{B256, Bytes, U256, keccak256};
+use alloy_primitives::{B256, U256, keccak256};
 use alloy_rlp::{Buf, BufMut};
 
 /// The [`SuperRoot`] is the snapshot of the superchain at a given timestamp.
@@ -83,44 +82,6 @@ impl SuperRoot {
         self.encode(&mut rlp_buf);
         keccak256(&rlp_buf)
     }
-}
-
-/// Chain Root Info
-#[derive(Debug, Clone, Eq, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-pub struct ChainRootInfo {
-    /// The chain ID.
-    #[cfg_attr(feature = "serde", serde(rename = "chainID"))]
-    pub chain_id: u64,
-    /// The canonical output root of the latest canonical block at a particular timestamp.
-    pub canonical: B256,
-    /// The pending output root.
-    ///
-    /// This is the output root preimage for the latest block at a particular timestamp prior to
-    /// validation of executing messages. If the original block was valid, this will be the
-    /// preimage of the output root from the `canonical` array. If it was invalid, it will be
-    /// the output root preimage from the optimistic block deposited transaction added to the
-    /// deposit-only block.
-    pub pending: Bytes,
-}
-
-/// The super root response type.
-#[derive(Debug, Clone, Eq, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-pub struct SuperRootOutput {
-    /// The Highest L1 Block that is cross-safe among all chains.
-    pub cross_safe_derived_from: BlockNumHash,
-    /// The timestamp of the super root.
-    pub timestamp: u64,
-    /// The super root hash.
-    pub super_root: B256,
-    /// The version of the super root.
-    pub version: u8,
-    /// The chain root info for each chain in the dependency set.
-    /// It represents the state of the chain at or before the timestamp.
-    pub chains: Vec<ChainRootInfo>,
 }
 
 /// A wrapper around an output root hash with the chain ID it belongs to.

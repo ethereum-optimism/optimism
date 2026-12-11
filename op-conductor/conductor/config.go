@@ -50,6 +50,9 @@ type Config struct {
 	// RaftHeartbeatTimeout is the interval timeout between leader and followers.
 	RaftHeartbeatTimeout time.Duration
 
+	// RaftElectionTimeout is how long a candidate waits for votes. Zero uses the Raft default.
+	RaftElectionTimeout time.Duration
+
 	// RaftLeaderLeaseTimeout is the timeout for leader lease.
 	// If the leader reaches this timeout without contacts to followers, it resigns.
 	RaftLeaderLeaseTimeout time.Duration
@@ -103,10 +106,19 @@ type Config struct {
 
 	// RoundRobinLeaderTransfer enables deterministic round-robin leader transfer.
 	RoundRobinLeaderTransfer bool
+
+	HTTPBodyLimitMB int
+
+	// Remember CLI flag presence because an explicitly configured unsafe interval of zero is valid.
+	missingSequencerFlag error
 }
 
 // Check validates the CLIConfig.
 func (c *Config) Check() error {
+	return c.check(false)
+}
+
+func (c *Config) check(sequencerInjected bool) error {
 	if c.ConsensusAddr == "" {
 		return fmt.Errorf("missing consensus address")
 	}
@@ -119,11 +131,20 @@ func (c *Config) Check() error {
 	if c.RaftStorageDir == "" {
 		return fmt.Errorf("missing raft storage directory")
 	}
-	if c.NodeRPC == "" {
-		return fmt.Errorf("missing node RPC")
+	if c.RaftElectionTimeout < 0 {
+		return fmt.Errorf("negative raft election timeout")
 	}
-	if c.ExecutionRPC == "" {
-		return fmt.Errorf("missing execution RPC")
+	requireSequencerConfig := !sequencerInjected || c.RPCEnableProxy
+	if requireSequencerConfig {
+		if c.missingSequencerFlag != nil {
+			return fmt.Errorf("missing required flags: %w", c.missingSequencerFlag)
+		}
+		if c.NodeRPC == "" {
+			return fmt.Errorf("missing node RPC")
+		}
+		if c.ExecutionRPC == "" {
+			return fmt.Errorf("missing execution RPC")
+		}
 	}
 	if c.ExecutionHeaderCacheSize < 0 {
 		return fmt.Errorf("invalid execution header cache size: %d", c.ExecutionHeaderCacheSize)
@@ -134,8 +155,10 @@ func (c *Config) Check() error {
 	if c.RollupBoostNextEnabled && c.RollupBoostNextHealthcheckURL == "" {
 		return fmt.Errorf("missing rollup-boost next healthcheck URL")
 	}
-	if err := c.HealthCheck.Check(); err != nil {
-		return fmt.Errorf("invalid health check config: %w", err)
+	if requireSequencerConfig {
+		if err := c.HealthCheck.Check(); err != nil {
+			return fmt.Errorf("invalid health check config: %w", err)
+		}
 	}
 	if err := c.MetricsConfig.Check(); err != nil {
 		return fmt.Errorf("invalid metrics config: %w", err)
@@ -146,15 +169,34 @@ func (c *Config) Check() error {
 	if err := c.RPC.Check(); err != nil {
 		return fmt.Errorf("invalid rpc config: %w", err)
 	}
+	if c.HTTPBodyLimitMB <= 0 {
+		return fmt.Errorf("HTTP body limit must be greater than 0, got %dMB", c.HTTPBodyLimitMB)
+	}
 	return nil
 }
 
 // NewConfig parses the Config from the provided flags or environment variables.
 func NewConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
-	if err := flags.CheckRequired(ctx); err != nil {
+	cfg, err := ReadCLIConfig(ctx, log)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.missingSequencerFlag != nil {
+		return nil, fmt.Errorf("missing required flags: %w", cfg.missingSequencerFlag)
+	}
+	return cfg, nil
+}
+
+// ReadCLIConfig parses the flags and defers sequencer requirements to validation,
+// when the conductor knows whether the sequencer dependencies were injected.
+func ReadCLIConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
+	if err := flags.CheckRequiredConsensus(ctx); err != nil {
 		return nil, fmt.Errorf("missing required flags: %w", err)
 	}
-
+	electionTimeout := ctx.Duration(flags.RaftElectionTimeout.Name)
+	if ctx.IsSet(flags.RaftElectionTimeout.Name) && electionTimeout <= 0 {
+		return nil, fmt.Errorf("%s must be positive", flags.RaftElectionTimeout.Name)
+	}
 	flags.WarnDeprecated(ctx, log)
 
 	executionP2pRpcUrl := ctx.String(flags.HealthcheckExecutionP2pRPCUrl.Name)
@@ -178,6 +220,7 @@ func NewConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
 		RaftSnapshotThreshold:         ctx.Uint64(flags.RaftSnapshotThreshold.Name),
 		RaftTrailingLogs:              ctx.Uint64(flags.RaftTrailingLogs.Name),
 		RaftHeartbeatTimeout:          ctx.Duration(flags.RaftHeartbeatTimeout.Name),
+		RaftElectionTimeout:           electionTimeout,
 		RaftLeaderLeaseTimeout:        ctx.Duration(flags.RaftLeaderLeaseTimeout.Name),
 		NodeRPC:                       ctx.String(flags.NodeRPC.Name),
 		ExecutionRPC:                  ctx.String(flags.ExecutionRPC.Name),
@@ -209,6 +252,8 @@ func NewConfig(ctx *cli.Context, log log.Logger) (*Config, error) {
 		RPC:                 oprpc.ReadCLIConfig(ctx),
 		// RoundRobinLeaderTransfer enables deterministic round-robin leader transfer.
 		RoundRobinLeaderTransfer: ctx.Bool(flags.RoundRobinLeaderTransfer.Name),
+		HTTPBodyLimitMB:          ctx.Int(flags.HTTPBodyLimitMB.Name),
+		missingSequencerFlag:     flags.CheckRequiredSequencer(ctx),
 	}, nil
 }
 

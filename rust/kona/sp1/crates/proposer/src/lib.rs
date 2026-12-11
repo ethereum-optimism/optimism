@@ -22,6 +22,7 @@ pub mod proving;
 pub mod signer;
 pub mod superroot;
 pub mod tx_sender;
+pub mod version;
 
 mod adapters;
 mod log_proofs;

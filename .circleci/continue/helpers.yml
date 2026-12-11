@@ -22,13 +22,13 @@ commands:
 
   # The Go caches (these and go-lint's) are scoped by
   # branch. Each branch saves only under its own name, and restores only its
-  # own caches or develop's. Go trusts both caches without re-checking them,
+  # own caches, the develop merge queue's or develop's. Go trusts them without re-checking,
   # so this keeps what a branch (or code it runs) writes into them out of
   # develop, the merge queue and other branches. The ':' after the branch
   # can't appear in a git branch name, so "develop:" can't match a branch
   # like develop-nat. CircleCI caches have no access control, so this doesn't
-  # stop anyone who can push a branch with edited config, or trigger a
-  # pipeline with parameters, from saving under develop's keys. That needs
+  # stop anyone who can push a gh-readonly-queue/develop/ branch or one with edited config, or trigger a
+  # pipeline with parameters, from saving under those keys. That needs
   # storage only develop can write, like sccache's GCS bucket (#21227). Go
   # caches inside Docker builds (BuildKit cache mounts) aren't covered.
   #
@@ -59,6 +59,7 @@ commands:
             - go-mod-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ checksum "go.mod" }}-{{ checksum "go.sum" }}
             - go-mod-<<pipeline.parameters.c-go-cache-version>>-develop:{{ checksum "go.mod" }}-{{ checksum "go.sum" }}
             - "go-mod-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
+            - "go-mod-<<pipeline.parameters.c-go-cache-version>>-gh-readonly-queue/develop/"
             - "go-mod-<<pipeline.parameters.c-go-cache-version>>-develop:"
 
   save-go-mod-cache:
@@ -74,7 +75,7 @@ commands:
   # on branch+revision and saved fresh on every commit (CircleCI cache keys are
   # immutable, so a key that didn't change with the source could never be
   # refreshed). Restore falls back from this exact commit, to the latest on the
-  # branch, to the latest on develop.
+  # branch, to the latest in the develop merge queue, to the latest on develop.
   go-restore-cache:
     parameters:
       namespace:
@@ -86,12 +87,13 @@ commands:
           keys:
             - go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ .Revision }}
             - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
+            - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-gh-readonly-queue/develop/"
             - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-develop:"
 
   # Saves only the per-namespace build cache; the module cache is written once
   # by prep-go-modules. The revision in the key makes it unique per commit so
-  # each build persists an up-to-date cache. Merge queue branches don't save:
-  # each queue branch name is used once, so its saves get little reuse.
+  # each build persists an up-to-date cache. Other merge queues don't save:
+  # each queue branch name is used once and nothing falls back to theirs.
   go-save-cache:
     parameters:
       namespace:
@@ -107,9 +109,14 @@ commands:
     steps:
       - unless:
           condition:
-            matches:
-              pattern: "^gh-readonly-queue/.*$"
-              value: << pipeline.git.branch >>
+            and:
+              - matches:
+                  pattern: "^gh-readonly-queue/.*$"
+                  value: << pipeline.git.branch >>
+              - not:
+                  matches:
+                    pattern: "^gh-readonly-queue/develop/.*$"
+                    value: << pipeline.git.branch >>
           steps:
             - when:
                 condition: << parameters.prune >>

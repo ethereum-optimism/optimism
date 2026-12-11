@@ -2,18 +2,23 @@
 pragma solidity 0.8.15;
 
 // Testing
+import { Vm } from "forge-std/Vm.sol";
 import { ComplianceIntegration_TestInit } from "test/setup/ComplianceIntegrationTestInit.sol";
+import { CallbackERC20 } from "test/mocks/CallbackERC20.sol";
+import { StateGasERC20 } from "test/mocks/StateGasERC20.sol";
 
 // Contracts
 import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 // Libraries
+import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { AddressAliasHelper } from "src/vendor/AddressAliasHelper.sol";
 import { BridgeHookTypes } from "src/libraries/BridgeHookTypes.sol";
 
 // Interfaces
 import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
 import { IResourceMetering } from "interfaces/L1/IResourceMetering.sol";
+import { IOptimismPortal2 as IOptimismPortal } from "interfaces/L1/IOptimismPortal2.sol";
 
 /// @title ComplianceDeposits_Integration_Test
 /// @notice Tests deposits through the Portal, the bridge and the messenger while the
@@ -22,6 +27,19 @@ import { IResourceMetering } from "interfaces/L1/IResourceMetering.sol";
 ///         VisionPolicyV1 lets a deposit proceed only when its sender is on the allowlist, and
 ///         holds every other deposit. So alice's deposits are held unless a test allowlists her.
 contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
+    /// @notice L2 gas each test token deposit asks for. High enough that its charge exceeds the
+    ///         gas its token spends.
+    uint32 internal constant BRIDGE_GAS_LIMIT = 5_000_000;
+
+    /// @notice Gas the deposit made from a token transfer buys.
+    uint64 internal constant NESTED_GAS_LIMIT = 5_000_000;
+
+    /// @notice Fresh slots the state gas token writes on each transfer.
+    uint256 internal constant STATE_GAS_SLOTS = 30;
+
+    /// @notice L2 counterpart of the test tokens, which the bridge escrows.
+    address internal remoteToken = makeAddr("remoteToken");
+
     /// @notice Tests that a held ETH deposit completes as the same L2 transaction as a deposit
     ///         that proceeds, and that its ETH waits in the module in between.
     function test_ethDeposit_heldThenCompleted_succeeds() external {
@@ -336,5 +354,71 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _completeDeposit(items[1]);
 
         _assertReleased(ids[1]);
+    }
+
+    /// @notice Tests that a deposit made from a held token deposit's transfer does not lower the
+    ///         held deposit's charge, so the two deposits pay for all the gas they buy (Cantina #28).
+    function test_erc20Deposit_nestedDepositChargedInFull_succeeds() external {
+        CallbackERC20 token = new CallbackERC20();
+        token.setCallback(
+            address(optimismPortal2),
+            abi.encodeCall(IOptimismPortal.depositTransaction, (bob, 0, NESTED_GAS_LIMIT, false, hex""))
+        );
+        deal(address(token), alice, AMOUNT, true);
+        vm.prank(alice);
+        token.approve(address(l1StandardBridge), AMOUNT);
+        vm.roll(block.number + 1);
+        vm.getRecordedLogs();
+
+        uint256 gasBefore = gasleft();
+        vm.prank(alice, alice);
+        l1StandardBridge.bridgeERC20To(address(token), remoteToken, bob, AMOUNT, BRIDGE_GAS_LIMIT, hex"");
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(_heldCount(), 2, "there should be 2 items held");
+        assertGe(gasUsed, _charged(), "the user should have paid for more gas than the deposit's charge");
+    }
+
+    /// @notice Tests that state gas a held deposit's token spends and refills in the same
+    ///         transaction does not lower the deposit's charge (Cantina #47). Under EIP-8037 a
+    ///         fresh slot costs state gas, which clearing the slot refills.
+    /// forge-config: default.evm_version = "amsterdam"
+    function test_erc20Deposit_stateGasRefillChargedInFull_succeeds() external {
+        StateGasERC20 token = new StateGasERC20(STATE_GAS_SLOTS);
+        deal(address(token), address(this), AMOUNT, true);
+        token.approve(address(l1StandardBridge), AMOUNT);
+        vm.roll(block.number + 1);
+        vm.getRecordedLogs();
+
+        // With at most 2^24 gas, the transaction has no EIP-8037 reservoir, so state gas comes out
+        // of gasleft().
+        uint256 gasBefore = gasleft();
+        this.bridgeAndClear{ gas: 2 ** 24 }(token);
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(_heldCount(), 1, "items held");
+        assertGe(gasUsed, _charged(), "the user should have paid for more gas than the deposit's charge");
+    }
+
+    /// @notice Bridges a token from this contract and clears the slots its transfers wrote, in one
+    ///         transaction, as a depositor that issues the token would.
+    function bridgeAndClear(StateGasERC20 _token) external {
+        l1StandardBridge.bridgeERC20To(address(_token), remoteToken, bob, AMOUNT, BRIDGE_GAS_LIMIT, hex"");
+        _token.clear();
+    }
+
+    /// @notice Returns what the meter charges for all the gas bought in this block.
+    function _charged() internal view returns (uint256) {
+        (uint128 prevBaseFee, uint64 prevBoughtGas, uint64 prevBlockNum) = optimismPortal2.params();
+        assertEq(prevBlockNum, block.number, "metered block");
+        return uint256(prevBoughtGas) * prevBaseFee / Math.max(block.basefee, 1 gwei);
+    }
+
+    /// @notice Returns the number of items the module held since the last log read.
+    function _heldCount() internal view returns (uint256 count_) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(module) && logs[i].topics[0] == Held.selector) count_++;
+        }
     }
 }

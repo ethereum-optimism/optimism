@@ -369,18 +369,6 @@ pub type TrieDBResult<T> = Result<T, TrieDBError>;
 /// [`TrieDB`]: crate::TrieDB
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum TrieDBError {
-    /// Trie root node has not been properly blinded for stateless execution.
-    ///
-    /// This error occurs when attempting to perform stateless execution on a trie
-    /// where the root node hasn't been blinded (converted to a form suitable for
-    /// stateless proofs). Blinding is required to enable stateless verification.
-    ///
-    /// # Common Causes
-    /// - Incorrect trie preparation for stateless execution
-    /// - Missing proof data or invalid proof format
-    /// - State tree not properly configured for witness-based execution
-    #[error("Trie root node has not been blinded")]
-    RootNotBlinded,
     /// Account information missing for a bundle account during state access.
     ///
     /// This error occurs when the trie database cannot find required account

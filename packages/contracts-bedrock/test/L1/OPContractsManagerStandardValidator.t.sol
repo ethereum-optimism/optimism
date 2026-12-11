@@ -125,10 +125,10 @@ function expectedETHLockboxFor(ISystemConfig _sysCfg) view returns (address) {
 /// @title OPContractsManagerStandardValidator_TestInit
 /// @notice Base contract for `OPContractsManagerStandardValidator` tests, handles common setup.
 abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
-    /// @notice The l2ChainId, either from config or from registry if fork test.
+    /// @notice The l2ChainId from the deploy config.
     uint256 l2ChainId;
 
-    /// @notice The absolute prestate, either from config or dummy value if fork test.
+    /// @notice The Cannon absolute prestate.
     Claim cannonPrestate;
 
     /// @notice The CannonKona absolute prestate.
@@ -160,9 +160,9 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
 
     /// @notice Sets up the test suite.
     function setUp() public virtual override {
-        // Standard validator tests use standard game configs incompatible with migration mode.
-        if (Config.devFeatureSuperRootGamesMigration()) {
-            vm.skip(true, "Skipping: standard configs incompatible with SUPER_ROOT_GAMES_MIGRATION");
+        // The L1 fork fixture migrates the chain to super games, so there is no non-super chain.
+        if (isL1ForkTest()) {
+            vm.skip(true, "Skipping: the L1 fork fixture migrates the chain to super games");
         }
         super.setUp();
 
@@ -177,59 +177,10 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
 
         standardValidator = opcmV2.opcmStandardValidator();
 
-        // Values are slightly different for fork tests vs local tests. Most we can get from
-        // reasonable sources, challenger we need to get from live system because there's no other
-        // consistent way to get it right now. Means we're cheating a tiny bit for the challenger
-        // address in fork tests but it's fine.
-        if (isL1ForkTest()) {
-            l2ChainId = uint256(uint160(address(artifacts.mustGetAddress("L2ChainId"))));
-            cannonPrestate = Claim.wrap(bytes32(keccak256("cannonPrestate")));
-            proposer = address(123);
-            challenger = address(456);
-
-            vm.mockCall(
-                address(proxyAdmin),
-                abi.encodeCall(IProxyAdmin.getProxyImplementation, (address(l1OptimismMintableERC20Factory))),
-                abi.encode(standardValidator.optimismMintableERC20FactoryImpl())
-            );
-
-            // Mock getProxyImplementation for DelayedWETH and ETHLockbox proxies when running
-            // with an unoptimized Foundry profile. See Setup.mockUnoptimizedProxyImplementations.
-            mockUnoptimizedProxyImplementations(
-                dgf,
-                proxyAdmin,
-                address(ethLockbox),
-                standardValidator.delayedWETHImpl(),
-                standardValidator.ethLockboxImpl()
-            );
-
-            DisputeGames.mockGameImplChallenger(
-                disputeGameFactory, GameTypes.PERMISSIONED_CANNON, standardValidator.challenger()
-            );
-            DisputeGames.mockGameImplProposer(disputeGameFactory, GameTypes.PERMISSIONED_CANNON, proposer);
-            vm.mockCall(
-                address(proxyAdmin),
-                abi.encodeCall(IProxyAdmin.owner, ()),
-                abi.encode(standardValidator.l1PAOMultisig())
-            );
-            vm.mockCall(
-                address(delayedWeth),
-                abi.encodeCall(IProxyAdminOwnedBase.proxyAdminOwner, ()),
-                abi.encode(standardValidator.l1PAOMultisig())
-            );
-            // Use vm.store so that the .setImplementation call below works.
-            vm.store(
-                address(disputeGameFactory),
-                // this assumes that it is not packed with any other value
-                bytes32(ForgeArtifacts.getSlot("DisputeGameFactory", "_owner").slot),
-                bytes32(uint256(uint160(standardValidator.l1PAOMultisig())))
-            );
-        } else {
-            l2ChainId = deploy.cfg().l2ChainID();
-            cannonPrestate = Claim.wrap(keccak256("cannonPrestate"));
-            proposer = deploy.cfg().l2OutputOracleProposer();
-            challenger = deploy.cfg().l2OutputOracleChallenger();
-        }
+        l2ChainId = deploy.cfg().l2ChainID();
+        cannonPrestate = Claim.wrap(keccak256("cannonPrestate"));
+        proposer = deploy.cfg().l2OutputOracleProposer();
+        challenger = deploy.cfg().l2OutputOracleChallenger();
 
         // Deploy the BadDisputeGameFactoryReturner once.
         badDisputeGameFactoryReturner = new BadDisputeGameFactoryReturner(
@@ -239,72 +190,67 @@ abstract contract OPContractsManagerStandardValidator_TestInit is CommonTest {
             IDisputeGameFactory(address(0xbad))
         );
 
-        if (isL1ForkTest()) {
-            // Load the FaultDisputeGame once, we'll need it later.
-            fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
-        } else {
-            // Get the ProxyAdmin owner.
-            address owner = proxyAdmin.owner();
+        // Get the ProxyAdmin owner.
+        address owner = proxyAdmin.owner();
 
-            // Prepare the upgrade input.
-            // note: Init bond is set to a non-zero value and not fetched from the factory
-            // as enabled games with 0 init bond are rejected by the OPCM.
-            IOPContractsManagerUtils.DisputeGameConfig[] memory disputeGameConfigs =
-                new IOPContractsManagerUtils.DisputeGameConfig[](6);
-            disputeGameConfigs[0] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: false, initBond: 0, gameType: GameTypes.CANNON, gameArgs: hex""
-            });
-            disputeGameConfigs[1] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: true,
-                initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
-                gameType: GameTypes.PERMISSIONED_CANNON,
-                gameArgs: abi.encode(
-                    IOPContractsManagerUtils.PermissionedDisputeGameConfig({
-                        absolutePrestate: cannonPrestate, proposer: proposer, challenger: challenger
-                    })
+        // Prepare the upgrade input.
+        // note: Init bond is set to a non-zero value and not fetched from the factory
+        // as enabled games with 0 init bond are rejected by the OPCM.
+        IOPContractsManagerUtils.DisputeGameConfig[] memory disputeGameConfigs =
+            new IOPContractsManagerUtils.DisputeGameConfig[](6);
+        disputeGameConfigs[0] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: false, initBond: 0, gameType: GameTypes.CANNON, gameArgs: hex""
+        });
+        disputeGameConfigs[1] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: true,
+            initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
+            gameType: GameTypes.PERMISSIONED_CANNON,
+            gameArgs: abi.encode(
+                IOPContractsManagerUtils.PermissionedDisputeGameConfig({
+                    absolutePrestate: cannonPrestate, proposer: proposer, challenger: challenger
+                })
+            )
+        });
+        disputeGameConfigs[2] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: true,
+            initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
+            gameType: GameTypes.CANNON_KONA,
+            gameArgs: abi.encode(
+                IOPContractsManagerUtils.FaultDisputeGameConfig({ absolutePrestate: cannonKonaPrestate })
+            )
+        });
+        disputeGameConfigs[3] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: false, initBond: 0, gameType: GameTypes.SUPER_PERMISSIONED, gameArgs: hex""
+        });
+        disputeGameConfigs[4] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: false, initBond: 0, gameType: GameTypes.SUPER_CANNON_KONA, gameArgs: hex""
+        });
+        disputeGameConfigs[5] = IOPContractsManagerUtils.DisputeGameConfig({
+            enabled: false, initBond: 0, gameType: GameTypes.ZK_DISPUTE_GAME, gameArgs: hex""
+        });
+        IOPContractsManagerUtils.ExtraInstruction[] memory extraInstructions =
+            new IOPContractsManagerUtils.ExtraInstruction[](1);
+        extraInstructions[0] = IOPContractsManagerUtils.ExtraInstruction({
+            key: "overrides.cfg.startingRespectedGameType", data: abi.encode(GameTypes.CANNON_KONA)
+        });
+
+        // Call upgrade to all games to be enabled.
+        prankDelegateCall(owner);
+        (bool success,) = address(opcmV2)
+            .delegatecall(
+                abi.encodeCall(
+                    IOPContractsManagerV2.upgrade,
+                    (IOPContractsManagerV2.UpgradeInput({
+                            systemConfig: systemConfig,
+                            disputeGameConfigs: disputeGameConfigs,
+                            extraInstructions: extraInstructions
+                        }))
                 )
-            });
-            disputeGameConfigs[2] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: true,
-                initBond: DEFAULT_DISPUTE_GAME_INIT_BOND,
-                gameType: GameTypes.CANNON_KONA,
-                gameArgs: abi.encode(
-                    IOPContractsManagerUtils.FaultDisputeGameConfig({ absolutePrestate: cannonKonaPrestate })
-                )
-            });
-            disputeGameConfigs[3] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: false, initBond: 0, gameType: GameTypes.SUPER_PERMISSIONED, gameArgs: hex""
-            });
-            disputeGameConfigs[4] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: false, initBond: 0, gameType: GameTypes.SUPER_CANNON_KONA, gameArgs: hex""
-            });
-            disputeGameConfigs[5] = IOPContractsManagerUtils.DisputeGameConfig({
-                enabled: false, initBond: 0, gameType: GameTypes.ZK_DISPUTE_GAME, gameArgs: hex""
-            });
-            IOPContractsManagerUtils.ExtraInstruction[] memory extraInstructions =
-                new IOPContractsManagerUtils.ExtraInstruction[](1);
-            extraInstructions[0] = IOPContractsManagerUtils.ExtraInstruction({
-                key: "overrides.cfg.startingRespectedGameType", data: abi.encode(GameTypes.CANNON_KONA)
-            });
+            );
+        assertTrue(success, "upgrade failed");
 
-            // Call upgrade to all games to be enabled.
-            prankDelegateCall(owner);
-            (bool success,) = address(opcmV2)
-                .delegatecall(
-                    abi.encodeCall(
-                        IOPContractsManagerV2.upgrade,
-                        (IOPContractsManagerV2.UpgradeInput({
-                                systemConfig: systemConfig,
-                                disputeGameConfigs: disputeGameConfigs,
-                                extraInstructions: extraInstructions
-                            }))
-                    )
-                );
-            assertTrue(success, "upgrade failed");
-
-            // Grab the FaultDisputeGame implementation.
-            fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
-        }
+        // Grab the FaultDisputeGame implementation.
+        fdgImpl = IFaultDisputeGame(address(disputeGameFactory.gameImpls(GameTypes.CANNON_KONA)));
     }
 
     /// @notice Runs the OPContractsManagerStandardValidator.validate function.
@@ -599,7 +545,7 @@ contract OPContractsManagerStandardValidator_SystemConfig_Test is OPContractsMan
         vm.mockCall(
             address(systemConfig), abi.encodeCall(ISystemConfig.superchainConfig, ()), abi.encode(address(0xbad))
         );
-        assertEq("SYSCON-130", _validate(true));
+        assertEq("SYSCON-130,LOCKBOX-40", _validate(true));
     }
 }
 
@@ -1143,8 +1089,13 @@ contract OPContractsManagerStandardValidator_PermissionedDisputeGame_Test is
         );
         vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
+        vm.mockCall(
+            badASR,
+            abi.encodeCall(IAnchorStateRegistry.disputeGameFinalityDelaySeconds, ()),
+            abi.encode(anchorStateRegistry.disputeGameFinalityDelaySeconds())
+        );
 
-        assertEq("PDDG-ANCHORP-10,PDDG-ANCHORP-20", _validate(true));
+        assertEq("PDDG-ANCHORP-10,PDDG-ANCHORP-20,PDDG-ANCHORP-70", _validate(true));
     }
 
     /// @notice Tests that the validate function successfully returns the right error when the
@@ -1525,7 +1476,7 @@ contract OPContractsManagerStandardValidator_FaultDisputeGame_Test is OPContract
     ///         FaultDisputeGame (permissionless) CannonKona ASR address is invalid.
     function test_validate_faultDisputeGameInvalidCannonKonaASR_succeeds() public {
         _mockInvalidASR(GameTypes.CANNON_KONA);
-        assertEq("CKDG-ANCHORP-10,CKDG-ANCHORP-20", _validate(true));
+        assertEq("CKDG-ANCHORP-10,CKDG-ANCHORP-20,CKDG-ANCHORP-70", _validate(true));
     }
 
     function _mockInvalidASR(GameType _gameType) internal {
@@ -1548,6 +1499,11 @@ contract OPContractsManagerStandardValidator_FaultDisputeGame_Test is OPContract
         );
         vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
+        vm.mockCall(
+            badASR,
+            abi.encodeCall(IAnchorStateRegistry.disputeGameFinalityDelaySeconds, ()),
+            abi.encode(anchorStateRegistry.disputeGameFinalityDelaySeconds())
+        );
     }
 
     /// @notice Tests that the validate function successfully returns the right error when the
@@ -2276,7 +2232,7 @@ abstract contract OPContractsManagerStandardValidator_ZKMode_TestInit is CommonT
             bytes memory zkArgs = abi.encodePacked(
                 zkPrestate.raw(),
                 standardValidator.sp1PlonkAdapterImpl(),
-                uint64(7 days),
+                uint64(4 days),
                 uint64(3 days),
                 uint256(0.08 ether),
                 permissionlessGameArgs.anchorStateRegistry,
@@ -2352,7 +2308,7 @@ abstract contract OPContractsManagerStandardValidator_ZKMode_TestInit is CommonT
                 gameArgs: abi.encode(
                     IOPContractsManagerUtils.ZKDisputeGameConfig({
                         absolutePrestate: zkPrestate,
-                        maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                        maxChallengeDuration: Duration.wrap(uint64(4 days)),
                         maxProveDuration: Duration.wrap(uint64(3 days)),
                         challengerBond: 0.08 ether
                     })
@@ -2485,42 +2441,20 @@ contract OPContractsManagerStandardValidator_ZKValidation_Test is OPContractsMan
         assertEq("ZKDG-80", _validate(true));
     }
 
-    /// @notice Tests ZKDG-90 when the maxChallengeDuration encoded in the ZK game args is zero.
-    function test_validate_zkDisputeGameZeroMaxChallengeDuration_succeeds() public {
+    /// @notice Tests ZKDG-90 when the maxChallengeDuration encoded in the ZK game args differs
+    ///         from the standard value.
+    function test_validate_zkDisputeGameInvalidMaxChallengeDuration_succeeds() public {
         // maxChallengeDuration occupies bytes [52-59] (uint64).
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 52, abi.encodePacked(uint64(0)));
+        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 52, abi.encodePacked(uint64(4 days - 1)));
         assertEq("ZKDG-90", _validate(true));
     }
 
-    /// @notice Tests ZKDG-100 when the maxProveDuration encoded in the ZK game args is zero.
-    function test_validate_zkDisputeGameZeroMaxProveDuration_succeeds() public {
+    /// @notice Tests ZKDG-100 when the maxProveDuration encoded in the ZK game args differs from
+    ///         the standard value.
+    function test_validate_zkDisputeGameInvalidMaxProveDuration_succeeds() public {
         // maxProveDuration occupies bytes [60-67] (uint64).
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 60, abi.encodePacked(uint64(0)));
+        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 60, abi.encodePacked(uint64(3 days - 1)));
         assertEq("ZKDG-100", _validate(true));
-    }
-
-    /// @notice Tests ZKDG-90 when the maxChallengeDuration encoded in the ZK game args is above
-    ///         uint32 max, which would overflow the uint64 deadline cast in ZKDisputeGame.
-    function test_validate_zkDisputeGameOversizedMaxChallengeDuration_succeeds() public {
-        // maxChallengeDuration occupies bytes [52-59] (uint64).
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 52, abi.encodePacked(type(uint64).max));
-        assertEq("ZKDG-90", _validate(true));
-    }
-
-    /// @notice Tests ZKDG-100 when the maxProveDuration encoded in the ZK game args is above
-    ///         uint32 max.
-    function test_validate_zkDisputeGameOversizedMaxProveDuration_succeeds() public {
-        // maxProveDuration occupies bytes [60-67] (uint64).
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 60, abi.encodePacked(type(uint64).max));
-        assertEq("ZKDG-100", _validate(true));
-    }
-
-    /// @notice Tests that both ZK durations are accepted at exactly uint32 max, pinning the bound
-    ///         as inclusive.
-    function test_validate_zkDisputeGameMaxAllowedDurations_succeeds() public {
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 52, abi.encodePacked(uint64(type(uint32).max)));
-        DisputeGames.mockZKGameArg(dgf, GameTypes.ZK_DISPUTE_GAME, 60, abi.encodePacked(uint64(type(uint32).max)));
-        assertEq("", _validate(true));
     }
 
     /// @notice Tests ZKDG-110 when the challengerBond encoded in the ZK game args is zero.
@@ -2867,7 +2801,7 @@ contract OPContractsManagerStandardValidator_ValidateInterop_Test is OPContracts
             gameArgs: abi.encode(
                 IOPContractsManagerUtils.ZKDisputeGameConfig({
                     absolutePrestate: _zkPrestate,
-                    maxChallengeDuration: Duration.wrap(uint64(7 days)),
+                    maxChallengeDuration: Duration.wrap(uint64(4 days)),
                     maxProveDuration: Duration.wrap(uint64(3 days)),
                     challengerBond: 0.08 ether
                 })

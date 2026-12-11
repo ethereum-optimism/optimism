@@ -248,29 +248,19 @@ impl TestFlashBlockBuilder {
         self
     }
 
-    /// Sets the base payload. Automatically created for index 0 if not set.
-    #[allow(dead_code)]
-    pub(crate) fn base(mut self, base: OpFlashblockPayloadBase) -> Self {
-        self.base = Some(base);
-        self
-    }
-
     /// Sets the block hash in the diff.
-    #[allow(dead_code)]
     pub(crate) fn block_hash(mut self, block_hash: B256) -> Self {
         self.block_hash = block_hash;
         self
     }
 
     /// Sets the state root in the diff.
-    #[allow(dead_code)]
     pub(crate) fn state_root(mut self, state_root: B256) -> Self {
         self.state_root = state_root;
         self
     }
 
     /// Sets the receipts root in the diff.
-    #[allow(dead_code)]
     pub(crate) fn receipts_root(mut self, receipts_root: B256) -> Self {
         self.receipts_root = receipts_root;
         self
@@ -289,7 +279,6 @@ impl TestFlashBlockBuilder {
     }
 
     /// Sets the gas used in the diff.
-    #[allow(dead_code)]
     pub(crate) fn gas_used(mut self, gas_used: u64) -> Self {
         self.gas_used = gas_used;
         self

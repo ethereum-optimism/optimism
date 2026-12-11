@@ -73,7 +73,8 @@ func TestCLIBootstrap(t *testing.T) {
 
 		// op-deployer writes the result to stdout; forge's output goes to stderr.
 		require.Contains(t, stdout, `"superchainConfigProxyAddress"`)
-		require.NotContains(t, stdout, "== Return ==")
+		require.NotContains(t, stdout, "broadcastable_transactions")
+		require.NotContains(t, stdout, "deployed at")
 		require.NotContains(t, stdout, "Forge client working directory")
 	})
 

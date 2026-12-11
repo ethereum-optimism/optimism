@@ -10,10 +10,11 @@ use crate::{
     InvalidCrossTx,
     interop::InteropFailsafe,
     interop_filter::{
-        ExecutingDescriptor, InteropTxValidatorError,
+        ExecutingDescriptor, InteropTxValidatorError, NoQuorumCause,
+        access_list::dedup_inbox_entries,
         metrics::{
             EndpointMetrics, InteropMetrics, REASON_NONE, RESULT_ALLOWED, RESULT_REJECTED_FAILSAFE,
-            RESULT_REJECTED_PRE_INTEROP, decision_for_error,
+            RESULT_REJECTED_PRE_INTEROP, RESULT_REJECTED_TOO_MANY_ENTRIES, decision_for_error,
         },
         parse_access_list_items_to_inbox_entries,
     },
@@ -52,6 +53,9 @@ pub struct InteropFilterClient {
 
 impl InteropFilterClient {
     /// Returns a new [`InteropFilterClientBuilder`] for the given interop filter endpoints.
+    ///
+    /// With no endpoints, the client stands in for an unconfigured filter: it behaves like a filter
+    /// that rejects every interop tx and never reports failsafe.
     pub const fn builder(
         interop_endpoints: Vec<String>,
         chain_id: u64,
@@ -87,6 +91,9 @@ impl InteropFilterClient {
         inbox_entries: &[B256],
         executing_descriptor: ExecutingDescriptor,
     ) -> Result<(), InteropTxValidatorError> {
+        if self.inner.endpoints.is_empty() {
+            return Err(InteropTxValidatorError::NoFilterConfigured);
+        }
         let mut futs: FuturesUnordered<_> = self
             .inner
             .endpoints
@@ -107,6 +114,8 @@ impl InteropFilterClient {
 
         let (mut valid, mut invalid) = (0usize, 0usize);
         let mut first_invalid: Option<InteropTxValidatorError> = None;
+        // Most severe non-response seen; labels a quorum miss.
+        let mut cause: Option<NoQuorumCause> = None;
         while let Some(result) = futs.next().await {
             match result {
                 Ok(()) => valid += 1,
@@ -120,7 +129,10 @@ impl InteropFilterClient {
                 }
                 // Non-response (timeout, transport, data not yet available): does not count toward
                 // quorum.
-                Err(_) => continue,
+                Err(e) => {
+                    cause = cause.max(Some(e.no_quorum_cause()));
+                    continue;
+                }
             }
             // Quorum reached: stop without awaiting not-yet-responded endpoints. But a failsafe
             // that has *already* arrived must still reject, so non-blocking-drain the responses
@@ -143,10 +155,17 @@ impl InteropFilterClient {
         }
 
         if valid + invalid < self.inner.min_responses {
-            self.log_degraded_quorum(valid + invalid);
+            // Every endpoint has answered here, and there are at least `min_responses` of them,
+            // so at least one non-response was recorded.
+            let cause = cause.unwrap_or(NoQuorumCause::FilterUnavailable);
+            // A filter that has not yet seen a fresh message is healthy, not a degraded quorum.
+            if cause != NoQuorumCause::MessageNotYetSeen {
+                self.log_degraded_quorum(valid + invalid, cause);
+            }
             return Err(InteropTxValidatorError::QuorumNotReached {
                 received: valid + invalid,
                 required: self.inner.min_responses,
+                cause,
             });
         }
         match (valid, invalid) {
@@ -205,6 +224,11 @@ impl InteropFilterClient {
             return Some(Err(InvalidCrossTx::FailsafeEnabled));
         }
 
+        let Some(inbox_entries) = dedup_inbox_entries(&inbox_entries) else {
+            self.inner.metrics.record_decision(RESULT_REJECTED_TOO_MANY_ENTRIES, REASON_NONE);
+            return Some(Err(InvalidCrossTx::TooManyAccessEntries));
+        };
+
         if let Err(err) = self
             .check_access_list(
                 inbox_entries.as_slice(),
@@ -245,7 +269,7 @@ impl InteropFilterClient {
     /// at most once per [`FAILSAFE_HEARTBEAT_INTERVAL`] (and on the first occurrence) to avoid
     /// per-tx spam, and at `info` because the rejection itself is expected, by-design
     /// fail-closed behavior.
-    fn log_degraded_quorum(&self, received: usize) {
+    fn log_degraded_quorum(&self, received: usize, cause: NoQuorumCause) {
         let now = self.inner.created_at.elapsed().as_millis() as u64;
         let interval = FAILSAFE_HEARTBEAT_INTERVAL.as_millis() as u64;
         let last = self.inner.last_degraded_log_ms.load(Ordering::Relaxed);
@@ -261,6 +285,7 @@ impl InteropFilterClient {
                 received,
                 required = self.inner.min_responses,
                 endpoints = self.inner.endpoints.len(),
+                %cause,
                 "interop failing closed: too few endpoints returned a definitive verdict to reach \
                  quorum; all interop transactions are rejected until enough endpoints respond"
             );
@@ -302,6 +327,10 @@ impl InteropFilterClient {
     /// If no endpoint replies, the cache is left unchanged and an error is returned (matching the
     /// previous single-endpoint behavior).
     pub async fn is_failsafe_enabled(&self) -> Result<bool, InteropTxValidatorError> {
+        if self.inner.endpoints.is_empty() {
+            self.apply_failsafe_state(false);
+            return Ok(false);
+        }
         let endpoint_count = self.inner.endpoints.len();
         let mut futs: FuturesUnordered<_> = self
             .inner
@@ -493,19 +522,22 @@ impl InteropFilterClientBuilder {
 
     /// Creates a new interop RPC client.
     ///
-    /// Panics if no endpoints are configured, or if `min_responses` is 0 or exceeds the number of
+    /// Panics if `min_responses` is set without endpoints, or is 0 or exceeds the number of
     /// endpoints. This is a startup-boundary validation, matching the existing
     /// `.expect("building interop filter client")` failure mode.
     pub async fn build(self) -> InteropFilterClient {
         let Self { endpoints, min_responses, chain_id, timeout, safety, failsafe } = self;
 
-        assert!(!endpoints.is_empty(), "interop filter client requires at least one endpoint");
         let min_responses = min_responses.unwrap_or(endpoints.len());
         assert!(
-            min_responses >= 1 && min_responses <= endpoints.len(),
+            endpoints.is_empty() || (1..=endpoints.len()).contains(&min_responses),
             "interop filter min_responses ({min_responses}) must be between 1 and the number of \
              endpoints ({})",
             endpoints.len()
+        );
+        assert!(
+            !endpoints.is_empty() || min_responses == 0,
+            "interop filter min_responses ({min_responses}) set without any endpoints"
         );
 
         let mut clients = Vec::with_capacity(endpoints.len());
@@ -873,7 +905,15 @@ mod tests {
         let client = client_for(&[&a, &b, &c], None).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 0, required: 3 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 0,
+                    required: 3,
+                    // An uninitialized filter outranks the out-of-sync answers.
+                    cause: NoQuorumCause::FilterInitializing,
+                }
+            ),
             "all endpoints out of sync must fail closed, got {err:?}"
         );
     }
@@ -962,7 +1002,14 @@ mod tests {
         let client = client_for(&[&a, &slow], Some(2)).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 1,
+                    required: 2,
+                    cause: NoQuorumCause::FilterTimeout,
+                }
+            ),
             "expected fail-closed quorum-not-reached, got {err:?}"
         );
     }
@@ -975,8 +1022,49 @@ mod tests {
         let client = client_for(&[&a, &b], None).await;
         let err = check(&client).await.unwrap_err();
         assert!(
-            matches!(err, InteropTxValidatorError::QuorumNotReached { received: 1, required: 2 }),
+            matches!(
+                err,
+                InteropTxValidatorError::QuorumNotReached {
+                    received: 1,
+                    required: 2,
+                    cause: NoQuorumCause::FilterUnavailable,
+                }
+            ),
             "expected quorum-not-reached, got {err:?}"
+        );
+    }
+
+    fn no_quorum_cause(err: InteropTxValidatorError) -> NoQuorumCause {
+        match err {
+            InteropTxValidatorError::QuorumNotReached { cause, .. } => cause,
+            other => panic!("expected quorum-not-reached, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn data_not_yet_available_is_message_not_yet_seen() {
+        // Filters that answer but have not yet seen the message: not an outage.
+        for verdict in [Verdict::OutOfSyncOutOfScope, Verdict::OutOfSyncFutureData] {
+            let a = MockEndpoint::start(verdict, Failsafe::Reply(false)).await;
+            let client = client_for(&[&a], None).await;
+            assert_eq!(
+                no_quorum_cause(check(&client).await.unwrap_err()),
+                NoQuorumCause::MessageNotYetSeen,
+                "{verdict:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn worst_cause_wins_over_message_not_yet_seen() {
+        // One filter that has not caught up and one that is down: report the outage.
+        let behind =
+            MockEndpoint::start(Verdict::OutOfSyncOutOfScope, Failsafe::Reply(false)).await;
+        let down = MockEndpoint::start(Verdict::InternalError, Failsafe::Reply(false)).await;
+        let client = client_for(&[&behind, &down], None).await;
+        assert_eq!(
+            no_quorum_cause(check(&client).await.unwrap_err()),
+            NoQuorumCause::FilterUnavailable
         );
     }
 
@@ -1109,9 +1197,68 @@ mod tests {
         let _ = client_for(&[&a], Some(2)).await;
     }
 
+    /// With no endpoints configured, the client behaves like a filter that rejects every interop
+    /// tx: the local checks run first, as with a filter, and the filter check then fails closed.
+    #[tokio::test]
+    async fn unconfigured_client_rejects_every_interop_tx() {
+        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+        let access_list = interop_access_list();
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, true).await;
+        assert!(
+            matches!(
+                outcome,
+                Some(Err(InvalidCrossTx::ValidationError(
+                    InteropTxValidatorError::NoFilterConfigured
+                )))
+            ),
+            "got {outcome:?}"
+        );
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, false).await;
+        assert!(matches!(outcome, Some(Err(InvalidCrossTx::CrossChainTxPreInterop))));
+
+        assert!(client.is_valid_cross_tx(None, &TxHash::ZERO, 0, None, true).await.is_none());
+    }
+
+    /// A filter that never reports failsafe: the failsafe poll succeeds without an RPC, so it
+    /// neither warns about a failed query nor turns the gate on.
+    #[tokio::test]
+    async fn unconfigured_client_reports_failsafe_off() {
+        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+
+        assert!(matches!(client.is_failsafe_enabled().await, Ok(false)));
+        assert!(!client.is_failsafe_enabled_cached());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    #[should_panic(expected = "at least one endpoint")]
-    async fn builder_rejects_no_endpoints() {
-        let _ = InteropFilterClient::builder(Vec::new(), 10).build().await;
+    #[should_panic(expected = "min_responses")]
+    async fn unconfigured_client_rejects_min_responses() {
+        let _ = InteropFilterClient::builder(Vec::new(), 10).min_responses(1).build().await;
+    }
+
+    /// An access list over the cap is rejected locally: a slow endpoint would otherwise hold the
+    /// validation worker until the client timeout.
+    #[tokio::test]
+    async fn over_cap_access_list_is_rejected_without_calling_the_filter() {
+        let slow = MockEndpoint::start(Verdict::Slow, Failsafe::Reply(false)).await;
+        let client = client_for(&[&slow], None).await;
+        let mut checksum = B256::ZERO;
+        checksum[0] = 3;
+        let access = [B256::with_last_byte(1), checksum];
+        let access_list = AccessList(vec![AccessListItem {
+            address: CROSS_L2_INBOX_ADDRESS,
+            storage_keys: access.repeat(crate::interop_filter::MAX_ACCESS_ENTRIES + 1),
+        }]);
+
+        let outcome =
+            client.is_valid_cross_tx(Some(&access_list), &TxHash::ZERO, 0, None, true).await;
+
+        assert!(
+            matches!(outcome, Some(Err(InvalidCrossTx::TooManyAccessEntries))),
+            "got {outcome:?}"
+        );
     }
 }

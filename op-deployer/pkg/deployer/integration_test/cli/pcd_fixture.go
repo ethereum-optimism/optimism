@@ -185,6 +185,10 @@ func (f *pcdJourneyFixture) runInit(gameType opcm.GameType) (*state.Intent, *sta
 		chainID := new(uint256.Int).SetBytes32(chain.ID[:])
 		intent.Chains[i] = shared.NewChainIntent(f.t, f.devKeys, l1ChainID, chainID, standard.GasLimit)
 		intent.Chains[i].DeployOverrides = map[string]any{"respectedGameType": gameType}
+		if gameType == opcm.GameTypeZKDisputeGame {
+			// ZK_DISPUTE_GAME has no default challenger bond.
+			intent.Chains[i].DeployOverrides["zkGameChallengerBond"] = "0xde0b6b3a7640000"
+		}
 	}
 	require.NoError(f.t, intent.WriteToFile(filepath.Join(f.workdir, "intent.toml")))
 	return intent, st

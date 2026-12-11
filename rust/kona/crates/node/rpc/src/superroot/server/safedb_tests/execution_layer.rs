@@ -184,6 +184,7 @@ where
         kona_sources::rpc::engine(
             format!("http://{address}").parse().unwrap(),
             JwtSecret::from_hex("00".repeat(32)).unwrap(),
+            kona_sources::rpc::TIMEOUT,
         ),
         config,
     );
@@ -223,7 +224,7 @@ pub(super) fn super_root_rpc(
     SuperRootRpc::new(
         query_client,
         engine_state,
-        l1_watcher_at(Some(l1_block(CURRENT_L1))),
+        tokio::sync::watch::channel(Some(l1_block(CURRENT_L1))).1,
         config,
         Some(database),
     )
