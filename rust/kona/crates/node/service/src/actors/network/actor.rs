@@ -179,13 +179,9 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
                     error!(target: "node::p2p", "The enr receiver channel has closed");
                     return Err(NetworkActorError::ChannelClosed);
                 };
-                // Discovery hands over the ENRs of connected peers again and again.
                 let gossip = &mut self.handler.gossip;
-                if let Some(peer) = gossip.enr_to_peer_addr(&enr) &&
-                    !gossip.is_connected(&peer.peer_id())
-                {
-                    // A refusal is logged in `dial_peer`, and discovery hands the ENR over again.
-                    let _ = gossip.dial_peer(peer.peer_id(), [peer.addr().clone()]);
+                if let Some(peer) = gossip.enr_to_peer_addr(&enr) {
+                    gossip.dial_discovered(peer);
                 }
                 Ok(())
             }

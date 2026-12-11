@@ -95,7 +95,7 @@ async fn test_blocking_a_connected_peer_closes_its_connection(#[case] protected:
     driver_2.dial_multiaddr(addr_1.clone()).expect("dial");
     poll_until_connected(&mut driver_1, &mut driver_2).await;
     if protected {
-        driver_1.connection_gate.protect_peer(peer_2);
+        driver_1.protect_peer(peer_2);
     }
 
     driver_1.block_peer(peer_2);

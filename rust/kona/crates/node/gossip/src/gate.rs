@@ -2,12 +2,12 @@
 //!
 //! Two parts decide which connections the swarm makes and keeps:
 //!
-//! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked, and the
-//!   subnets it allows. It is a [`NetworkBehaviour`], a field of the gossip [`crate::Behaviour`],
-//!   and its docs say why.
-//! - A [`ConnectionGate`] keeps the driver's dial bookkeeping: which peers are being dialed, how
-//!   often each address was dialed, and which peers are protected. Before each dial, it checks the
-//!   peer, and then each of its addresses, against the gate [`Behaviour`].
+//! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked, the
+//!   subnets it allows, and the protected peers. It is a [`NetworkBehaviour`], a field of the
+//!   gossip [`crate::Behaviour`], and its docs say why.
+//! - A [`ConnectionGate`] keeps the driver's dial bookkeeping: which peers are being dialed, and
+//!   how often each address was dialed. Before each dial, it checks the peer, and then each of its
+//!   addresses, against the gate [`Behaviour`].
 
 use crate::DialError;
 use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet};
@@ -57,24 +57,12 @@ pub trait ConnectionGate {
     /// Removes a peer id from the current dials set.
     fn remove_dial(&mut self, peer: &PeerId);
 
-    /// Checks if a peer can be removed from the gossip swarm.
-    ///
-    /// Since peers can be protected from disconnection, this method
-    /// checks if the peer is protected or not.
-    fn can_disconnect(&self, addr: &Multiaddr) -> bool;
-
-    /// Protects a peer from being disconnected.
-    fn protect_peer(&mut self, peer_id: PeerId);
-
-    /// Unprotects a peer, allowing it to be disconnected.
-    fn unprotect_peer(&mut self, peer_id: PeerId);
-
-    /// Lists all protected peers.
-    fn list_protected_peers(&self) -> Vec<PeerId>;
+    /// Returns the peers being dialed, from [`Self::dialing`] until [`Self::remove_dial`].
+    fn current_dials(&self) -> impl Iterator<Item = &PeerId>;
 }
 
-/// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, and
-/// the subnets the operator allows.
+/// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, the
+/// subnets the operator allows, and the protected peers.
 ///
 /// # Why it is a behaviour
 ///
@@ -107,6 +95,10 @@ pub struct Behaviour {
     /// The subnets connections are allowed with, in either direction, as op-node's
     /// `--p2p.netrestrict`. Fixed when the gate is made.
     allowed_subnets: AllowedSubnets,
+    /// The protected peers: the static peers, and those protected through `opp2p_protectPeer`.
+    /// Protection keeps a peer out of the peer limits, so it isn't counted or trimmed, and
+    /// exempts it from the redial limit.
+    protected_peers: HashSet<PeerId>,
 }
 
 impl Behaviour {
@@ -189,6 +181,28 @@ impl Behaviour {
     /// Lists the blocked subnets.
     pub fn list_blocked_subnets(&self) -> Vec<CanonicalNet> {
         self.blocked_subnets.iter().copied().collect()
+    }
+
+    /// Protects a peer.
+    pub fn protect_peer(&mut self, peer_id: PeerId) {
+        self.protected_peers.insert(peer_id);
+        debug!(target: "gossip", peer=?peer_id, "Protected peer");
+    }
+
+    /// Removes the protection of a peer.
+    pub fn unprotect_peer(&mut self, peer_id: &PeerId) {
+        self.protected_peers.remove(peer_id);
+        debug!(target: "gossip", peer=?peer_id, "Unprotected peer");
+    }
+
+    /// Lists the protected peers.
+    pub fn list_protected_peers(&self) -> Vec<PeerId> {
+        self.protected_peers.iter().copied().collect()
+    }
+
+    /// Returns whether a peer is protected.
+    pub fn is_protected_peer(&self, peer_id: &PeerId) -> bool {
+        self.protected_peers.contains(peer_id)
     }
 
     /// Returns why the gate refuses a peer: it is blocked, or banned for its score.

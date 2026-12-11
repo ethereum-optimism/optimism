@@ -69,6 +69,16 @@ impl Metrics {
     /// `op_node_default_p2p_accepts`, by whether it allowed them.
     pub const INBOUND_CONNECTIONS_REFUSED: &str = "kona_node_gossip_inbound_connections_refused";
 
+    /// Identifier for the histogram of how many peers each trim closed, see
+    /// [`PeerLimits`](crate::PeerLimits). Recorded only for trims that close peers, so its count
+    /// is the number of those trims, and its sum the peers they closed.
+    pub const PEERS_TRIMMED: &str = "kona_node_gossip_peers_trimmed";
+
+    /// Identifier for the counter of peers discovery handed over that weren't dialed because the
+    /// node had enough peers, see [`PeerLimits`](crate::PeerLimits). Discovery hands the same
+    /// records over again, so a peer can be counted many times.
+    pub const DISCOVERED_PEERS_NOT_DIALED: &str = "kona_node_gossip_discovered_peers_not_dialed";
+
     /// Identifier for the counter that tracks inbound frames the gossipsub `message_id` function
     /// could not decompress within the gossip size bound.
     ///
@@ -144,6 +154,14 @@ impl Metrics {
         metrics::describe_counter!(
             Self::INVALID_MESSAGE,
             "Number of inbound gossip messages the block handler rejected before block validation, by reason"
+        );
+        metrics::describe_counter!(
+            Self::DISCOVERED_PEERS_NOT_DIALED,
+            "Number of discovered peers not dialed because the node had enough peers"
+        );
+        metrics::describe_histogram!(
+            Self::PEERS_TRIMMED,
+            "Number of peers each trim closed, for trims that closed any"
         );
         metrics::describe_counter!(
             Self::MESSAGE_ID_INVALID_SNAPPY,
@@ -230,6 +248,9 @@ impl Metrics {
         ] {
             metrics::counter!(Self::INBOUND_CONNECTIONS_REFUSED, "reason" => reason).absolute(0);
         }
+
+        // Discovered peers not dialed for having enough peers
+        metrics::counter!(Self::DISCOVERED_PEERS_NOT_DIALED).absolute(0);
 
         // Malformed frames caught in the message-id function (per receipt, before dedup)
         metrics::counter!(Self::MESSAGE_ID_INVALID_SNAPPY).absolute(0);

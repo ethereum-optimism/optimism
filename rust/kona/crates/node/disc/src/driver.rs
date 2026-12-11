@@ -266,7 +266,7 @@ impl Discv5Driver {
     }
 
     /// Bootstraps the [`Discv5`] table with `bootnodes`, and adds those of our chain to `store`.
-    /// Returns the records of those of our chain, for gossip to dial.
+    /// Returns the records of those of our chain, for gossip to dial while it needs peers.
     async fn bootstrap_peers(
         store: &mut BootStore,
         bootnodes: BootNodes,
@@ -346,7 +346,8 @@ impl Discv5Driver {
     /// records for gossip to dial: those of the peers discovery has a session with, at the address
     /// the session came from, the bootnodes of our chain, once at startup, and the saved records
     /// of the peers gossip reached lately, at startup and again every store interval, so that
-    /// gossip redials the peers it lost. It doesn't yield the results of lookups.
+    /// gossip redials the peers it lost. It doesn't yield the results of lookups. Gossip dials
+    /// them only while it has fewer peers than its low tide, and drops the rest.
     ///
     /// The task is detached and stops when:
     /// - startup fails: [`Discv5`] does not start after `START_MAX_RETRIES` retries with
@@ -485,9 +486,11 @@ impl Discv5Driver {
                 warn!(target: "discovery", bootnodes = bootnode_count, "Discovery has no node to start from: none of its bootnodes is in its table, and its bootstore is empty");
             }
 
-            // Step 5: Hand gossip the bootnodes of our chain, once. Gossip redials one only once
-            // it has reached it, and one that doesn't answer discovery, as a bootnode that runs
-            // gossip only, gets no session that would hand it over.
+            // Step 5: Hand gossip the bootnodes of our chain, once. Gossip dials them only while it
+            // has fewer peers than its low tide, and drops the rest, so with more bootnodes than
+            // that, some aren't dialed. It redials one only once it has reached it, and one that
+            // doesn't answer discovery, as a bootnode that runs gossip only, gets no session that
+            // would hand it over.
             if self.forward {
                 forward_bootnodes(ours, &enr_sender);
             }
@@ -866,20 +869,20 @@ fn seed_order(store: &BootStore, chain_id: u64) -> Vec<&Enr> {
 
 /// Hands gossip the saved records of the peers it reached since the driver started at
 /// `started_at`, and within [`REDIAL_MAX_AGE`] of `now`, so that it redials the peers it lost.
-/// Gossip dials those it isn't connected to. It redials a peer only when discovery hands it over
-/// again, and discovery reports a session only when it starts, which discv5 keeps going for as
-/// long as it pings the node.
+/// Gossip dials those it isn't connected to, while it needs peers. It redials a peer only when
+/// discovery hands it over again, and discovery reports a session only when it starts, which
+/// discv5 keeps going for as long as it pings the node.
 ///
 /// Not the candidates, which only sessions confirmed: anyone can start sessions under fresh keys,
 /// and gossip would redial a flood's candidates at every store interval. A candidate is dialed
-/// when its session starts. Nor the peers gossip lost longer ago: a connection keeps its record's
-/// evidence fresh, so a lost peer's evidence dates from about when gossip lost it, and redialing
-/// it every minute after that long only fails. Nor the peers it reached before the driver
-/// started: those are the peers the node was connected to when it stopped, and if they were all
-/// an attacker's, redialing them would eclipse it again. After a restart, the saved records seed
-/// the table instead, at random, see [`seed_order`]. Evidence from before the restart that a
-/// clock which ran ahead dated after it is dated `started_at` when the driver starts, so that it
-/// doesn't count, see [`BootStore::cap_evidence`].
+/// when its session starts, if gossip needs peers then. Nor the peers gossip lost longer ago: a
+/// connection keeps its record's evidence fresh, so a lost peer's evidence dates from about when
+/// gossip lost it, and redialing it every minute after that long only fails. Nor the peers it
+/// reached before the driver started: those are the peers the node was connected to when it
+/// stopped, and if they were all an attacker's, redialing them would eclipse it again. After a
+/// restart, the saved records seed the table instead, at random, see [`seed_order`]. Evidence from
+/// before the restart that a clock which ran ahead dated after it is dated `started_at` when the
+/// driver starts, so that it doesn't count, see [`BootStore::cap_evidence`].
 ///
 /// Every record gossip reached has a TCP address, the one it reached: the store confirms only a
 /// record's own address, and a newer record keeps that evidence only if its TCP address is the
@@ -916,8 +919,8 @@ fn forward_saved(
     }
 }
 
-/// Hands gossip the records of the bootnodes, those with a TCP address, which gossip dials. The
-/// channel is empty at startup, so only a closed one refuses them.
+/// Hands gossip the records of the bootnodes, those with a TCP address, which gossip dials while it
+/// needs peers. The channel is empty at startup, so only a closed one refuses them.
 fn forward_bootnodes(bootnodes: Vec<Enr>, sender: &mpsc::Sender<Enr>) {
     for enr in bootnodes.into_iter().filter(|enr| kona_peers::enr_tcp_socket(enr).is_some()) {
         if sender.try_send(enr).is_err() {
@@ -927,7 +930,7 @@ fn forward_bootnodes(bootnodes: Vec<Enr>, sender: &mpsc::Sender<Enr>) {
 }
 
 /// Hands gossip the record of a node that discovery has just had a session with, for gossip to
-/// dial.
+/// dial while it needs peers.
 ///
 /// Doesn't wait for room in the channel: nodes that start sessions with us decide how many arrive,
 /// and tasks waiting to send them would pile up. A dropped record is handed over again when the

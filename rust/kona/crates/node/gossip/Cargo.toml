@@ -49,6 +49,7 @@ thiserror.workspace = true
 serde_repr.workspace = true
 lazy_static.workspace = true
 derive_more = { workspace = true, features = ["display", "deref", "debug"] }
+rand = { workspace = true, features = ["thread_rng"] }
 
 metrics.workspace = true
 
@@ -63,7 +64,6 @@ alloy-chains.workspace = true
 metrics-util = { workspace = true, features = ["debugging"] }
 enr.workspace = true
 
-rand = { workspace = true, features = ["thread_rng"] }
 arbitrary = { workspace = true, features = ["derive"] }
 alloy-primitives = { workspace = true, features = ["arbitrary"] }
 alloy-rpc-types-engine = { workspace = true, features = ["std"] }

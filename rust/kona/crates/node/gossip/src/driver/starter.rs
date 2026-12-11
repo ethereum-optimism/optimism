@@ -7,7 +7,9 @@ use std::collections::HashMap;
 
 use crate::{
     Behaviour, BlockHandler, ConnectionGate, GossipDriver, GossipDriverConfig, StartError,
+    driver::TRIM_INTERVAL,
 };
+use tokio::time::Instant;
 
 /// A gossip swarm and the settings to run it with, not listening yet. [`Self::start`] consumes it
 /// and returns the running [`GossipDriver`], so a driver starts only once.
@@ -64,7 +66,6 @@ impl<G: ConnectionGate> GossipDriverStarter<G> {
             config,
             handler,
             peerstore: HashMap::new(),
-            peer_connection_start: HashMap::new(),
             connection_gate,
             static_peers,
             next_static_peer_check: None,
@@ -73,6 +74,7 @@ impl<G: ConnectionGate> GossipDriverStarter<G> {
             pending_disconnects: HashMap::new(),
             connections: HashMap::new(),
             next_duplicate_check: None,
+            next_trim: Instant::now() + TRIM_INTERVAL,
             listener_id,
         };
         loop {

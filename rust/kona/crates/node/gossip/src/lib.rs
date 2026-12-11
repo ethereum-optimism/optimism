@@ -44,9 +44,9 @@ pub use behaviour::{Behaviour, BehaviourError, Gossipsub};
 mod config;
 pub use config::{
     DEFAULT_MESH_D, DEFAULT_MESH_DHI, DEFAULT_MESH_DLAZY, DEFAULT_MESH_DLO,
-    GLOBAL_VALIDATE_THROTTLE, GOSSIP_HEARTBEAT, MAX_GOSSIP_SIZE, MAX_OUTBOUND_QUEUE,
-    MAX_VALIDATE_QUEUE, MIN_GOSSIP_SIZE, PEER_SCORE_INSPECT_FREQUENCY, SEEN_MESSAGES_TTL,
-    default_config, default_config_builder,
+    DEFAULT_MESH_OUTBOUND_MIN, GLOBAL_VALIDATE_THROTTLE, GOSSIP_HEARTBEAT, MAX_GOSSIP_SIZE,
+    MAX_OUTBOUND_QUEUE, MAX_VALIDATE_QUEUE, MIN_GOSSIP_SIZE, PEER_SCORE_INSPECT_FREQUENCY,
+    SEEN_MESSAGES_TTL, default_config, default_config_builder,
 };
 
 pub mod gate;
@@ -63,8 +63,8 @@ pub use builder::{GossipDriverBuilder, GossipTransport, TransportBuilder};
 
 mod error;
 pub use error::{
-    ConnectPeerError, DialError, GossipDriverBuilderError, HandlerEncodeError, PeerAddrError,
-    PublishError, StartError,
+    ConnectPeerError, DialError, GossipDriverBuilderError, HandlerEncodeError, InvalidPeerLimits,
+    PeerAddrError, PublishError, StartError,
 };
 
 mod event;
@@ -72,6 +72,9 @@ pub use event::Event;
 
 mod peer_addr;
 pub use peer_addr::PeerAddr;
+
+mod peer_limits;
+pub use peer_limits::PeerLimits;
 
 mod payload;
 
