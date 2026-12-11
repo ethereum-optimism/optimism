@@ -57,12 +57,13 @@ func openLogsDB(logger log.Logger, chainID eth.ChainID, dataDir string) (LogsDB,
 		return nil, fmt.Errorf("failed to create chain directory: %w", err)
 	}
 
-	db, err := raftwallogdb.Open(chainDir, chainID)
+	logger = logger.New("chain", chainID)
+	db, err := raftwallogdb.Open(chainDir, chainID, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open logs DB for chain %s: %w", chainID, err)
 	}
 
-	logger.Info("Initialized logs DB", "chain", chainID, "path", chainDir)
+	logger.Info("Initialized logs DB", "path", chainDir)
 	return db, nil
 }
 

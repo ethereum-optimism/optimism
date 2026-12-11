@@ -22,7 +22,7 @@ Do not restate build, lint, test, or convention detail here — read it:
   and area-specific rules
 - Domain docs when the diff lands in that area: `derivation.md`, `execution-layer.md`,
   `fault-proofs.md`, `acceptance-tests.md`, `writing-acceptance-tests.md`,
-  `opgeth-decoupling.md`, `ci-config-review.md`
+  `upstream-go-ethereum.md`, `ci-config-review.md`
 
 If a doc and this file disagree, the doc wins. If you find a convention the docs miss,
 say so in the review and propose the doc change.

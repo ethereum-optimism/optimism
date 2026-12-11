@@ -7555,12 +7555,12 @@ dependencies = [
  "multihash",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
- "openssl",
  "rand 0.9.4",
  "rstest",
  "serde",
  "serde_json",
  "serde_repr",
+ "sha2 0.10.9",
  "snap",
  "thiserror 2.0.21",
  "tokio",
@@ -7810,6 +7810,7 @@ dependencies = [
  "dirs 6.0.0",
  "discv5 0.12.0",
  "enr 0.14.0",
+ "ipnet",
  "kona-genesis",
  "kona-registry",
  "lazy_static",
@@ -8331,6 +8332,7 @@ dependencies = [
  "kona-genesis",
  "kona-interop",
  "kona-sp1-client-utils",
+ "kona-sp1-elfs",
  "kona-sp1-host-utils",
  "kona-sp1-super-range-executor",
  "metrics",
@@ -10233,15 +10235,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
-name = "openssl-src"
-version = "300.6.0+3.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8e8cbfd3a4a8c8f089147fd7aaa33cf8c7450c4d09f8f80698a0cf093abeff4"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "openssl-sys"
 version = "0.9.117"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10249,7 +10242,6 @@ checksum = "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695"
 dependencies = [
  "cc",
  "libc",
- "openssl-src",
  "pkg-config",
  "vcpkg",
 ]
@@ -14483,6 +14475,7 @@ dependencies = [
  "reth-transaction-pool",
  "rstest",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -16565,9 +16558,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap 2.14.0",

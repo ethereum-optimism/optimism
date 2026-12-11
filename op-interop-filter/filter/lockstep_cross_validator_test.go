@@ -495,6 +495,43 @@ func TestAdvanceValidation_AdvancesTimestamp(t *testing.T) {
 	require.Equal(t, uint64(103), ts)
 }
 
+// validatedTsMetrics records the last reported cross-validated timestamp.
+type validatedTsMetrics struct {
+	metrics.Metricer
+	ts uint64
+}
+
+func (m *validatedTsMetrics) RecordCrossUnsafeValidatedTimestamp(timestamp uint64) {
+	m.ts = timestamp
+}
+
+func TestAdvanceValidation_RecordsTimestampMetric(t *testing.T) {
+	mock := newMockChainIngester()
+	mock.SetReady(true)
+	mock.SetLatestTimestamp(100)
+
+	m := &validatedTsMetrics{Metricer: metrics.NoopMetrics}
+	cv := NewLockstepCrossValidator(
+		context.Background(),
+		testlog.Logger(t, log.LevelCrit),
+		m,
+		testExpiryWindow,
+		100,
+		time.Hour,
+		map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(testChainA): mock},
+	)
+
+	cv.advanceValidation()
+	require.Equal(t, uint64(100), m.ts, "initialization is reported")
+
+	mock.SetLatestTimestamp(103)
+	cv.advanceValidation()
+	require.Equal(t, uint64(103), m.ts, "advance is reported")
+
+	cv.ResetCrossValidatedTimestamp(101)
+	require.Equal(t, uint64(101), m.ts, "rewind is reported")
+}
+
 func TestAdvanceValidation_StopsAtMinIngested(t *testing.T) {
 	mockA := newMockChainIngester()
 	mockB := newMockChainIngester()

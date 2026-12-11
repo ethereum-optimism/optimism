@@ -6,7 +6,7 @@ use discv5::Enr;
 use futures::stream::StreamExt;
 use ipnet::IpNet;
 use kona_genesis::RollupConfig;
-use kona_peers::{EnrValidation, PeerMonitoring, enr_to_multiaddr};
+use kona_peers::{CanonicalIp, CanonicalNet, EnrValidation, PeerMonitoring, enr_to_multiaddr};
 use libp2p::{
     Multiaddr, PeerId, Swarm,
     core::{ConnectedPoint, transport::ListenerId},
@@ -24,8 +24,8 @@ use std::{
 use tokio::{sync::oneshot, time::Instant};
 
 use crate::{
-    Behaviour, BlockHandler, CanonicalIp, CanonicalNet, ConnectPeerError, ConnectionGate,
-    ConnectionGater, DialError, Event, GossipDriverBuilder, Handler, PeerAddr, PublishError,
+    Behaviour, BlockHandler, ConnectPeerError, ConnectionGate, ConnectionGater, DialError, Event,
+    GossipDriverBuilder, Handler, PeerAddr, PublishError,
 };
 
 mod starter;

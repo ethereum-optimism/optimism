@@ -39,6 +39,7 @@ func Challenge(data io.Reader, commitments []common.Hash) (types.Challenge, erro
 	lastValidState := s.StateSnapshot()
 	var lastValidLeaf types.Leaf
 	var firstInvalidLeaf types.Leaf
+	foundInvalid := false
 	for i := 0; ; i++ {
 		if i >= len(commitments) {
 			// There should have been more commitments.
@@ -53,8 +54,9 @@ func Challenge(data io.Reader, commitments []common.Hash) (types.Challenge, erro
 		}
 		validCommitment := s.StateCommitment()
 
-		if firstInvalidLeaf == (types.Leaf{}) {
+		if !foundInvalid {
 			if validCommitment != claimedCommitment {
+				foundInvalid = true
 				lastValidLeaf = s.prestateLeaf
 				firstInvalidLeaf = s.poststateLeaf
 			} else {
@@ -70,7 +72,7 @@ func Challenge(data io.Reader, commitments []common.Hash) (types.Challenge, erro
 			break
 		}
 	}
-	if firstInvalidLeaf != (types.Leaf{}) {
+	if foundInvalid {
 		var prestateProof merkle.Proof
 		if lastValidLeaf != (types.Leaf{}) {
 			prestateProof = s.merkleTree.ProofAtIndex(lastValidLeaf.Index)
@@ -207,13 +209,8 @@ func (d *StateMatrix) absorbNextLeafInput(in io.Reader, stateCommitment func() c
 	d.prestateMatrix = d.StateSnapshot()
 	d.absorbLeafInput(input, final)
 	commitment := stateCommitment()
-	if d.poststateLeaf == (types.Leaf{}) {
-		d.prestateLeaf = types.Leaf{}
-		d.poststateLeaf = d.newLeafWithPadding(input, 0, commitment, final)
-	} else {
-		d.prestateLeaf = d.poststateLeaf
-		d.poststateLeaf = d.newLeafWithPadding(input, d.prestateLeaf.Index+1, commitment, final)
-	}
+	d.prestateLeaf = d.poststateLeaf
+	d.poststateLeaf = d.newLeafWithPadding(input, d.merkleTree.LeafCount, commitment, final)
 	d.merkleTree.AddLeaf(d.poststateLeaf.Hash())
 	if final {
 		return input, io.EOF

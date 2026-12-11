@@ -58,13 +58,19 @@ type PresetConfig struct {
 	// L2ToL2MessageExpiryPeriod, if non-zero, sets the L2ToL2CrossDomainMessenger's expiry period
 	// in every L2 genesis, in seconds. It must exceed MessageExpiryWindow.
 	L2ToL2MessageExpiryPeriod uint64
-	UseInteropFilter          bool
+	// PermissiveInteropFilter, if set, keeps multi-chain supernode runtimes from running the
+	// in-process op-interop-filter they otherwise point their op-reth ELs at when Lagoon is
+	// scheduled, so the ELs get a filter that accepts every interop tx instead.
+	PermissiveInteropFilter bool
 	// InteropLogBackfillDepth, if non-zero, configures the supernode to backfill
 	// initiating-message logs backward from the tip by this duration at startup.
 	InteropLogBackfillDepth time.Duration
 	PreGenesisSuperGame     *PreGenesisSuperGameConfig
 	ZKDisputeGame           *ZKDisputeGameConfig
 	ZKProposerOptions       []ZKProposerOption
+	// ZKInitialGame deploys the chain with ZK_DISPUTE_GAME as its respected game. It excludes
+	// AddedGameTypes and RespectedGameTypes, which an OPCM upgrade applies after the deployment.
+	ZKInitialGame bool
 	// SkipHonestProposer skips starting the honest proposer (op-proposer, or op-zk-proposer for the ZK preset).
 	SkipHonestProposer bool
 	// SkipHonestChallenger skips starting the honest challenger.

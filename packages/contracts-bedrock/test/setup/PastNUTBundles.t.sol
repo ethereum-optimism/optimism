@@ -264,6 +264,10 @@ contract PastNUTBundles_executeWithWrappers_Test is PastNUTBundles_TestInit {
 /// @title PastNUTBundles_applyPastBundles_Test
 /// @notice Exercises the apply loop with explicit current transactions.
 contract PastNUTBundles_applyPastBundles_Test is PastNUTBundles_TestInit {
+    function setUp() public pure {
+        warmJsonCheatcodes();
+    }
+
     /// @notice When the current L2CM matches a prior bundle's L2CM, the apply loop
     ///         must not invoke the executor for that bundle.
     function test_applyPastBundles_skipsWhenL2CMMatches_succeeds() public {

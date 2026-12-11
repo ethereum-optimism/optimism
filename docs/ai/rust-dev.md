@@ -208,7 +208,7 @@ Op-reth requires `clang` / `libclang-dev` for reth-mdbx-sys bindgen. CI installs
 services run the same formats through `op-core/*`. A change to a wire format or hash
 rule on either side has to agree with the other, pinned by a shared golden vector asserted in both
 suites. The rule and the current
-example live in [opgeth-decoupling.md](opgeth-decoupling.md#cross-implementation-parity);
+example live in [upstream-go-ethereum.md](upstream-go-ethereum.md#cross-implementation-parity);
 batcher-controlled decoders are covered in [derivation.md](derivation.md).
 
 ## Hardforks

@@ -41,7 +41,9 @@ contract MeterUser is ResourceMetering {
         return innerConfig;
     }
 
-    function use(uint64 _amount) public metered(_amount) { }
+    function use(uint64 _amount) public {
+        _metered(_amount, gasleft());
+    }
 
     function set(uint128 _prevBaseFee, uint64 _prevBoughtGas, uint64 _prevBlockNum) public {
         params = ResourceMetering.ResourceParams({
@@ -100,7 +102,7 @@ abstract contract ResourceMetering_TestInit is Test {
 }
 
 /// @title ResourceMetering_Metered_Test
-/// @notice Tests the `metered` modifier on the `ResourceMetering` contract.
+/// @notice Tests the `_metered` function on the `ResourceMetering` contract.
 /// @dev Tests are based on the default config values. It is expected that these config values are
 ///      used in production.
 contract ResourceMetering_Metered_Test is ResourceMetering_TestInit {
@@ -157,8 +159,8 @@ contract ResourceMetering_Metered_Test is ResourceMetering_TestInit {
         assertEq(postBaseFee, 2125000000);
     }
 
-    /// @notice Tests that the metered modifier reverts if the baseFeeMaxChangeDenominator is set
-    ///         to 1. Since the metered modifier internally calls solmate's powWad function, it
+    /// @notice Tests that `_metered` reverts if the baseFeeMaxChangeDenominator is set
+    ///         to 1. Since `_metered` internally calls solmate's powWad function, it
     ///         will revert with the error string "UNDEFINED" since the first parameter will be
     ///         computed as 0.
     function test_metered_denominatorEq1_reverts() external {
@@ -178,7 +180,7 @@ contract ResourceMetering_Metered_Test is ResourceMetering_TestInit {
         meter.use(0);
     }
 
-    /// @notice Tests that the metered modifier reverts if the value is greater than allowed.
+    /// @notice Tests that `_metered` reverts if the value is greater than allowed.
     function test_metered_useMoreThanMax_reverts() external {
         ResourceMetering.ResourceConfig memory rcfg = meter.resourceConfig();
         uint64 target = uint64(rcfg.maxResourceLimit) / uint64(rcfg.elasticityMultiplier);

@@ -1016,7 +1016,8 @@ mod tests {
     }
 
     /// Evidence for a node the store doesn't hold, from a session or a gossip connection, adds
-    /// nothing: its record comes from [`BootStore::add_enr`], which the table filter decides on.
+    /// nothing: its record comes from [`BootStore::add_enr`], which discovery calls only for the
+    /// records it accepts.
     #[test]
     fn test_evidence_for_an_unknown_node_adds_nothing() {
         let enr = enr_of_new_node();

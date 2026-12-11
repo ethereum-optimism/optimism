@@ -7,7 +7,7 @@ pub mod isthmus;
 use reth_execution_types::BlockExecutionResult;
 pub use reth_optimism_chainspec::decode_holocene_base_fee;
 
-use crate::proof::calculate_receipt_root_optimism;
+use crate::proof::{calculate_receipt_root_optimism, receipt_root_strips_deposit_nonce};
 use alloc::vec::Vec;
 use alloy_consensus::{BlockHeader, EMPTY_OMMER_ROOT_HASH, TxReceipt};
 use alloy_eips::Encodable2718;
@@ -91,14 +91,16 @@ where
 /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
 /// `reth_ethereum_consensus::validation::validate_block_post_execution`
 ///
-/// Copies upstream post-execution validation with OP receipt roots and Jovian DA accounting.
+/// Copies upstream post-execution validation with OP receipt roots, Jovian DA accounting and the
+/// Regolith-to-Canyon exception for a pre-computed receipt root.
 /// Validate a block with regard to execution results:
 ///
 /// - Compares the receipts root in the block header to the block body
 /// - Compares the gas used in the block header to the actual gas usage after execution
 ///
 /// If `receipt_root_bloom` is provided, the pre-computed receipt root and logs bloom are used
-/// instead of computing them from the receipts.
+/// instead of computing them from the receipts, except between Regolith and Canyon, where the
+/// receipt root omits the deposit nonce and a pre-computed root is wrong.
 pub fn validate_block_post_execution(
     header: impl BlockHeader,
     chain_spec: &OpChainSpec,
@@ -126,6 +128,11 @@ pub fn validate_block_post_execution(
     // transaction This was replaced with is_success flag.
     // See more about EIP here: https://eips.ethereum.org/EIPS/eip-658
     if chain_spec.is_byzantium_active_at_block(header.number()) {
+        // The engine tree precomputes the root with the deposit nonce, which
+        // `calculate_receipt_root_optimism` strips between Regolith and Canyon.
+        let receipt_root_bloom = receipt_root_bloom
+            .filter(|_| !receipt_root_strips_deposit_nonce(chain_spec, header.timestamp()));
+
         let result = if let Some((receipts_root, logs_bloom)) = receipt_root_bloom {
             compare_receipts_root_and_logs_bloom(
                 receipts_root,
@@ -198,14 +205,16 @@ fn verify_receipts_optimism(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy_consensus::Header;
+    use alloy_consensus::{Header, Receipt};
     use alloy_eips::eip7685::Requests;
     use alloy_primitives::{Bytes, U256, b256, hex};
-    use op_alloy_consensus::{OpTxEnvelope, encode_jovian_extra_data};
+    use op_alloy_consensus::{OpDepositReceipt, OpTxEnvelope, encode_jovian_extra_data};
     use reth_chainspec::{BaseFeeParams, ChainSpec, EthChainSpec, ForkCondition, Hardfork};
-    use reth_optimism_chainspec::{OP_SEPOLIA, OpChainSpec};
+    use reth_optimism_chainspec::{OP_SEPOLIA, OpChainSpec, OpChainSpecBuilder};
     use reth_optimism_forks::OpHardfork;
-    use reth_optimism_primitives::OpReceipt;
+    use reth_optimism_primitives::{DepositReceipt, OpReceipt};
+    use reth_trie_common::ordered_root::OrderedTrieRootEncodedBuilder;
+    use rstest::rstest;
     use std::sync::Arc;
 
     const HOLOCENE_TIMESTAMP: u64 = 1700000000;
@@ -577,5 +586,130 @@ mod tests {
             ConsensusError::BlobGasUsedDiff(diff)
                 if diff.got == BLOB_GAS_USED && diff.expected == BLOB_GAS_USED + 1
         ));
+    }
+
+    const DEPOSIT_GAS_USED: u64 = 46913;
+    const DEPOSIT_NONCE: u64 = 4012991;
+
+    /// The receipts of a block with one deposit. Execution sets the deposit nonce from Regolith
+    /// on and the deposit receipt version from Canyon on.
+    fn deposit_receipts(
+        deposit_nonce: Option<u64>,
+        deposit_receipt_version: Option<u64>,
+    ) -> Vec<OpReceipt> {
+        vec![OpReceipt::Deposit(OpDepositReceipt {
+            inner: Receipt {
+                status: true.into(),
+                cumulative_gas_used: DEPOSIT_GAS_USED,
+                logs: vec![],
+            },
+            deposit_nonce,
+            deposit_receipt_version,
+        })]
+    }
+
+    /// The receipts root and logs bloom over each receipt encoded as it is. reth's engine tree
+    /// computes the same while it executes a block (`ReceiptRootTaskHandle::run`), so the deposit
+    /// nonce is included.
+    fn encoded_receipts_root_bloom(receipts: &[OpReceipt]) -> (B256, Bloom) {
+        let mut builder = OrderedTrieRootEncodedBuilder::new();
+        let mut logs_bloom = Bloom::ZERO;
+        for receipt in receipts {
+            let receipt = receipt.with_bloom_ref();
+            logs_bloom |= *receipt.bloom_ref();
+            builder.push_next(&receipt.encoded_2718());
+        }
+        (builder.finalize(), logs_bloom)
+    }
+
+    fn deposit_block_result(receipts: Vec<OpReceipt>) -> BlockExecutionResult<OpReceipt> {
+        BlockExecutionResult {
+            receipts,
+            requests: Requests::default(),
+            gas_used: DEPOSIT_GAS_USED,
+            blob_gas_used: 0,
+        }
+    }
+
+    fn chainspec(builder: OpChainSpecBuilder) -> OpChainSpec {
+        builder.chain(OP_SEPOLIA.chain).genesis(OP_SEPOLIA.genesis.clone()).build()
+    }
+
+    /// Asserts that validation compares the precomputed root with the header instead of a root
+    /// computed from the receipts.
+    fn assert_precomputed_root_used(chainspec: &OpChainSpec, receipts: Vec<OpReceipt>) {
+        let (receipts_root, logs_bloom) = encoded_receipts_root_bloom(&receipts);
+        let result = deposit_block_result(receipts);
+        let header =
+            Header { receipts_root, logs_bloom, gas_used: DEPOSIT_GAS_USED, ..Default::default() };
+        validate_block_post_execution(
+            &header,
+            chainspec,
+            &result,
+            Some((receipts_root, logs_bloom)),
+        )
+        .unwrap();
+
+        // A precomputed root that does not match the header fails validation, although the
+        // receipts do match.
+        let wrong_root = B256::repeat_byte(1);
+        assert!(matches!(
+            validate_block_post_execution(
+                &header,
+                chainspec,
+                &result,
+                Some((wrong_root, logs_bloom)),
+            )
+            .unwrap_err(),
+            ConsensusError::BodyReceiptRootDiff(diff)
+                if diff.got == wrong_root && diff.expected == receipts_root
+        ));
+    }
+
+    /// Between Regolith and Canyon the receipts root of the header omits the deposit nonce, so
+    /// the root that the engine tree precomputes is wrong and must not be used: a valid block is
+    /// accepted, and a block whose header has the precomputed root is rejected.
+    #[test]
+    fn regolith_receipts_root_ignores_precomputed_root() {
+        let chainspec = chainspec(OpChainSpecBuilder::default().regolith_activated());
+
+        let receipts = deposit_receipts(Some(DEPOSIT_NONCE), None);
+        let precomputed = encoded_receipts_root_bloom(&receipts);
+
+        // The root as op-geth computed it in this window: over receipts without deposit nonce.
+        let mut stripped = receipts.clone();
+        stripped[0].as_deposit_receipt_mut().unwrap().deposit_nonce = None;
+        let (receipts_root, logs_bloom) = encoded_receipts_root_bloom(&stripped);
+        assert_ne!(receipts_root, precomputed.0);
+
+        let result = deposit_block_result(receipts);
+        let header =
+            Header { receipts_root, logs_bloom, gas_used: DEPOSIT_GAS_USED, ..Default::default() };
+        validate_block_post_execution(&header, &chainspec, &result, Some(precomputed)).unwrap();
+
+        let header = Header { receipts_root: precomputed.0, ..header };
+        assert!(matches!(
+            validate_block_post_execution(&header, &chainspec, &result, Some(precomputed))
+                .unwrap_err(),
+            ConsensusError::BodyReceiptRootDiff(diff)
+                if diff.got == receipts_root && diff.expected == precomputed.0
+        ));
+    }
+
+    /// Outside the Regolith-to-Canyon window the root that the engine tree precomputes is right
+    /// and is used: before Regolith a deposit receipt has no deposit nonce, and from Canyon on the
+    /// deposit nonce is part of the receipts root.
+    #[rstest]
+    #[case::bedrock(OpChainSpecBuilder::default().bedrock_activated(), None, None)]
+    #[case::canyon(OpChainSpecBuilder::default().canyon_activated(), Some(DEPOSIT_NONCE), Some(1))]
+    fn receipts_root_uses_precomputed_root(
+        #[case] builder: OpChainSpecBuilder,
+        #[case] deposit_nonce: Option<u64>,
+        #[case] deposit_receipt_version: Option<u64>,
+    ) {
+        assert_precomputed_root_used(
+            &chainspec(builder),
+            deposit_receipts(deposit_nonce, deposit_receipt_version),
+        );
     }
 }

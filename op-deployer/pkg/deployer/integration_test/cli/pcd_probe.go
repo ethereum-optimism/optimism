@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ethereum-optimism/optimism/op-challenger/game/fault/contracts/gameargs"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
 	txintentbindings "github.com/ethereum-optimism/optimism/op-service/txintent/bindings"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// These lengths mirror LibGameArgs in packages/contracts-bedrock/src/dispute/lib/LibGameArgs.sol.
 const (
 	pcdPermissionlessGameArgsLength = 124
 	pcdSuperPermissionedArgsLength  = 40
@@ -281,10 +283,14 @@ func (p pcdL1Probe) requireLiveGameConfiguration(
 		expected.disputeGameFactory,
 		blockNumber,
 	)
+	expectedArgsLength := pcdPermissionlessGameArgsLength
+	if expected.respectedGameType == opcm.GameTypeZKDisputeGame {
+		expectedArgsLength = gameargs.ZKArgsLength
+	}
 	require.Lenf(
 		t,
 		respectedArgs,
-		pcdPermissionlessGameArgsLength,
+		expectedArgsLength,
 		"game type %d arguments have the wrong length for chain %s at factory %s at pinned L1 block %s",
 		expected.respectedGameType,
 		expected.chainID.Hex(),

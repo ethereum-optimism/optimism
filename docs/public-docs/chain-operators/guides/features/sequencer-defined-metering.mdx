@@ -4,6 +4,8 @@ description: "Turn Sequencer Defined Metering on or off on an OP Stack sequencer
 diataxis: how-to
 ---
 
+import { OpEnterpriseFeature } from '/snippets/op-enterprise-feature.mdx';
+
 <Warning>
 SDM is not yet live. Stock public `op-reth` supports the SDM consensus and verification
 mechanism, but it does **not** implement a refund-producing policy. Enabling its operator gate does
@@ -104,10 +106,13 @@ stock `op-reth`.
 
 ## Refund policies and OP Enterprise
 
-Refund policies are tuned to a chain's needs, and are a premium feature for OP Enterprise
-customers. The policy is what decides which transactions get rebated and by how much, so it varies
-from sequencer to sequencer. If you are interested in becoming an OP Enterprise customer,
-[contact the OP Enterprise team](https://optimism.io/learn-more).
+<OpEnterpriseFeature availability="offered" />
+
+A refund policy decides which transactions get rebated and by how much. Refund policies are tuned
+to a chain's needs, so they vary from sequencer to sequencer.
+
+Stock `op-reth` does not issue refunds; see
+[Stock `op-reth` production behavior](#stock-op-reth-production-behavior).
 
 ## Debug replay
 

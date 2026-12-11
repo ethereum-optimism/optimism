@@ -2,14 +2,15 @@
 //!
 //! Two parts decide which connections the swarm makes and keeps:
 //!
-//! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked. It is a
-//!   [`NetworkBehaviour`], a field of the gossip [`crate::Behaviour`], and its docs say why.
+//! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked, and the
+//!   subnets it allows. It is a [`NetworkBehaviour`], a field of the gossip [`crate::Behaviour`],
+//!   and its docs say why.
 //! - A [`ConnectionGate`] keeps the driver's dial bookkeeping: which peers are being dialed, how
 //!   often each address was dialed, and which peers are protected. Before each dial, it checks the
 //!   peer, and then each of its addresses, against the gate [`Behaviour`].
 
 use crate::DialError;
-use ipnet::IpNet;
+use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet};
 use libp2p::{
     Multiaddr, PeerId,
     core::{Endpoint, transport::PortUse},
@@ -21,9 +22,6 @@ use libp2p::{
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
-    fmt,
-    net::IpAddr,
-    str::FromStr,
     task::{Context, Poll},
 };
 use tokio::time::Instant;
@@ -75,8 +73,8 @@ pub trait ConnectionGate {
     fn list_protected_peers(&self) -> Vec<PeerId>;
 }
 
-/// The peers, IP addresses and subnets the operator blocked, and the peers banned for their
-/// score.
+/// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, and
+/// the subnets the operator allows.
 ///
 /// # Why it is a behaviour
 ///
@@ -98,91 +96,99 @@ pub trait ConnectionGate {
 #[derive(Debug, Default, Clone)]
 pub struct Behaviour {
     /// The blocked peers.
-    peers: HashSet<PeerId>,
+    blocked_peers: HashSet<PeerId>,
     /// The blocked IP addresses.
-    addrs: HashSet<CanonicalIp>,
+    blocked_addrs: HashSet<CanonicalIp>,
     /// The blocked subnets.
-    subnets: HashSet<CanonicalNet>,
+    blocked_subnets: HashSet<CanonicalNet>,
     /// The peers banned for their score, and when each ban expires. An expired ban no longer
     /// counts, and is removed when the next ban is added.
-    bans: HashMap<PeerId, Instant>,
+    banned_peers: HashMap<PeerId, Instant>,
+    /// The subnets connections are allowed with, in either direction, as op-node's
+    /// `--p2p.netrestrict`. Fixed when the gate is made.
+    allowed_subnets: AllowedSubnets,
 }
 
 impl Behaviour {
+    /// Returns a gate that refuses every IP address that `allowed_subnets` doesn't allow.
+    pub fn restricted_to(allowed_subnets: AllowedSubnets) -> Self {
+        Self { allowed_subnets, ..Self::default() }
+    }
+
     /// Blocks a peer.
     pub fn block_peer(&mut self, peer_id: PeerId) {
-        self.peers.insert(peer_id);
+        self.blocked_peers.insert(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Blocked peer");
     }
 
     /// Unblocks a peer, and lifts its ban if it has one, as op-node does.
     pub fn unblock_peer(&mut self, peer_id: &PeerId) {
-        self.peers.remove(peer_id);
-        self.bans.remove(peer_id);
+        self.blocked_peers.remove(peer_id);
+        self.banned_peers.remove(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Unblocked peer");
     }
 
     /// Bans a peer for its score until `until`.
     pub fn ban_peer(&mut self, peer_id: PeerId, until: Instant) {
         let now = Instant::now();
-        self.bans.retain(|_, expiry| *expiry > now);
-        self.bans.insert(peer_id, until);
+        self.banned_peers.retain(|_, expiry| *expiry > now);
+        self.banned_peers.insert(peer_id, until);
         debug!(target: "gossip", peer=?peer_id, ?until, "Banned peer");
     }
 
     /// Returns whether a peer is banned for its score, and its ban hasn't expired yet.
     pub fn is_banned_peer(&self, peer_id: &PeerId) -> bool {
-        self.bans.get(peer_id).is_some_and(|expiry| *expiry > Instant::now())
+        self.banned_peers.get(peer_id).is_some_and(|expiry| *expiry > Instant::now())
     }
 
     /// Lists the blocked peers. Banned peers aren't listed, as in op-node.
     pub fn list_blocked_peers(&self) -> Vec<PeerId> {
-        self.peers.iter().copied().collect()
+        self.blocked_peers.iter().copied().collect()
     }
 
     /// Returns whether a peer is blocked.
     pub fn is_blocked_peer(&self, peer_id: &PeerId) -> bool {
-        self.peers.contains(peer_id)
+        self.blocked_peers.contains(peer_id)
     }
 
     /// Blocks an IP address.
     pub fn block_addr(&mut self, ip: CanonicalIp) {
-        self.addrs.insert(ip);
+        self.blocked_addrs.insert(ip);
         debug!(target: "gossip", ?ip, "Blocked ip address");
     }
 
     /// Unblocks an IP address.
     pub fn unblock_addr(&mut self, ip: &CanonicalIp) {
-        self.addrs.remove(ip);
+        self.blocked_addrs.remove(ip);
         debug!(target: "gossip", ?ip, "Unblocked ip address");
     }
 
     /// Lists the blocked IP addresses.
     pub fn list_blocked_addrs(&self) -> Vec<CanonicalIp> {
-        self.addrs.iter().copied().collect()
+        self.blocked_addrs.iter().copied().collect()
     }
 
     /// Returns whether an IP address is blocked by itself. A blocked subnet that contains it
     /// doesn't count, see [`Self::is_in_blocked_subnet`].
     pub fn is_blocked_addr(&self, ip: &CanonicalIp) -> bool {
-        self.addrs.contains(ip)
+        self.blocked_addrs.contains(ip)
     }
 
     /// Blocks a subnet.
     pub fn block_subnet(&mut self, subnet: CanonicalNet) {
-        self.subnets.insert(subnet);
+        self.blocked_subnets.insert(subnet);
         debug!(target: "gossip", ?subnet, "Blocked subnet");
     }
 
     /// Unblocks a subnet.
     pub fn unblock_subnet(&mut self, subnet: &CanonicalNet) {
-        self.subnets.remove(subnet);
+        self.blocked_subnets.remove(subnet);
         debug!(target: "gossip", ?subnet, "Unblocked subnet");
     }
 
     /// Lists the blocked subnets.
     pub fn list_blocked_subnets(&self) -> Vec<CanonicalNet> {
-        self.subnets.iter().copied().collect()
+        self.blocked_subnets.iter().copied().collect()
     }
 
     /// Returns why the gate refuses a peer: it is blocked, or banned for its score.
@@ -196,8 +202,8 @@ impl Behaviour {
         Ok(())
     }
 
-    /// Returns why the gate refuses an IP address: it is blocked by itself, or lies in a blocked
-    /// subnet.
+    /// Returns why the gate refuses an IP address: it is blocked by itself, lies in a blocked
+    /// subnet, or lies outside the allowed subnets.
     pub fn check_ip(&self, ip: CanonicalIp) -> Result<(), DialError> {
         if self.is_blocked_addr(&ip) {
             return Err(DialError::AddressBlocked { ip });
@@ -205,12 +211,15 @@ impl Behaviour {
         if self.is_in_blocked_subnet(&ip) {
             return Err(DialError::SubnetBlocked { ip });
         }
+        if !self.allowed_subnets.allows(&ip) {
+            return Err(DialError::OutsideAllowedSubnets { ip });
+        }
         Ok(())
     }
 
     /// Returns whether an IP address lies in a blocked subnet.
     pub fn is_in_blocked_subnet(&self, ip: &CanonicalIp) -> bool {
-        self.subnets.iter().any(|subnet| subnet.contains(ip))
+        self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
     }
 
     /// Counts an inbound connection the gate refuses, by its reason, and wraps the refusal for
@@ -222,93 +231,9 @@ impl Behaviour {
     }
 }
 
-/// An IP address in the form the gate matches: an IPv4-mapped IPv6 address, such as
-/// `::ffff:10.0.0.1`, as the IPv4 address in it, and any other address as it is.
-///
-/// IPv4 peers always arrive as IPv4 addresses, since libp2p-tcp makes its IPv6 sockets IPv6-only,
-/// so a mapped address would otherwise never match them. The gate stores, lists and reports
-/// addresses in this form, so what it lists is what it matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CanonicalIp(IpAddr);
-
-impl From<IpAddr> for CanonicalIp {
-    fn from(ip: IpAddr) -> Self {
-        Self(ip.to_canonical())
-    }
-}
-
-impl From<CanonicalIp> for IpAddr {
-    fn from(ip: CanonicalIp) -> Self {
-        ip.0
-    }
-}
-
-impl FromStr for CanonicalIp {
-    type Err = <IpAddr as FromStr>::Err;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<IpAddr>().map(Self::from)
-    }
-}
-
-impl fmt::Display for CanonicalIp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-/// A subnet in the form the gate matches: an IPv4-mapped IPv6 subnet, within `::ffff:0:0/96`, as
-/// the IPv4 subnet in it, and any other subnet as it is. See [`CanonicalIp`].
-///
-/// An IPv6 subnet that only contains the mapped range, such as `::/0`, stays IPv6, so it contains
-/// no IPv4 address, as in op-node. Host bits are kept as given, as op-node does, so
-/// `::ffff:10.0.0.1/104` is `10.0.0.1/8`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CanonicalNet(IpNet);
-
-impl CanonicalNet {
-    /// Returns whether the subnet contains `ip`.
-    pub fn contains(&self, ip: &CanonicalIp) -> bool {
-        self.0.contains(&ip.0)
-    }
-}
-
-impl From<IpNet> for CanonicalNet {
-    fn from(subnet: IpNet) -> Self {
-        if let IpNet::V6(v6) = subnet &&
-            v6.prefix_len() >= 96 &&
-            let Some(addr) = v6.addr().to_ipv4_mapped() &&
-            let Ok(v4) = ipnet::Ipv4Net::new(addr, v6.prefix_len() - 96)
-        {
-            return Self(IpNet::V4(v4));
-        }
-        Self(subnet)
-    }
-}
-
-impl From<CanonicalNet> for IpNet {
-    fn from(subnet: CanonicalNet) -> Self {
-        subnet.0
-    }
-}
-
-impl FromStr for CanonicalNet {
-    type Err = <IpNet as FromStr>::Err;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<IpNet>().map(Self::from)
-    }
-}
-
-impl fmt::Display for CanonicalNet {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-/// Refuses inbound connections from blocked or banned peers and from blocked IP addresses and
-/// subnets, and our own connections to addresses blocked while we dialed them. Has no protocol or
-/// events of its own.
+/// Refuses inbound connections from blocked or banned peers, from blocked IP addresses and subnets,
+/// and from outside the allowed subnets, and our own connections to addresses blocked while we
+/// dialed them. Has no protocol or events of its own.
 ///
 /// A refusal is a [`DialError`], as a dial the gate refuses gets, in the
 /// [`ListenError::Denied`](libp2p::swarm::ListenError::Denied) the swarm reports.
@@ -317,8 +242,10 @@ impl NetworkBehaviour for Behaviour {
     type ToSwarm = Infallible;
 
     /// Refuses a connection from a blocked IP address or subnet before the handshake, from the
-    /// remote address alone, as op-node's `InterceptAccept` does. An address without an IP, such as
-    /// a `/memory` one, is allowed, as in go-libp2p's basic gater.
+    /// remote address alone, as op-node's `InterceptAccept` does, and one from outside the allowed
+    /// networks, as geth's `checkInboundConn` does: op-node applies `--p2p.netrestrict` only to
+    /// discovery. An address without an IP, such as a `/memory` one, is allowed, as in go-libp2p's
+    /// basic gater.
     fn handle_pending_inbound_connection(
         &mut self,
         _connection_id: ConnectionId,
@@ -329,7 +256,7 @@ impl NetworkBehaviour for Behaviour {
             return Ok(());
         };
         self.check_ip(ip).map_err(|refusal| {
-            debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection from a blocked address");
+            debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection by its address");
             Self::refuse_inbound(refusal)
         })
     }
@@ -364,7 +291,8 @@ impl NetworkBehaviour for Behaviour {
     /// The peer isn't checked again here. Every dial names its peer, and the gate checks it before
     /// dialing. Blocking or banning a peer later calls `Swarm::disconnect_peer_id`, which also
     /// aborts the dials still pending to it, so they never get this far. Nothing aborts the dials
-    /// to an address, so a block on an address or subnet is checked again.
+    /// to an address, so a block on an address or subnet is checked again. The allowed subnets
+    /// are checked with it, though they don't change, so a dial outside them never gets here.
     fn handle_established_outbound_connection(
         &mut self,
         _connection_id: ConnectionId,
@@ -404,9 +332,114 @@ impl NetworkBehaviour for Behaviour {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use libp2p::multiaddr::Protocol;
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
-    use std::time::Duration;
+    use std::{net::IpAddr, time::Duration};
+
+    /// A point where the swarm asks the gate about a connection.
+    #[derive(Debug, Clone, Copy)]
+    enum Hook {
+        PendingInbound,
+        EstablishedInbound,
+        EstablishedOutbound,
+    }
+
+    impl Hook {
+        /// Asks `gate` about a connection with `remote` at this point, and returns its refusal, if
+        /// any.
+        fn ask(self, gate: &mut Behaviour, remote: &Multiaddr) -> Option<DialError> {
+            let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
+            let id = ConnectionId::new_unchecked(0);
+            let peer = PeerId::random();
+            let denied = match self {
+                Self::PendingInbound => {
+                    gate.handle_pending_inbound_connection(id, &local, remote).err()
+                }
+                Self::EstablishedInbound => {
+                    gate.handle_established_inbound_connection(id, peer, &local, remote).err()
+                }
+                Self::EstablishedOutbound => gate
+                    .handle_established_outbound_connection(
+                        id,
+                        peer,
+                        remote,
+                        Endpoint::Dialer,
+                        PortUse::New,
+                    )
+                    .err(),
+            };
+            denied.map(|denied| denied.downcast::<DialError>().expect("a DialError"))
+        }
+    }
+
+    /// With allowed subnets, every connection with an IP address outside them is refused, in
+    /// either direction, and those inside are allowed. An IPv4-mapped IPv6 address counts as the
+    /// IPv4 address in it.
+    #[rstest]
+    #[case::v4_inside("10.0.0.1", None)]
+    #[case::mapped_v4_inside("::ffff:10.0.0.1", None)]
+    #[case::v6_inside("2001:db8::1", None)]
+    #[case::v4_outside("192.168.0.1", Some("outside_allowed_subnets"))]
+    #[case::v6_outside("2001:db9::1", Some("outside_allowed_subnets"))]
+    fn test_allowed_subnets_apply_to_every_connection(
+        #[case] ip: &str,
+        #[case] refusal: Option<&str>,
+        #[values(Hook::PendingInbound, Hook::EstablishedInbound, Hook::EstablishedOutbound)]
+        hook: Hook,
+    ) {
+        let mut gate = Behaviour::restricted_to(
+            vec!["10.0.0.0/8".parse().unwrap(), "2001:db8::/32".parse().unwrap()].into(),
+        );
+        let remote = Multiaddr::empty()
+            .with(Protocol::from(ip.parse::<IpAddr>().unwrap()))
+            .with(Protocol::Tcp(40000));
+
+        assert_eq!(hook.ask(&mut gate, &remote).as_ref().map(DialError::reason), refusal);
+    }
+
+    /// An empty list of allowed subnets restricts nothing, unlike op-node, where setting
+    /// `--p2p.netrestrict` to an empty value allows no address.
+    #[rstest]
+    #[case::private_v4("10.0.0.1")]
+    #[case::public_v4("8.8.8.8")]
+    #[case::loopback_v6("::1")]
+    #[case::documentation_v6("2001:db8::1")]
+    fn test_no_allowed_subnets_allow_every_address(#[case] ip: &str) {
+        let gate = Behaviour::restricted_to(AllowedSubnets::default());
+        assert!(gate.check_ip(ip.parse().unwrap()).is_ok());
+    }
+
+    /// A block applies inside the allowed subnets: an address in them that is blocked, by itself
+    /// or by a subnet, is refused.
+    #[rstest]
+    #[case::address(|gate: &mut Behaviour| gate.block_addr("10.0.0.1".parse().unwrap()))]
+    #[case::subnet(|gate: &mut Behaviour| gate.block_subnet("10.0.0.0/24".parse().unwrap()))]
+    fn test_blocks_apply_inside_the_allowed_subnets(#[case] block: fn(&mut Behaviour)) {
+        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
+        block(&mut gate);
+
+        let refusal = gate.check_ip("10.0.0.1".parse().unwrap());
+        assert!(
+            matches!(
+                refusal,
+                Err(DialError::AddressBlocked { .. } | DialError::SubnetBlocked { .. })
+            ),
+            "{refusal:?}"
+        );
+        // Another address in the allowed subnets is still allowed.
+        assert!(gate.check_ip("10.1.0.1".parse().unwrap()).is_ok());
+    }
+
+    /// The allowed subnets can't apply to an address without an IP, such as a `/memory` one,
+    /// which is allowed, as by blocks.
+    #[test]
+    fn test_allowed_subnets_allow_addresses_without_ip() {
+        let mut gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
+        let remote = Multiaddr::empty().with(Protocol::Memory(1));
+        let refusal = Hook::PendingInbound.ask(&mut gate, &remote);
+        assert!(refusal.is_none(), "{refusal:?}");
+    }
 
     /// A connection that passed the check before its handshake, and then had its IP address or
     /// subnet blocked while the handshake ran, is refused once the handshake completes.
@@ -441,6 +474,9 @@ mod tests {
     })]
     #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr("10.0.0.1".parse().unwrap()))]
     #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet("10.0.0.0/8".parse().unwrap()))]
+    #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
+        *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
+    })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
         #[case] block: fn(&mut Behaviour, PeerId),
@@ -461,7 +497,20 @@ mod tests {
             assert!(refused, "the gate let the connection in");
         });
 
-        let counted: Vec<_> = snapshotter
+        assert_eq!(refusals(&snapshotter), vec![(Some(reason.to_owned()), DebugValue::Counter(1))]);
+
+        // The reason is counted from zero at startup, so that an alert on it has a series before
+        // the first refusal.
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, crate::Metrics::zero);
+        let zeroed = (Some(reason.to_owned()), DebugValue::Counter(0));
+        assert!(refusals(&snapshotter).contains(&zeroed), "{reason} isn't counted from zero");
+    }
+
+    /// The refused inbound connections counted in `snapshotter`, by their reason label.
+    fn refusals(snapshotter: &Snapshotter) -> Vec<(Option<String>, DebugValue)> {
+        snapshotter
             .snapshot()
             .into_vec()
             .into_iter()
@@ -471,8 +520,7 @@ mod tests {
                     key.key().labels().find(|l| l.key() == "reason").map(|l| l.value().to_owned());
                 (label, value)
             })
-            .collect();
-        assert_eq!(counted, vec![(Some(reason.to_owned()), DebugValue::Counter(1))]);
+            .collect()
     }
 
     #[test]

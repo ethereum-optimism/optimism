@@ -32,9 +32,11 @@ BIN_DIR="${WORKTREE_DIR}/op-program/bin/"
 VERSIONS_FILE="${STATES_DIR}/versions.json"
 STANDARD_PRESTATES_SNAPSHOT_FILE="${STATES_DIR}/standard-prestates.toml"
 KONA_SP1_VERSIONS_FILE="${TMP_DIR}/kona-sp1-versions.txt"
+KONA_SP1_TAGS_FILE="${TMP_DIR}/kona-sp1-tags.txt"
 
 mkdir -p "${STATES_DIR}" "${LOGS_DIR}"
-(cd "${REPO_ROOT}" && mise exec -- go run ./ops/prestate-reproducibility/prestates/kona-sp1-versions --output "${STANDARD_PRESTATES_SNAPSHOT_FILE}") > "${KONA_SP1_VERSIONS_FILE}"
+git -C "${REPO_ROOT}" tag --list 'kona-sp1-program/v*' > "${KONA_SP1_TAGS_FILE}"
+(cd "${REPO_ROOT}" && mise exec -- go run ./ops/prestate-reproducibility/prestates/kona-sp1-versions --tags "${KONA_SP1_TAGS_FILE}" --output "${STANDARD_PRESTATES_SNAPSHOT_FILE}") > "${KONA_SP1_VERSIONS_FILE}"
 
 echo "Creating worktree in: ${WORKTREE_DIR}"
 # Create a detached worktree - we'll checkout specific tags in the build functions

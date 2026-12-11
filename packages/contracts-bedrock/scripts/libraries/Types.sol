@@ -48,6 +48,11 @@ library Types {
         Duration disputeClockExtension;
         Duration disputeMaxClockDuration;
         bool allowCustomDisputeParameters;
+        // ZK_DISPUTE_GAME inputs, read only when it is the dispute game type. Its absolute
+        // prestate is disputeAbsolutePrestate.
+        Duration zkMaxChallengeDuration;
+        Duration zkMaxProveDuration;
+        uint256 zkChallengerBond;
         // Fee params
         uint32 operatorFeeScalar;
         uint64 operatorFeeConstant;
