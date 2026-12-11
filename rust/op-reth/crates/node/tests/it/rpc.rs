@@ -3,7 +3,7 @@
 use alloy_consensus::{SignableTransaction, TxEip1559};
 use alloy_genesis::Genesis;
 use alloy_network::{TxSignerSync, eip2718::Encodable2718};
-use alloy_primitives::{Address, Bytes, TxKind};
+use alloy_primitives::{Address, B256, Bytes, TxKind};
 use jsonrpsee::{
     RpcModule,
     core::client::{ClientT, Error as ClientError},
@@ -21,9 +21,10 @@ use reth_node_core::{
 };
 use reth_optimism_chainspec::{OP_SEPOLIA, OpChainSpecBuilder, OpHardfork};
 use reth_optimism_node::{OpNode, args::RollupArgs};
+use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
 use reth_rpc_api::{EthConfigApiClient, servers::AdminApiServer};
 use reth_rpc_eth_api::helpers::EthTransactions;
-use reth_rpc_server_types::RpcModuleSelection;
+use reth_rpc_server_types::{RethRpcModule, RpcModuleSelection};
 use reth_tasks::Runtime;
 use reth_transaction_pool::TransactionPool;
 use std::sync::Arc;
@@ -228,6 +229,98 @@ async fn test_block_access_list_methods_unserved() -> eyre::Result<()> {
 
     assert_block_access_list_methods_unserved(&handles.rpc.http_client().unwrap(), "http").await;
     assert_block_access_list_methods_unserved(&handles.auth.http_client(), "auth").await;
+
+    Ok(())
+}
+
+const PROOFS_HISTORY_METHODS: &[&str] =
+    &["eth_getProof", "debug_executePayload", "debug_executionWitness", "debug_proofsSyncStatus"];
+
+/// Returns whether `client` serves `eth_getProof` from the proofs store.
+///
+/// The test's proofs store is empty and rejects every block, so a proof of the latest block means
+/// the request was answered from live state instead.
+async fn serves_get_proof_from_proofs_store(client: &impl ClientT, transport: &str) -> bool {
+    let res = client
+        .request::<serde_json::Value, _>(
+            "eth_getProof",
+            rpc_params![Address::ZERO, Vec::<B256>::new(), "latest"],
+        )
+        .await;
+    match res {
+        Err(ClientError::Call(err)) => err.code() != METHOD_NOT_FOUND_CODE,
+        Ok(_) => panic!("eth_getProof is answered from live state over {transport}"),
+        Err(err) => panic!("eth_getProof request over {transport} failed: {err}"),
+    }
+}
+
+/// Launches a proofs-history node serving `http_api` over HTTP and returns the
+/// [`PROOFS_HISTORY_METHODS`] it serves there. Asserts that the auth port always serves
+/// `eth_getProof` from the proofs store.
+async fn served_proofs_history_methods(
+    http_api: RpcModuleSelection,
+) -> eyre::Result<Vec<&'static str>> {
+    let proofs_dir = tempfile::tempdir()?;
+    let storage = MdbxProofsStorage::new(proofs_dir.path())
+        .map_err(|e| eyre::eyre!("failed to create proofs storage: {e}"))?;
+    let storage: OpProofsStorage<Arc<MdbxProofsStorage>> = Arc::new(storage).into();
+
+    let exec = Runtime::test();
+    let mut network_args = NetworkArgs::default().with_unused_ports();
+    network_args.discovery.discv5_port = Some(0);
+    network_args.discovery.discv5_port_ipv6 = Some(0);
+    let node_config = NodeConfig::test()
+        .map_chain(OP_SEPOLIA.clone())
+        .with_network(network_args)
+        .with_rpc(RpcServerArgs::default().with_unused_ports().with_http().with_http_api(http_api));
+
+    let op_node = OpNode::default();
+    let NodeHandle { node, node_exit_future: _ } = NodeBuilder::new(node_config)
+        .testing_node(exec)
+        .with_types::<OpNode>()
+        .with_components(op_node.components())
+        .with_add_ons(op_node.add_ons_builder().with_proofs_history(storage).build())
+        .launch()
+        .await?;
+    let handles = node.add_ons_handle.rpc_server_handles();
+    assert!(serves_get_proof_from_proofs_store(&handles.auth.http_client(), "auth").await);
+
+    let client = handles.rpc.http_client().unwrap();
+    let mut served = Vec::new();
+    if serves_get_proof_from_proofs_store(&client, "http").await {
+        served.push("eth_getProof");
+    }
+    for &method in &PROOFS_HISTORY_METHODS[1..] {
+        match client.request::<serde_json::Value, _>(method, rpc_params![]).await {
+            Err(ClientError::Call(err)) if err.code() == METHOD_NOT_FOUND_CODE => {}
+            Ok(_) | Err(ClientError::Call(_)) => served.push(method),
+            Err(err) => panic!("{method} request over http failed: {err}"),
+        }
+    }
+    Ok(served)
+}
+
+// <https://github.com/ethereum-optimism/optimism/issues/24623>
+#[tokio::test]
+async fn test_proofs_history_methods_follow_module_selection() -> eyre::Result<()> {
+    reth_tracing::init_test_tracing();
+
+    assert_eq!(
+        served_proofs_history_methods(RpcModuleSelection::All).await?,
+        PROOFS_HISTORY_METHODS
+    );
+    assert_eq!(
+        served_proofs_history_methods(
+            [RethRpcModule::Eth, RethRpcModule::Net, RethRpcModule::Web3].into()
+        )
+        .await?,
+        ["eth_getProof"]
+    );
+    assert!(
+        served_proofs_history_methods([RethRpcModule::Net, RethRpcModule::Web3].into())
+            .await?
+            .is_empty()
+    );
 
     Ok(())
 }

@@ -74,9 +74,14 @@ Add the `--proofs-history.*` flags below to your standard op-reth start command 
 ```bash
 ./target/release/op-reth node \
   # ... your standard flags from Tutorial A ...
+  --http.api=eth,net,web3,debug \
   --proofs-history \
   --proofs-history.storage-path="/path/to/proofs-db"
 ```
+
+<Info>
+  The proofs-history `debug_*` methods (`debug_proofsSyncStatus`, `debug_executePayload`, `debug_executionWitness`) are only served on transports whose API selection includes `debug`, and `eth_getProof` only where it includes `eth`. The default `--http.api` is `eth,net,web3`, so add `debug` as above to use the verification step below over HTTP.
+</Info>
 
 <Info>
   The default `--proofs-history.window` is **1,296,000 blocks**, corresponding to ~30 days at 2s block times. For chains with a different block time, set `--proofs-history.window=<num_blocks>` explicitly using `target_retention_seconds / block_time_seconds`.
@@ -110,8 +115,7 @@ You can also check the op-reth startup logs for messages confirming the proofs-h
 
 ```text
 INFO reth::cli: Using on-disk storage for proofs history
-INFO reth::cli: Installing proofs-history RPC overrides (eth_getProof, debug_executePayload)
-INFO reth::cli eth_replaced=true debug_replaced=true: Proofs-history RPC overrides installed
+INFO reth::cli: Installing proofs-history RPC overrides
 ```
 
 ## Monitoring

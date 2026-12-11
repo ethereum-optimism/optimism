@@ -82,7 +82,6 @@ pub struct DebugApiExt<Eth: FullEthApi, Storage, Provider, EvmConfig> {
 impl<Eth, Storage, Provider, EvmConfig> DebugApiExt<Eth, Storage, Provider, EvmConfig>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     Storage: OpProofsStore + Clone + 'static,
 {
     /// Creates a new instance of the `DebugApiExt`.
@@ -121,7 +120,6 @@ pub struct DebugApiExtInner<Eth: FullEthApi, Storage, Provider, EvmConfig> {
 impl<Eth, P, Provider, EvmConfig> DebugApiExtInner<Eth, P, Provider, EvmConfig>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     P: OpProofsStore + Clone + 'static,
 {
     fn new(
@@ -147,7 +145,6 @@ where
 impl<Eth, P, Provider, EvmConfig> DebugApiExt<Eth, P, Provider, EvmConfig>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     P: OpProofsStore + Clone + 'static,
     Provider: BlockReaderIdExt<Header = Header>,
 {
@@ -164,7 +161,6 @@ impl<Eth, P, Provider, EvmConfig> DebugApiOverrideServer<OpPayloadAttributes>
     for DebugApiExt<Eth, P, Provider, EvmConfig>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     P: OpProofsStore + Clone + 'static,
     EvmConfig: reth_optimism_evm::ConfigurePostExecEvm<
             Primitives = OpPrimitives,
@@ -248,7 +244,8 @@ where
                     .inner
                     .eth_api
                     .recovered_block(block_id)
-                    .await?
+                    .await
+                    .map_err(Into::<ErrorObject<'static>>::into)?
                     .ok_or(EthApiError::HeaderNotFound(block_id))?;
 
                 let this = self.inner.clone();
