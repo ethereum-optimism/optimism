@@ -4,7 +4,7 @@ use alloy_rpc_types_engine::PayloadId;
 use core::mem;
 use eyre::{OptionExt, bail};
 use op_alloy_rpc_types_engine::OpFlashblockPayloadBase;
-use reth_revm::cached::CachedReads;
+use reth_evm::cached::CachedReads;
 use std::{collections::BTreeMap, ops::Deref};
 use tokio::sync::broadcast;
 use tracing::*;

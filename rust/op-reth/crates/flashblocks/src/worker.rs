@@ -3,32 +3,27 @@ use crate::{
     pending_state::PendingBlockState,
     tx_cache::{CachedExecutionMeta, TransactionCache},
 };
-use alloy_eips::{
-    BlockNumberOrTag,
-    eip2718::{Decodable2718, WithEncoded},
-};
+use alloy_eips::{BlockNumberOrTag, eip2718::WithEncoded};
 use alloy_primitives::B256;
-use op_alloy_consensus::{POST_EXEC_TX_TYPE_ID, TxPostExec};
+use evm2::{
+    block::{BundleSource, BundleState},
+    evm::{CacheDB, Db},
+};
+use op_alloy_consensus::parse_post_exec_payload_from_transactions;
 use op_alloy_rpc_types_engine::OpFlashblockPayloadBase;
 use reth_chain_state::ExecutedBlock;
 use reth_errors::RethError;
 use reth_evm::{
-    Evm,
-    execute::{
-        BlockAssembler, BlockAssemblerInput, BlockBuilder, BlockBuilderOutcome, BlockExecutor,
-    },
+    cached::CachedReads,
+    database::StateProviderDatabase,
+    execute::{BlockAssembler, BlockAssemblerInput, BlockBuilder, BlockExecutor},
 };
 use reth_execution_types::{BlockExecutionOutput, BlockExecutionResult};
-use reth_optimism_evm::{ConfigurePostExecEvm, PostExecExecutorExt, PostExecMode};
-use reth_optimism_primitives::OpReceipt;
+use reth_optimism_evm::{ConfigurePostExecEvm, PostExecMode, is_sdm_active_at_timestamp};
+use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
 use reth_primitives_traits::{
     AlloyBlockHeader, BlockTy, HeaderTy, NodePrimitives, ReceiptTy, Recovered, RecoveredBlock,
     SealedHeader, transaction::TxHashRef,
-};
-use reth_revm::{
-    cached::CachedReads,
-    database::StateProviderDatabase,
-    db::{BundleState, State, states::bundle_state::BundleRetention},
 };
 use reth_rpc_eth_types::{EthApiError, PendingBlock};
 use reth_storage_api::{
@@ -119,7 +114,7 @@ impl FlashblockCachedReceipt for OpReceipt {
 
 impl<N, EvmConfig, Provider> FlashBlockBuilder<EvmConfig, Provider>
 where
-    N: NodePrimitives,
+    N: NodePrimitives<SignedTx = OpTransactionSigned, Receipt = OpReceipt>,
     N::Receipt: FlashblockCachedReceipt,
     EvmConfig: ConfigurePostExecEvm<Primitives = N, NextBlockEnvCtx: From<OpFlashblockPayloadBase> + Unpin>,
     Provider: StateProviderFactory
@@ -174,7 +169,12 @@ where
         // Collect transactions and extract hashes for cache lookup
         let transactions: Vec<_> = args.transactions.into_iter().collect();
         let tx_hashes: Vec<B256> = transactions.iter().map(|tx| *tx.tx_hash()).collect();
-        let post_exec_mode = streamed_post_exec_mode(&transactions)?;
+        let sdm_active = is_sdm_active_at_timestamp(
+            self.evm_config.block_executor_factory().spec().as_ref(),
+            args.base.timestamp,
+        );
+        let post_exec_mode =
+            streamed_post_exec_mode(&transactions, args.base.block_number, sdm_active)?;
         // A streamed 0x7D is the list's last transaction and is restated by every subblock, so it
         // is executed fresh on each build and never cached: only the user-tx prefix before it is.
         // The refunds it grants that prefix settle into the prefix's receipts and balances, so a
@@ -288,140 +288,102 @@ where
             None
         };
 
-        // Build state with appropriate prestate
-        // - Speculative builds use pending parent prestate
-        // - Canonical cache-hit builds use cached prefix prestate
-        let mut state = if let Some(ref pending) = args.pending_parent {
-            State::builder()
-                .with_database(cached_db)
-                .with_bundle_prestate(pending.execution_outcome.state.clone())
-                .with_bundle_update()
-                .build()
-        } else if let Some(ref cached_prefix) = cached_prefix {
-            State::builder()
-                .with_database(cached_db)
-                .with_bundle_prestate(cached_prefix.bundle.clone())
-                .with_bundle_update()
-                .build()
+        // The state to execute on: speculative builds continue from the pending parent's
+        // cumulative state, canonical cache hits from the cached prefix's state.
+        let prestate = args
+            .pending_parent
+            .as_ref()
+            .map(|pending| &pending.execution_outcome.state)
+            .or_else(|| cached_prefix.as_ref().map(|cached_prefix| &cached_prefix.bundle))
+            .cloned();
+        let mut db = CacheDB::new(Db::new(cached_db));
+        if let Some(prestate) = &prestate {
+            db.commit_source(&BundleSource(prestate));
+        }
+
+        let attrs = args.base.clone().into();
+        let evm_env =
+            self.evm_config.next_evm_env(parent_header, &attrs).map_err(RethError::other)?;
+        let execution_ctx = self
+            .evm_config
+            .context_for_next_block(parent_header, attrs)
+            .map_err(RethError::other)?;
+        let mut executor = self
+            .evm_config
+            .post_exec_builder_for_next_block(
+                &mut db,
+                parent_header,
+                args.base.clone().into(),
+                post_exec_mode,
+            )
+            .map_err(RethError::other)?
+            .into_executor();
+
+        // A cached prefix already applied the pre-execution changes (blockhash and beacon root
+        // updates, create2deployer) to its state, so the suffix only resumes after it, numbered
+        // from the end of the prefix so that a `Verify` payload's refund entries land on the
+        // right block indexes; the prefix's own entries already settled into its state.
+        let cached_tx_count = cached_prefix.as_ref().map_or(0, |prefix| prefix.cached_tx_count);
+        if cached_prefix.is_some() {
+            executor.resume_at_tx_index(cached_tx_count as u64)?;
         } else {
-            State::builder().with_database(cached_db).with_bundle_update().build()
+            executor.apply_pre_execution_changes()?;
+        }
+        for tx in transactions.iter().skip(cached_tx_count).cloned() {
+            let _gas_used = executor.execute_transaction(tx)?;
+        }
+        let output = executor.finish()?;
+
+        let execution_result = match cached_prefix {
+            Some(cached_prefix) => {
+                Self::merge_cached_and_suffix_results(cached_prefix, output.result)
+            }
+            None => output.result,
+        };
+        let bundle = match prestate {
+            Some(mut prestate) => {
+                prestate.extend(output.state);
+                prestate
+            }
+            None => output.state,
         };
 
-        let (execution_result, block, hashed_state, bundle) = if let Some(cached_prefix) =
-            cached_prefix
-        {
-            // Cached prefix execution model:
-            // - The cached bundle prestate already includes pre-execution state changes
-            //   (blockhash/beacon root updates, create2deployer), so we do NOT call
-            //   apply_pre_execution_changes() again.
-            // - The only pre-execution effect we need is set_state_clear_flag, which configures EVM
-            //   empty-account handling (OP Stack chains activate Spurious Dragon at genesis, so
-            //   this is always true).
-            // - Suffix transactions execute against the warm prestate, numbered from the end of the
-            //   cached prefix so a `Verify` payload's refund entries land on the right block
-            //   indexes; the prefix's own entries already settled into the prestate.
-            // - Post-execution (finish()) runs once on the suffix executor, producing correct
-            //   results for the full block. For OP Stack post-merge, the
-            //   post_block_balance_increments are empty (no block rewards, no ommers, no
-            //   withdrawals passed), so finish() only seals execution state.
-            let attrs = args.base.clone().into();
-            let evm_env =
-                self.evm_config.next_evm_env(parent_header, &attrs).map_err(RethError::other)?;
-            let execution_ctx = self
-                .evm_config
-                .context_for_next_block(parent_header, attrs)
+        let (hashed_state, state_root) = if args.compute_state_root {
+            trace!(target: "flashblocks", "Computing block state root");
+            let hashed_state =
+                state_provider.hashed_post_state(&bundle).map_err(RethError::other)?;
+            let (state_root, _) = state_provider
+                .state_root_with_updates(hashed_state.clone())
                 .map_err(RethError::other)?;
-
-            let mut executor = self
-                .evm_config
-                .post_exec_builder_for_next_block(
-                    &mut state,
-                    parent_header,
-                    args.base.clone().into(),
-                    post_exec_mode,
-                )
-                .map_err(RethError::other)?
-                .into_executor();
-            executor.resume_at_tx_index(cached_prefix.cached_tx_count as u64)?;
-
-            for tx in transactions.iter().skip(cached_prefix.cached_tx_count).cloned() {
-                let _gas_used = executor.execute_transaction(tx)?;
-            }
-
-            let (evm, suffix_execution_result) = executor.finish()?;
-            let (mut db, _) = evm.finish();
-            db.merge_transitions(BundleRetention::Reverts);
-
-            let execution_result =
-                Self::merge_cached_and_suffix_results(cached_prefix, suffix_execution_result);
-
-            let (hashed_state, state_root) = if args.compute_state_root {
-                trace!(target: "flashblocks", "Computing block state root");
-                let hashed_state =
-                    state_provider.hashed_post_state(&db.bundle_state).map_err(RethError::other)?;
-                let (state_root, _) = state_provider
-                    .state_root_with_updates(hashed_state.clone())
-                    .map_err(RethError::other)?;
-                (hashed_state, state_root)
-            } else {
-                let noop_provider = NoopProvider::default();
-                let hashed_state =
-                    noop_provider.hashed_post_state(&db.bundle_state).map_err(RethError::other)?;
-                let (state_root, _) = noop_provider
-                    .state_root_with_updates(hashed_state.clone())
-                    .map_err(RethError::other)?;
-                (hashed_state, state_root)
-            };
-            let bundle = db.take_bundle();
-
-            let (block_transactions, senders): (Vec<_>, Vec<_>) =
-                transactions.iter().map(|tx| tx.1.clone().into_parts()).unzip();
-            let block = self
-                .evm_config
-                .block_assembler()
-                .assemble_block(BlockAssemblerInput::new(
-                    evm_env,
-                    execution_ctx,
-                    parent_header,
-                    block_transactions,
-                    &execution_result,
-                    &bundle,
-                    &state_provider,
-                    state_root,
-                    None,
-                ))
-                .map_err(RethError::other)?;
-            let block = RecoveredBlock::new_unhashed(block, senders);
-
-            (execution_result, block, hashed_state, bundle)
+            (hashed_state, state_root)
         } else {
-            let mut builder = self
-                .evm_config
-                .post_exec_builder_for_next_block(
-                    &mut state,
-                    parent_header,
-                    args.base.clone().into(),
-                    post_exec_mode,
-                )
+            let noop_provider = NoopProvider::default();
+            let hashed_state =
+                noop_provider.hashed_post_state(&bundle).map_err(RethError::other)?;
+            let (state_root, _) = noop_provider
+                .state_root_with_updates(hashed_state.clone())
                 .map_err(RethError::other)?;
-
-            builder.apply_pre_execution_changes()?;
-
-            for tx in transactions {
-                let _gas_used = builder.execute_transaction(tx)?;
-            }
-
-            let BlockBuilderOutcome { execution_result, block, hashed_state, .. } =
-                if args.compute_state_root {
-                    trace!(target: "flashblocks", "Computing block state root");
-                    builder.finish(&state_provider, None)?
-                } else {
-                    builder.finish(NoopProvider::default(), None)?
-                };
-            let bundle = state.take_bundle();
-
-            (execution_result, block, hashed_state, bundle)
+            (hashed_state, state_root)
         };
+
+        let (block_transactions, senders): (Vec<_>, Vec<_>) =
+            transactions.iter().map(|tx| tx.1.clone().into_parts()).unzip();
+        let block = self
+            .evm_config
+            .block_assembler()
+            .assemble_block(BlockAssemblerInput::new(
+                evm_env,
+                execution_ctx,
+                parent_header,
+                block_transactions,
+                &execution_result,
+                &bundle,
+                &state_provider,
+                state_root,
+                None,
+            ))
+            .map_err(RethError::other)?;
+        let block = RecoveredBlock::new_unhashed(block, senders);
 
         // Update transaction cache if provided (only in canonical mode). A trailing 0x7D is left
         // out: it executes as a zero-gas no-op, so dropping its hash and receipt leaves the bundle
@@ -518,22 +480,24 @@ where
     }
 }
 
-/// Returns the post-exec mode for a streamed build.
+/// Returns the post-exec mode for a streamed build of block `block_number`.
 ///
 /// A streamed sequence carries the in-progress block's 0x7D in its latest `diff.post_exec_tx`,
 /// which the sequence manager appends after the sequence's transactions. Verifying against it
 /// applies the sequencer's refunds, so the pending block matches what the sealed block will be.
-fn streamed_post_exec_mode<T>(
-    transactions: &[WithEncoded<Recovered<T>>],
+/// The transactions are held to the post-exec rules of a sealed block, the fork gate included,
+/// because a sequence that breaks them can only seal into a block that nodes reject.
+fn streamed_post_exec_mode(
+    transactions: &[WithEncoded<Recovered<OpTransactionSigned>>],
+    block_number: u64,
+    sdm_active: bool,
 ) -> eyre::Result<PostExecMode> {
-    let Some(encoded) = transactions
-        .last()
-        .map(WithEncoded::encoded_bytes)
-        .filter(|encoded| encoded.first() == Some(&POST_EXEC_TX_TYPE_ID))
-    else {
-        return Ok(PostExecMode::Disabled);
-    };
-    Ok(PostExecMode::Verify(TxPostExec::decode_2718_exact(encoded)?.payload))
+    let parsed = parse_post_exec_payload_from_transactions(
+        transactions.iter().map(|tx| tx.value().inner()),
+        block_number,
+        sdm_active,
+    )?;
+    Ok(parsed.map_or(PostExecMode::Disabled, |parsed| PostExecMode::Verify(parsed.payload)))
 }
 
 #[inline]
@@ -554,7 +518,8 @@ impl<EvmConfig: Clone, Provider: Clone> Clone for FlashBlockBuilder<EvmConfig, P
 #[cfg(test)]
 mod tests {
     use super::{
-        BuildArgs, BuildResult, FlashBlockBuilder, is_consistent_speculative_parent_hashes,
+        BuildArgs, BuildResult, FlashBlockBuilder, PostExecMode,
+        is_consistent_speculative_parent_hashes, streamed_post_exec_mode,
     };
     use crate::tx_cache::{CachedExecutionMeta, TransactionCache};
     use alloy_consensus::{Sealable, SignableTransaction, TxEip1559};
@@ -564,8 +529,8 @@ mod tests {
     use alloy_signer_local::PrivateKeySigner;
     use op_alloy_consensus::{SDMGasEntry, build_post_exec_tx};
     use op_alloy_rpc_types_engine::OpFlashblockPayloadBase;
-    use op_revm::constants::L1_BLOCK_CONTRACT;
-    use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
+    use op_evm2::constants::L1_BLOCK_CONTRACT;
+    use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec, OpChainSpecBuilder};
     use reth_optimism_evm::OpEvmConfig;
     use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
     use reth_primitives_traits::{AlloyBlockHeader, Recovered, SignerRecoverable};
@@ -617,14 +582,54 @@ mod tests {
         assert!(!is_consistent_speculative_parent_hashes(incoming, pending, pending));
     }
 
+    /// OP Mainnet with every fork active from genesis, so that post-exec transactions are valid.
+    fn lagoon_mainnet() -> Arc<OpChainSpec> {
+        Arc::new(OpChainSpecBuilder::optimism_mainnet().lagoon_activated().build())
+    }
+
+    #[test]
+    fn streamed_post_exec_mode_follows_the_rules_of_a_sealed_block() {
+        let signer = PrivateKeySigner::random();
+        let transfer = into_encoded_recovered(
+            signed_transfer_tx(&signer, 0, Address::repeat_byte(0x22)),
+            signer.address(),
+        );
+        let entries = vec![SDMGasEntry { index: 0, gas_refund: 1_000 }];
+        let refunds_block = |block_number| post_exec_tx(block_number, entries.clone());
+
+        assert!(matches!(
+            streamed_post_exec_mode(std::slice::from_ref(&transfer), 7, true).unwrap(),
+            PostExecMode::Disabled
+        ));
+        let PostExecMode::Verify(payload) =
+            streamed_post_exec_mode(&[transfer.clone(), refunds_block(7)], 7, true).unwrap()
+        else {
+            panic!("a valid streamed 0x7D is verified");
+        };
+        assert_eq!(payload.gas_refund_entries, entries);
+
+        for (case, transactions, sdm_active) in [
+            ("before activation", vec![transfer.clone(), refunds_block(7)], false),
+            ("for another block", vec![transfer.clone(), refunds_block(8)], true),
+            ("not last", vec![refunds_block(7), transfer.clone()], true),
+            ("twice", vec![transfer, refunds_block(7), refunds_block(7)], true),
+            ("with more entries than transactions before it", vec![refunds_block(7)], true),
+        ] {
+            assert!(
+                streamed_post_exec_mode(&transactions, 7, sdm_active).is_err(),
+                "a 0x7D {case} is rejected"
+            );
+        }
+    }
+
     /// Returns a provider at genesis that funds `signer`, plus the base of the block on top of it.
     fn funded_provider(
+        chain_spec: Arc<OpChainSpec>,
         signer: Address,
         recipient: Address,
     ) -> (MockEthProvider<OpPrimitives, Arc<OpChainSpec>>, OpFlashblockPayloadBase) {
-        let provider = MockEthProvider::<OpPrimitives>::new()
-            .with_chain_spec(OP_MAINNET.clone())
-            .with_genesis_block();
+        let provider =
+            MockEthProvider::<OpPrimitives>::new().with_chain_spec(chain_spec).with_genesis_block();
 
         provider.add_account(signer, ExtendedAccount::new(0, U256::from(1_000_000_000_000_000u64)));
         provider.add_account(recipient, ExtendedAccount::new(0, U256::ZERO));
@@ -671,7 +676,7 @@ mod tests {
         let tx_b = signed_transfer_tx(&signer, 1, recipient);
         let tx_c = signed_transfer_tx(&signer, 2, recipient);
         let signer = tx_a.recover_signer().expect("tx signer recovery succeeds");
-        let (provider, base) = funded_provider(signer, recipient);
+        let (provider, base) = funded_provider(OP_MAINNET.clone(), signer, recipient);
         let base_parent_hash = base.parent_hash;
 
         let tx_a_hash = B256::from(*tx_a.tx_hash());
@@ -781,7 +786,7 @@ mod tests {
         let signer = PrivateKeySigner::random();
         let transfer = signed_transfer_tx(&signer, 0, recipient);
         let signer = transfer.recover_signer().expect("tx signer recovery succeeds");
-        let (provider, base) = funded_provider(signer, recipient);
+        let (provider, base) = funded_provider(lagoon_mainnet(), signer, recipient);
         let transfer = into_encoded_recovered(transfer, signer);
         let post_exec = into_encoded_recovered(
             OpTransactionSigned::PostExec(
@@ -794,7 +799,7 @@ mod tests {
             Address::ZERO,
         );
 
-        let builder = FlashBlockBuilder::new(OpEvmConfig::optimism(OP_MAINNET.clone()), provider);
+        let builder = FlashBlockBuilder::new(OpEvmConfig::optimism(lagoon_mainnet()), provider);
         let build = |transactions| {
             builder
                 .execute(
@@ -873,12 +878,9 @@ mod tests {
             let tx_a = signed_transfer_tx(&key, 0, recipient);
             let tx_b = signed_transfer_tx(&key, 1, recipient);
             let signer = tx_a.recover_signer().expect("tx signer recovery succeeds");
-            let (provider, base) = funded_provider(signer, recipient);
+            let (provider, base) = funded_provider(lagoon_mainnet(), signer, recipient);
             Self {
-                builder: FlashBlockBuilder::new(
-                    OpEvmConfig::optimism(OP_MAINNET.clone()),
-                    provider,
-                ),
+                builder: FlashBlockBuilder::new(OpEvmConfig::optimism(lagoon_mainnet()), provider),
                 base,
                 signer,
                 tx_a: into_encoded_recovered(tx_a, signer),

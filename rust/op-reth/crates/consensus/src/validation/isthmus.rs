@@ -6,8 +6,7 @@ use alloy_primitives::B256;
 use alloy_trie::EMPTY_ROOT_HASH;
 use reth_optimism_primitives::L2_TO_L1_MESSAGE_PASSER_ADDRESS;
 use reth_storage_api::{StorageRootProvider, errors::ProviderResult};
-use reth_trie_common::HashedStorage;
-use revm::database::BundleState;
+use reth_trie_common::{HashedStorage, bundle_state::BundleState};
 use tracing::warn;
 
 /// Verifies that `withdrawals_root` (i.e. `l2tol1-msg-passer` storage root since Isthmus) field is
@@ -143,7 +142,6 @@ mod test {
         providers::BlockchainProvider,
         test_utils::{create_test_provider_factory, create_test_provider_factory_with_node_types},
     };
-    use reth_revm::db::BundleState;
     use reth_stages_types::{FinishCheckpoint, StageCheckpoint, StageId};
     use reth_storage_api::{
         DatabaseProviderROFactory, StageCheckpointWriter, StateProviderBox, StateProviderFactory,

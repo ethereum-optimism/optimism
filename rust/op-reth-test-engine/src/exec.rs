@@ -15,7 +15,10 @@ use alloy_rpc_types_engine::{PayloadStatus, PayloadStatusEnum};
 use op_alloy_rpc_types_engine::OpExecutionData;
 use reth_chain_state::ExecutedBlock;
 use reth_consensus::{Consensus, ConsensusError, FullConsensus, HeaderValidator};
-use reth_evm::execute::{BasicBlockExecutor, BlockExecutionError, Executor};
+use reth_evm::{
+    database::StateProviderDatabase,
+    execute::{BasicBlockExecutor, BlockExecutionError, Executor},
+};
 use reth_execution_types::BlockExecutionOutput;
 use reth_optimism_chainspec::OpHardforks;
 use reth_optimism_consensus::{OpBeaconConsensus, OpConsensusError, isthmus};
@@ -23,7 +26,6 @@ use reth_optimism_evm::OpEvmConfig;
 use reth_optimism_payload_builder::OpExecutionPayloadValidator;
 use reth_optimism_primitives::{L2_TO_L1_MESSAGE_PASSER_ADDRESS, OpBlock, OpPrimitives, OpReceipt};
 use reth_primitives_traits::{SealedBlock, SealedHeader};
-use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{HashedPostStateProvider, StateProvider as _, StateRootProvider};
 use reth_trie::SortedTrieData;
 

@@ -88,7 +88,6 @@ keccak-cache-global = [
 jemalloc = [
     "reth-node-core/jemalloc",
     "reth-node-metrics/jemalloc",
-    "reth-provider/jemalloc",
 ]
 jemalloc-prof = [
     "jemalloc",

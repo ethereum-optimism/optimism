@@ -13,10 +13,10 @@ use alloy_eips::eip2718::WithEncoded;
 use alloy_primitives::B256;
 use alloy_rpc_types_engine::PayloadId;
 use op_alloy_consensus::POST_EXEC_TX_TYPE_ID;
+use reth_evm::cached::CachedReads;
 use reth_primitives_traits::{
     AlloyBlockHeader, NodePrimitives, Recovered, SignedTransaction, SignerRecoverable,
 };
-use reth_revm::cached::CachedReads;
 use ringbuffer::{AllocRingBuffer, RingBuffer};
 use std::collections::{BTreeMap, HashSet};
 use tokio::sync::broadcast;
@@ -889,8 +889,8 @@ mod tests {
     #[test]
     fn test_next_buildable_args_skips_executed_cached_and_advances_speculative() {
         use crate::pending_state::PendingBlockState;
+        use reth_evm::cached::CachedReads;
         use reth_execution_types::BlockExecutionOutput;
-        use reth_revm::cached::CachedReads;
         use std::sync::Arc;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn test_cached_sequence_with_provided_state_root_not_reselected_after_apply() {
-        use reth_revm::cached::CachedReads;
+        use reth_evm::cached::CachedReads;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);
         let factory = TestFlashBlockFactory::new();
@@ -995,8 +995,8 @@ mod tests {
     #[test]
     fn test_delayed_canonical_allows_speculative_next_block_index_zero() {
         use crate::pending_state::PendingBlockState;
+        use reth_evm::cached::CachedReads;
         use reth_execution_types::BlockExecutionOutput;
-        use reth_revm::cached::CachedReads;
         use std::sync::Arc;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);
@@ -1152,7 +1152,7 @@ mod tests {
                 state_root: B256::repeat_byte(0x22),
                 ..Default::default()
             }),
-            reth_revm::cached::CachedReads::default(),
+            reth_evm::cached::CachedReads::default(),
         );
         assert!(matches!(applied, BuildApplyOutcome::RejectedCachedSequenceMissing { .. }));
 
@@ -1203,7 +1203,7 @@ mod tests {
                 state_root: B256::repeat_byte(0x32),
                 ..Default::default()
             }),
-            reth_revm::cached::CachedReads::default(),
+            reth_evm::cached::CachedReads::default(),
         );
         assert!(
             matches!(stale_applied, BuildApplyOutcome::RejectedPendingRevisionStale { .. }),
@@ -1224,7 +1224,7 @@ mod tests {
                 state_root: B256::repeat_byte(0x42),
                 ..Default::default()
             }),
-            reth_revm::cached::CachedReads::default(),
+            reth_evm::cached::CachedReads::default(),
         );
         assert!(matches!(fresh_applied, BuildApplyOutcome::AppliedPending));
 
@@ -1369,8 +1369,8 @@ mod tests {
     #[test]
     fn test_speculative_build_with_pending_parent_state() {
         use crate::pending_state::PendingBlockState;
+        use reth_evm::cached::CachedReads;
         use reth_execution_types::BlockExecutionOutput;
-        use reth_revm::cached::CachedReads;
         use std::sync::Arc;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);
@@ -1412,8 +1412,8 @@ mod tests {
     #[test]
     fn test_speculative_build_uses_cached_sequence() {
         use crate::pending_state::PendingBlockState;
+        use reth_evm::cached::CachedReads;
         use reth_execution_types::BlockExecutionOutput;
-        use reth_revm::cached::CachedReads;
         use std::sync::Arc;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);
@@ -1458,8 +1458,8 @@ mod tests {
     #[test]
     fn test_canonical_build_takes_priority_over_speculative() {
         use crate::pending_state::PendingBlockState;
+        use reth_evm::cached::CachedReads;
         use reth_execution_types::BlockExecutionOutput;
-        use reth_revm::cached::CachedReads;
         use std::sync::Arc;
 
         let mut manager: SequenceManager<OpTxEnvelope> = SequenceManager::new(true);

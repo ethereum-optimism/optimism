@@ -35,7 +35,6 @@ reth-node-api.workspace = true
 reth-storage-api.workspace = true
 reth-consensus.workspace = true
 reth-evm.workspace = true
-reth-revm.workspace = true
 reth-chain-state.workspace = true
 reth-engine-tree.workspace = true
 reth-execution-types.workspace = true
@@ -59,7 +58,7 @@ alloy-rpc-types-engine = { workspace = true, features = ["serde"] }
 op-alloy-consensus = { workspace = true, features = ["serde"] }
 op-alloy-rpc-types-engine = { workspace = true, features = ["serde"] }
 op-alloy-network.workspace = true
-op-revm.workspace = true
+evm2.workspace = true
 
 # rpc / transport / cli (used by the library RPC module and the binary)
 jsonrpsee.workspace = true
@@ -88,3 +87,4 @@ reth-chainspec.workspace = true
 alloy-network.workspace = true
 alloy-signer-local.workspace = true
 alloy-rlp.workspace = true
+op-evm2.workspace = true

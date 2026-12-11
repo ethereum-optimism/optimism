@@ -6,13 +6,12 @@ use crate::{
 };
 use alloy_eips::{NumHash, eip1898::BlockWithParent};
 use crossbeam_channel::Sender;
-use reth_evm::{ConfigureEvm, execute::Executor};
+use reth_evm::{ConfigureEvm, database::StateProviderDatabase, execute::Executor};
 use reth_primitives_traits::{AlloyBlockHeader, BlockBody, NodePrimitives, RecoveredBlock};
 use reth_provider::{
     BlockHashReader, BlockReader, DatabaseProviderFactory, HashedPostStateProvider,
     StageCheckpointReader, StateProvider, StateRootProvider,
 };
-use reth_revm::database::StateProviderDatabase;
 use reth_trie_common::EMPTY_ROOT_HASH;
 use std::time::Instant;
 use tracing::{debug, info};

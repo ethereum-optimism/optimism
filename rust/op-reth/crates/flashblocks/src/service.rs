@@ -12,6 +12,7 @@ use metrics::{Counter, Gauge, Histogram};
 use op_alloy_rpc_types_engine::OpFlashblockPayloadBase;
 use reth_metrics::Metrics;
 use reth_optimism_evm::ConfigurePostExecEvm;
+use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
 use reth_primitives_traits::{AlloyBlockHeader, BlockTy, HeaderTy, NodePrimitives, ReceiptTy};
 use reth_storage_api::{BlockReaderIdExt, StateProviderFactory};
 use reth_tasks::TaskExecutor;
@@ -61,7 +62,7 @@ pub struct FlashBlockService<
 
 impl<N, S, EvmConfig, Provider> FlashBlockService<N, S, EvmConfig, Provider>
 where
-    N: NodePrimitives,
+    N: NodePrimitives<SignedTx = OpTransactionSigned, Receipt = OpReceipt>,
     N::Receipt: FlashblockCachedReceipt,
     S: Stream<Item = eyre::Result<FlashBlock>> + Unpin + 'static,
     EvmConfig: ConfigurePostExecEvm<Primitives = N, NextBlockEnvCtx: From<OpFlashblockPayloadBase> + Unpin>

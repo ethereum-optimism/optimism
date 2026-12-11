@@ -204,7 +204,7 @@ fn op_non_zero_operator_fee_params_included_in_receipt() {
     let tx_1 =
         OpTransactionSigned::decode_2718(&mut TX_1_OP_MAINNET_BLOCK_124665056.as_slice()).unwrap();
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         operator_fee_scalar: Some(U256::ZERO),
         operator_fee_constant: Some(U256::from(2)),
         ..Default::default()
@@ -226,7 +226,7 @@ fn op_zero_operator_fee_params_not_included_in_receipt() {
     let tx_1 =
         OpTransactionSigned::decode_2718(&mut TX_1_OP_MAINNET_BLOCK_124665056.as_slice()).unwrap();
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         operator_fee_scalar: Some(U256::ZERO),
         operator_fee_constant: Some(U256::ZERO),
         ..Default::default()
@@ -316,7 +316,7 @@ fn da_footprint_gas_scalar_included_in_receipt_post_jovian() {
 
     let tx: OpTransactionSigned = OpTypedTransaction::Eip7702(tx).into_signed(signature).into();
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         da_footprint_gas_scalar: Some(DA_FOOTPRINT_GAS_SCALAR),
         ..Default::default()
     };
@@ -349,7 +349,7 @@ fn blob_gas_used_included_in_receipt_post_jovian() {
 
     let tx: OpTransactionSigned = OpTypedTransaction::Eip7702(tx).into_signed(signature).into();
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         da_footprint_gas_scalar: Some(DA_FOOTPRINT_GAS_SCALAR),
         ..Default::default()
     };
@@ -390,7 +390,7 @@ fn blob_gas_used_zero_in_deposit_receipt_post_jovian() {
     let inner =
         Receipt { status: Eip658Value::Eip658(true), cumulative_gas_used: 100, logs: vec![] };
     let blob_gas_used = |tx: &OpTransactionSigned, receipt: OpReceipt| {
-        let mut l1_block_info = op_revm::L1BlockInfo {
+        let mut l1_block_info = op_evm2::L1BlockInfo {
             da_footprint_gas_scalar: Some(DA_FOOTPRINT_GAS_SCALAR),
             ..Default::default()
         };
@@ -474,7 +474,7 @@ fn blob_gas_used_zero_in_post_exec_receipt_post_lagoon() {
         build_post_exec_tx(1, vec![SDMGasEntry { index: 1, gas_refund: 77 }]).seal_slow(),
     );
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         da_footprint_gas_scalar: Some(DA_FOOTPRINT_GAS_SCALAR),
         ..Default::default()
     };
@@ -522,7 +522,7 @@ fn blob_gas_used_not_included_in_receipt_post_isthmus() {
 
     let tx: OpTransactionSigned = OpTypedTransaction::Eip7702(tx).into_signed(signature).into();
 
-    let mut l1_block_info = op_revm::L1BlockInfo {
+    let mut l1_block_info = op_evm2::L1BlockInfo {
         da_footprint_gas_scalar: Some(DA_FOOTPRINT_GAS_SCALAR),
         ..Default::default()
     };
@@ -580,7 +580,7 @@ fn deposit_receipt_contract_address(
     let tx: OpTransactionSigned =
         OpTransactionSigned::new_unhashed(OpTypedTransaction::Deposit(tx), signature);
 
-    let mut l1_block_info = op_revm::L1BlockInfo::default();
+    let mut l1_block_info = op_evm2::L1BlockInfo::default();
     let op_receipt = OpReceiptBuilder::new(
         &*OP_MAINNET,
         ConvertReceiptInput::<OpPrimitives> {
@@ -678,8 +678,8 @@ fn deposit_call_keeps_contract_address_none() {
 
 /// Non-zero Ecotone-era L1 fee parameters, so a regular transaction in the fixture block is
 /// charged a non-zero `l1Fee` and `l1GasUsed`.
-fn lagoon_l1_block_info() -> op_revm::L1BlockInfo {
-    op_revm::L1BlockInfo {
+fn lagoon_l1_block_info() -> op_evm2::L1BlockInfo {
+    op_evm2::L1BlockInfo {
         l1_base_fee: U256::from(1_000_000_000u64),
         l1_base_fee_scalar: U256::from(1_368u64),
         l1_blob_base_fee: Some(U256::from(57_000_000u64)),
@@ -715,9 +715,6 @@ fn post_exec_receipt_zeroes_tx_scoped_l1_fee_fields() {
         regular_fields.l1_block_info.l1_gas_used.is_some_and(|gas| gas > 0),
         "fixture must charge non-zero l1GasUsed"
     );
-
-    // `convert_receipts_with_block` clears the per-transaction cost cache between receipts.
-    l1_block_info.clear_tx_l1_cost();
 
     let post_exec = OpTransactionSigned::PostExec(
         build_post_exec_tx(1, vec![SDMGasEntry { index: 1, gas_refund: 77 }]).seal_slow(),

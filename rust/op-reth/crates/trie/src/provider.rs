@@ -7,15 +7,11 @@ use crate::{
         DatabaseTrieWitness,
     },
 };
-use alloy_primitives::keccak256;
+use alloy_primitives::{Address, B256, BlockNumber, Bytes, StorageValue, keccak256};
 use reth_primitives_traits::{Account, Bytecode};
 use reth_provider::{
     AccountReader, BlockHashReader, BytecodeReader, HashedPostStateProvider, ProviderError,
     ProviderResult, StateProofProvider, StateProvider, StateRootProvider, StorageRootProvider,
-};
-use reth_revm::{
-    db::BundleState,
-    primitives::{Address, B256, Bytes, StorageValue, alloy_primitives::BlockNumber},
 };
 use reth_trie::{
     ExecutionWitnessMode, StateRoot, StorageRoot,
@@ -26,7 +22,7 @@ use reth_trie::{
 use reth_trie_common::{
     AccountProof, DecodedMultiProofV2, HashedPostState, HashedStorage, KeccakKeyHasher, MultiProof,
     MultiProofTargets, MultiProofTargetsV2, StorageMultiProof, StorageProof, TrieInput,
-    updates::TrieUpdates,
+    bundle_state::BundleState, updates::TrieUpdates,
 };
 use std::fmt::Debug;
 
@@ -245,7 +241,7 @@ impl<'a, P> HashedPostStateProvider for OpProofsStateProviderRef<'a, P>
 where
     P: OpProofsProviderRO + Clone,
 {
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c
     /// `reth_provider::LatestStateProviderRef::hashed_post_state`
     ///
     /// Mirrors the hashing/zeroing sequence, using historical OP proofs cursors instead of

@@ -1,7 +1,8 @@
-# Reviewing reth / revm / alloy dependency updates
+# Reviewing reth / evm2 / revm / alloy dependency updates
 
-A review guide for bumps of the upstream `reth-*`, `revm`/`revm-*`, and `alloy-*`
-crates. Its job is to **surface risk areas for a human**, not to decide whether a bump
+A review guide for bumps of the upstream `reth-*`, `evm2`, `revm`/`revm-*`, and `alloy-*`
+crates. op-reth executes on evm2, which moves with reth; kona executes on revm, whose
+versions move with kona rather than with reth. Its job is to **surface risk areas for a human**, not to decide whether a bump
 is safe.
 
 This is the review counterpart to the procedural [`rust/UPDATING-RETH.md`](../../rust/UPDATING-RETH.md)
@@ -10,8 +11,8 @@ agent, which executes the process here).
 
 ## Why a dedicated guide
 
-The OP Stack Rust crates — `op-reth`, `op-revm`, `alloy-op-evm`, `alloy-op-hardforks`,
-and kona's `fpvm_evm` — are **in-tree forks** (see [rust-dev.md](rust-dev.md), "Migrated,
+The OP Stack Rust crates — `op-reth`, `op-evm2`, `op-revm`, `alloy-op-evm`,
+`alloy-op-hardforks`, and kona's `fpvm_evm` — are **in-tree forks** (see [rust-dev.md](rust-dev.md), "Migrated,
 not vendored") that override, duplicate, or exhaustively match behaviour from the generic
 upstream crates they pin. An update is a pin bump, so the dangerous change lives upstream,
 not in our diff.
@@ -33,12 +34,13 @@ git diff <base>..<head> -- Cargo.lock kona/sp1/programs/Cargo.lock
 ```
 
 This lists every crate that moved and its exact old→new version, **including transitive
-bumps** that floated up without a manifest edit (e.g. `revm-interpreter`, `reth-evm`,
-an `alloy-*` core crate). Both lockfiles matter — the SP1 guest programs are a separate
+bumps** that floated up without a manifest edit (e.g. `reth-evm`, an `alloy-*` core
+crate). evm2 is a git dependency: its lock entry moves by commit, and reth's patch table
+in `rust/Cargo.toml` decides which commit every evm2 dependency resolves to. Both lockfiles matter — the SP1 guest programs are a separate
 workspace with their own lock.
 
 Before applying the funnel below, check every changed git source outside the intended
-reth/revm/alloy bump (UPDATING-RETH step 5): unrelated drift needs an explicit review or an
+reth/evm2/alloy bump (UPDATING-RETH step 5): unrelated drift needs an explicit review or an
 exact pin, not silent inclusion in the bump.
 
 Then funnel — never spider every transitive dependency:
@@ -83,8 +85,8 @@ a CLI default that moves, or a fix whose safety rests on a precondition OP break
 only show up by reading the upstream commits themselves. So, in addition to the funnel,
 sweep the whole range:
 
-1. Partition `<old>..<new>` of every bumped family (reth, revm, alloy-evm, alloy core
-   and main) by area so each slice fits one agent's context: engine tree and
+1. Partition `<old>..<new>` of every bumped family (reth, evm2, revm when kona's pins
+   move, alloy core and main) by area so each slice fits one agent's context: engine tree and
    persistence; EVM handler, gas and precompiles; RPC (`eth`, `debug`, engine API);
    transaction, receipt and payload types with their encodings; node CLI, defaults and
    config; networking and storage.
@@ -191,10 +193,14 @@ to the upstream item. Deleting a mirror is worth more than re-syncing it.
 
 - **New enum variant** where op- matches exhaustively (a new `match` arm may be needed).
 - **New error variant** op- maps or handles.
-- **New transaction type, revm `SpecId`, or hardfork** — check the `OpSpecId` → `SpecId`
-  and `OpHardfork` → L1-fork mappings, and every `match` over tx type / spec.
-- **New precompile** upstream where op-revm overrides the precompile set (added at an
-  address OP also uses, or one OP should now include/exclude).
+- **New transaction type, Ethereum spec, or hardfork** — check the `OpSpecId` → Ethereum
+  spec mappings of op-evm2 and op-revm, the `OpHardfork` → L1-fork mapping, and every
+  `match` over tx type / spec.
+- **New precompile** upstream where op-evm2 or op-revm overrides the precompile set (added
+  at an address OP also uses, or one OP should now include/exclude).
+- **New step in evm2's Ethereum transaction handler** that op-evm2's deposit handler
+  reproduces (`UPSTREAM-MIRROR` tags in `rust/op-evm2/src/handler/`): each one needs a
+  decision for deposits.
 - **New RPC method** on a surface we re-declare (`OpEngineApi`, `OP_ENGINE_CAPABILITIES`).
 
 ### D. Compile-forced risks (compiler catches it, but the chosen fix carries risk)
@@ -212,7 +218,8 @@ UPDATING-RETH step 7's rigor for consensus-adjacent overrides.
 - Gas accounting, fee / base-fee math, refunds, intrinsic gas.
 - EIP semantics (4844 blobs, 7702, 7825 gas cap, 7928 BAL, 8037 state gas, …).
 - Encoding / serialization (`reth-codecs` compact, RLP/SSZ) for shared types.
-- Fork-activation mapping (`OpHardfork::activates_l1_fork`, the revm spec mapping).
+- Fork-activation mapping (`OpHardfork::activates_l1_fork`, the evm2 and revm spec
+  mappings).
 - Precompile address set.
 - Trie persistence layout and state-provider storage-root reads — see precondition 6 in
   [UPSTREAM-ASSUMPTIONS](../../rust/UPSTREAM-ASSUMPTIONS.md).
@@ -248,7 +255,7 @@ also says which bumps break which crate).
    the new pin; do not accept a clean head worklist as proof.
 5. Apply the lockfile funnel to get the review set.
 6. Obtain the upstream diff for each crate in the review set from a git
-   checkout. Use the reth remote named in `rust/Cargo.toml`,
+   checkout. Use the reth remote named in `rust/Cargo.toml`, `alloy-rs/evm2`,
    `bluealloy/revm`, or `alloy-rs/alloy`; clone into a temporary directory when
    no matching checkout exists.
 7. Run `cd rust && just mirrors stale` and inspect each remaining symbol.

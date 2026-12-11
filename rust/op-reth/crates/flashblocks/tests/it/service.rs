@@ -6,10 +6,10 @@
 //! - Build job scheduling
 
 use alloy_primitives::B256;
+use reth_evm::cached::CachedReads;
 use reth_execution_types::BlockExecutionOutput;
 use reth_optimism_flashblocks::{PendingBlockState, PendingStateRegistry};
 use reth_optimism_primitives::OpPrimitives;
-use reth_revm::cached::CachedReads;
 use std::sync::Arc;
 
 use crate::harness::{FlashBlockServiceTestHarness, TestFlashBlockFactory};

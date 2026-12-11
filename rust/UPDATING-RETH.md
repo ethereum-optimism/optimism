@@ -7,7 +7,7 @@ for an upstream release, `tag = "op-<base>-<n>"` for a fork commit (see
 only, while the fork commit it needs has no tag yet; the required
 `rust-reth-tag-pin` check stays red until it is replaced ([Pinning a fork
 change](#pinning-a-fork-change)). This guide describes how to bump that pin safely and keep
-the shared `revm`/`alloy` versions in sync with it.
+the shared `evm2`/`alloy` versions in sync with it.
 
 ## When to update
 
@@ -134,7 +134,7 @@ main's CI actually validated.
    The lockfiles record the resolved commit, so builds remain reproducible.
 
 4. Sync shared dependency versions to the new rev's pins. reth and the OP Stack
-   share the `revm`/`revm-*`, `alloy-*` (core and main), and
+   share `evm2`, the `alloy-*` crates (core and main), and
    the published reth-core crate families (`reth-primitives-traits`,
    `reth-codecs`, `reth-rpc-traits`, `reth-zstd-compressors`). reth pins them
    in its own workspace `Cargo.toml`; ours must declare the same versions so we
@@ -143,11 +143,26 @@ main's CI actually validated.
 
    ```bash
    # from a reth checkout at the new rev:
-   git show <NEW_REV>:Cargo.toml | grep -E '^(revm|alloy-|reth-)'
+   git show <NEW_REV>:Cargo.toml | grep -E '^(evm2|alloy-|reth-)'
+   git show <NEW_REV>:Cargo.toml | sed -n '/^\[patch/,$p'
    ```
 
-   Bump only these crates.io ecosystem crates. Leave the OP-internal path
-   crates (`op-revm`, `op-alloy*`, `alloy-op-evm`, `alloy-op-hardforks`) alone —
+   `evm2` and `evm2-inspectors` are git dependencies: pin them to the revision
+   reth's `Cargo.lock` resolves, one revision in the whole workspace. Patches do
+   not propagate from a dependency's workspace, so copy both of reth's patch
+   tables into `rust/Cargo.toml` as they stand at the new rev: the
+   `[patch."https://github.com/alloy-rs/evm2"]` table, which moves every evm2
+   dependency to one revision, and the reth-core entries of `[patch.crates-io]`.
+   Add any new git source to `[sources] allow-git` in `rust/deny.toml`.
+   `just check-evm2-pin` checks that the evm2 revision is on upstream's default
+   branch.
+
+   `revm` is no longer shared with reth. `revm`/`revm-*` and `alloy-evm` stay at
+   the versions kona's `op-revm` and `alloy-op-evm` build against, and move
+   only with kona.
+
+   Bump only these shared crates. Leave the OP-internal path
+   crates (`op-evm2`, `op-revm`, `op-alloy*`, `alloy-op-evm`, `alloy-op-hardforks`) alone —
    they live in-tree under `rust/`, not on crates.io.
 
    A version mismatch in the reth-core crates shows up as baffling
@@ -190,12 +205,13 @@ main's CI actually validated.
 5. Refresh both lockfiles — the main workspace and the SP1 guest programs
    workspace each have their own. `cargo update -p reth` does **not** work —
    there is no top-level crate literally named `reth` in the dependency graph.
-   Pass any real reth subcrate in the main workspace, then refresh revm in the
-   SP1 guest workspace:
+   Pass any real reth subcrate in the main workspace. The SP1 guests build no
+   reth or evm2 code, but they share the `alloy-*` versions: lock each one the
+   update moved to the main workspace's version in the guest workspace too.
 
    ```bash
    mise exec -- cargo update reth-chainspec
-   (cd kona/sp1/programs && mise exec -- cargo update revm)
+   (cd kona/sp1/programs && mise exec -- cargo update -p <crate> --precise <version>)
    ```
 
    A targeted cargo update can also advance unrelated dependencies that track a
@@ -232,8 +248,10 @@ main's CI actually validated.
 
    Fix each compile error, then re-run. Don't try to predict the full set of
    breakages in advance — let the compiler walk the dep graph. Each pass
-   surfaces the next crate's errors. Remember the in-tree forks of upstream
-   crates (`op-revm`, `alloy-op-evm`, kona's `fpvm_evm`) — when upstream
+   surfaces the next crate's errors. Remember the in-tree crates that build
+   on upstream execution code: `op-evm2` and `reth-optimism-evm` on evm2 and
+   `reth-evm`, and, when the revm versions move, `op-revm`, `alloy-op-evm` and
+   kona's `fpvm_evm` — when upstream
    reworks an API, the right fix is usually to mirror what the new upstream
    default/eth implementation does, found in the new rev's sources or the
    cargo registry sources under `~/.cargo/registry/src/`.
@@ -311,9 +329,10 @@ main's CI actually validated.
    after the next finalized tag.
 
 10. Open the companion `ethereum-optimism/optimism-premium` PR. Premium pins the
-    monorepo by commit and builds against the same reth, `revm`, and `alloy`
+    monorepo by commit and builds against the same reth, `evm2`, and `alloy`
     versions, so every reth update needs a matching premium bump: move its
-    reth deps to the new reth pin, sync its `revm`/`alloy` versions to ours,
+    reth deps to the new reth pin, copy both patch tables, sync its
+    `evm2`/`alloy` versions to ours,
     and pin the monorepo to the update PR's head commit. Keep it in draft while
     it points at that unmerged commit.
 
@@ -324,7 +343,7 @@ lands upstream just after it is a bug we knowingly ship. Sweep forward from the
 target of an update, and from the current base for a fork PR that picks fixes
 onto it:
 
-1. For every bumped family (reth, revm, alloy), take the upstream commits newer
+1. For every bumped family (reth, evm2, alloy), take the upstream commits newer
    than the target: those on the default branch after it and those in any
    newer release, excluding fixes the pin already carries. A release tag
    usually sits on a release branch rather than on `main`, so
@@ -349,7 +368,7 @@ onto it:
    unreachable at the pin (and why), reverted, needs code the pin lacks (such
    as a dependency migration), or comes with the next base. A finding is a fix
    for a bug, vulnerability, or liveness or correctness issue that exists at
-   the pin in code op-reth, op-revm or kona runs. Generic node subsystems
+   the pin in code op-reth, op-evm2, op-revm or kona runs. Generic node subsystems
    (networking, storage, engine tree, RPC) count even without an op- override.
    Confirm the defect in the pinned source and name the op- site, or the
    subsystem op-reth enables.
@@ -361,8 +380,9 @@ onto it:
    trie changesets, but paradigmxyz/reth#27651, in v2.8.1, had moved
    `storage_root` off them.
 4. For each reth finding, test whether it cherry-picks cleanly and builds on
-   the pin, and list the commits it depends on. For revm and alloy findings,
-   check whether a semver-compatible release contains the fix.
+   the pin, and list the commits it depends on. For alloy findings, check
+   whether a semver-compatible release contains the fix. An evm2 fix needs a
+   newer evm2 revision, which the fork's patch table can pin.
 5. Decide between cherry-picking the fixes onto the fork branch (or taking
    the patch release) and moving the target to a newer upstream release or
    commit that contains them, preferring a release ([Picking the right target
@@ -665,7 +685,7 @@ onto an older base, or accept the broader catch-up work as part of the bump.
 - `docs/ai/rust-dev.md` — broader Rust workflow (build, test, lint).
 - `rust/Cargo.toml` — where the pin lives (~70 occurrences).
 - `rust/kona/sp1/programs/Cargo.lock` — the second lockfile; refresh it when
-  shared revm or alloy anchors move.
+  shared alloy anchors move.
 - `rust/op-reth/crates/rpc/src/witness.rs` — example of vendoring a trait that
   upstream removed.
 - `rust/op-reth/crates/cli/src/commands/slot_preimages_seed.rs` — caller of

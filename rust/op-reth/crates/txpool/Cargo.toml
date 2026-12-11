@@ -31,8 +31,8 @@ reth-chain-state.workspace = true
 reth-storage-api.workspace = true
 reth-transaction-pool.workspace = true
 
-# revm
-op-revm.workspace = true
+# evm
+op-evm2.workspace = true
 
 # optimism
 op-alloy-consensus.workspace = true

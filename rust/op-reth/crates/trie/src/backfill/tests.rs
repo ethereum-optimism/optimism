@@ -22,14 +22,13 @@ use alloy_eips::{BlockNumHash, NumHash, eip1898::BlockWithParent};
 use alloy_primitives::{Address, B256};
 use reth_db::Database;
 use reth_db_common::init::init_genesis;
-use reth_evm::{ConfigureEvm, execute::Executor};
+use reth_evm::{ConfigureEvm, database::StateProviderDatabase, execute::Executor};
 use reth_evm_ethereum::EthEvmConfig;
 use reth_provider::{
     DatabaseProviderFactory, HashedPostStateProvider, LatestStateProviderRef, StateProvider,
     StateRootProvider, StorageSettingsCache,
     test_utils::create_test_provider_factory_with_chain_spec,
 };
-use reth_revm::database::StateProviderDatabase;
 use reth_trie::{HashedPostState, StateRoot};
 use serial_test::serial;
 

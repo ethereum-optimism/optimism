@@ -13,8 +13,8 @@ use reth_evm::{Database, execute::BlockExecutor};
 use reth_execution_errors::BlockExecutionError;
 use reth_node_api::NodePrimitives;
 use reth_optimism_evm::ConfigurePostExecEvm;
+use reth_optimism_primitives::OpTransactionSigned;
 use reth_primitives_traits::{Block, BlockHeader, RecoveredBlock, SignedTransaction};
-use revm::database::State;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Replay error.
@@ -239,34 +239,33 @@ fn check_payload_refund(
 /// raw (pre-rebate) gas regardless of what policy produced the block. Replay reports that raw gas
 /// alongside the block's claimed refunds and flags structurally invalid claims; it does not
 /// recompute what the refunds should have been.
-pub fn replay_block<DB, EvmConfig, Tx, Header>(
+pub fn replay_block<DB, EvmConfig, Header>(
     evm_config: &EvmConfig,
     db: DB,
-    block: &RecoveredBlock<AlloyBlock<Tx, Header>>,
+    block: &RecoveredBlock<AlloyBlock<OpTransactionSigned, Header>>,
     config: PostExecReplayConfig,
 ) -> Result<PostExecReplayBlock, PostExecReplayError>
 where
     DB: Database,
     EvmConfig: ConfigurePostExecEvm,
     EvmConfig::Primitives: NodePrimitives<
-            Block = AlloyBlock<Tx, Header>,
-            BlockBody = BlockBody<Tx, Header>,
+            Block = AlloyBlock<OpTransactionSigned, Header>,
+            BlockBody = BlockBody<OpTransactionSigned, Header>,
             BlockHeader = Header,
-            SignedTx = Tx,
+            SignedTx = OpTransactionSigned,
         >,
-    Tx: SignedTransaction + OpTransaction + Clone,
     Header: BlockHeader + AlloyBlockHeader + Clone,
-    AlloyBlock<Tx, Header>: Block<Header = Header, Body = BlockBody<Tx, Header>>,
+    AlloyBlock<OpTransactionSigned, Header>:
+        Block<Header = Header, Body = BlockBody<OpTransactionSigned, Header>>,
 {
     let normalized = normalize_block(block)?;
     let block_number = block.header().number();
     let block_hash = block.hash();
     let post_exec_tx_present = normalized.post_exec_tx_index.is_some();
 
-    let mut state = State::builder().with_database(db).with_bundle_update().build();
     let mut executor = evm_config
         .post_exec_executor_for_block(
-            &mut state,
+            db,
             normalized.replay_block.sealed_block(),
             reth_optimism_evm::PostExecMode::Disabled,
         )
@@ -276,7 +275,7 @@ where
     for tx in normalized.replay_block.clone_transactions_recovered() {
         executor.execute_transaction(tx)?;
     }
-    let execution = executor.apply_post_execution_changes()?;
+    let execution = executor.finish()?.result;
 
     let mut mismatches = Vec::new();
     let payload_refunds = match (config.compare_payload, normalized.embedded_payload.as_ref()) {
@@ -314,7 +313,7 @@ where
         txs.push(PostExecReplayTx {
             tx_index,
             replay_tx_index,
-            tx_hash: *tx.tx_hash(),
+            tx_hash: tx.tx_hash(),
             tx_type: tx.ty(),
             is_deposit_tx: tx.is_deposit(),
             raw_gas_used,

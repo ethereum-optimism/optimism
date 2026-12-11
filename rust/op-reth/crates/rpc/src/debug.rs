@@ -9,11 +9,15 @@ use alloy_eips::BlockId;
 use alloy_primitives::B256;
 use alloy_rpc_types_debug::ExecutionWitness;
 use async_trait::async_trait;
+use evm2::evm::{CacheDB, Db};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee_core::RpcResult;
 use jsonrpsee_types::error::ErrorObject;
 use reth_basic_payload_builder::PayloadConfig;
-use reth_evm::{ConfigureEvm, execute::Executor};
+use reth_evm::{
+    ConfigureEvm, database::StateProviderDatabase, execute::Executor,
+    witness::ExecutionWitnessRecord,
+};
 use reth_node_api::PayloadBuilderError;
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_evm::OpNextBlockEnvAttributes;
@@ -32,7 +36,6 @@ use reth_provider::{
     BlockReaderIdExt, ChainSpecProvider, ProviderError, ProviderResult, StateProvider,
     StateProviderFactory,
 };
-use reth_revm::{State, database::StateProviderDatabase, witness::ExecutionWitnessRecord};
 use reth_rpc_api::eth::helpers::FullEthApi;
 use reth_rpc_eth_types::EthApiError;
 use reth_rpc_server_types::{ToRpcResult, result::internal_rpc_err};
@@ -259,27 +262,26 @@ where
                     .state_provider(BlockId::Hash(block.parent_hash().into()))
                     .await
                     .map_err(EthApiError::from)?;
-                let db = StateProviderDatabase::new((&state_provider).into_evm_state_provider());
-                let block_executor = this.eth_api.evm_config().executor(db);
-
-                let mut witness = None;
-                let _ = block_executor
-                    .execute_with_state_closure(&block, |statedb: &State<_>| {
-                        witness =
-                            Some(ExecutionWitnessRecord::new(statedb).into_execution_witness(
-                                &state_provider,
-                                &this.provider,
-                                block_number,
-                                Default::default(),
-                            ));
-                    })
+                let mut db = CacheDB::new(Db::new(StateProviderDatabase::new(
+                    (&state_provider).into_evm_state_provider(),
+                )));
+                let output = this
+                    .eth_api
+                    .evm_config()
+                    .executor(&mut db)
+                    .execute(&block)
                     .map_err(EthApiError::from)?;
+                let codes = ExecutionWitnessRecord::commit_execution(&mut db, &output.state);
 
-                let exec_witness = witness
-                    .expect("state closure is called after successful execution")
-                    .map_err(EthApiError::from)?;
-
-                Ok(exec_witness)
+                Ok(ExecutionWitnessRecord::new(&db)
+                    .with_canonical_codes(codes)
+                    .into_execution_witness(
+                        &state_provider,
+                        &this.provider,
+                        block_number,
+                        Default::default(),
+                    )
+                    .map_err(EthApiError::from)?)
             })
             .await
     }

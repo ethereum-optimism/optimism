@@ -1,22 +1,21 @@
 //! RPC errors specific to OP.
 
 use alloy_json_rpc::ErrorPayload;
-use alloy_op_evm::OpTxError;
 use alloy_primitives::Bytes;
-use alloy_rpc_types_eth::{BlockError, error::EthRpcErrorCode};
+use alloy_rpc_types_eth::BlockError;
 use alloy_transport::{RpcError, TransportErrorKind};
+use evm2::interpreter::InstrStop;
 use jsonrpsee_types::error::{INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE};
 use op_alloy_consensus::PostExecPayloadValidationError;
-use op_revm::OpHaltReason;
-use reth_evm::execute::ProviderError;
-use reth_optimism_evm::OpBlockExecutionError;
+use reth_evm::BlockExecutionError;
+use reth_optimism_evm::{OpBlockExecutionError, OpTxEnvError};
 use reth_rpc_eth_api::{AsEthApiError, EthTxEnvError, TransactionConversionError};
 use reth_rpc_eth_types::{
-    EthApiError,
+    EthApiError, RpcInvalidTransactionError,
     error::api::{FromEvmHalt, FromRevert},
 };
-use reth_rpc_server_types::result::{internal_rpc_err, rpc_err};
-use revm::context_interface::result::{EVMError, InvalidTransaction};
+use reth_rpc_server_types::result::internal_rpc_err;
+use reth_storage_api::errors::ProviderError;
 use std::{convert::Infallible, fmt::Display};
 
 /// Optimism specific errors, that extend [`EthApiError`].
@@ -34,7 +33,7 @@ pub enum OpEthApiError {
     /// Thrown when calculating L1 gas used
     #[error("failed to calculate l1 gas used")]
     L1BlockGasError,
-    /// Wrapper for [`revm_primitives::InvalidTransaction`](InvalidTransaction).
+    /// An OP specific invalid transaction.
     #[error(transparent)]
     InvalidTransaction(#[from] OpInvalidTransactionError),
     /// Invalid post-exec payload or post-exec transaction placement.
@@ -71,15 +70,6 @@ impl From<OpEthApiError> for jsonrpsee_types::error::ErrorObject<'static> {
 /// Optimism specific invalid transaction errors
 #[derive(thiserror::Error, Debug)]
 pub enum OpInvalidTransactionError {
-    /// A deposit transaction was submitted as a system transaction post-regolith.
-    #[error("no system transactions allowed after regolith")]
-    DepositSystemTxPostRegolith,
-    /// A deposit transaction halted post-regolith
-    #[error("deposit transaction halted after regolith")]
-    HaltedDepositPostRegolith,
-    /// The encoded transaction was missing during evm execution.
-    #[error("missing enveloped transaction bytes")]
-    MissingEnvelopedTx,
     /// Transaction conditional errors.
     #[error(transparent)]
     TxConditionalErr(#[from] TxConditionalErr),
@@ -88,28 +78,7 @@ pub enum OpInvalidTransactionError {
 impl From<OpInvalidTransactionError> for jsonrpsee_types::error::ErrorObject<'static> {
     fn from(err: OpInvalidTransactionError) -> Self {
         match err {
-            OpInvalidTransactionError::DepositSystemTxPostRegolith |
-            OpInvalidTransactionError::HaltedDepositPostRegolith |
-            OpInvalidTransactionError::MissingEnvelopedTx => {
-                rpc_err(EthRpcErrorCode::TransactionRejected.code(), err.to_string(), None)
-            }
-            OpInvalidTransactionError::TxConditionalErr(_) => err.into(),
-        }
-    }
-}
-
-impl TryFrom<OpTxError> for OpInvalidTransactionError {
-    type Error = InvalidTransaction;
-
-    fn try_from(err: OpTxError) -> Result<Self, Self::Error> {
-        use op_revm::OpTransactionError;
-        match err.0 {
-            OpTransactionError::DepositSystemTxPostRegolith => {
-                Ok(Self::DepositSystemTxPostRegolith)
-            }
-            OpTransactionError::HaltedDepositPostRegolith => Ok(Self::HaltedDepositPostRegolith),
-            OpTransactionError::MissingEnvelopedTx => Ok(Self::MissingEnvelopedTx),
-            OpTransactionError::Base(err) => Err(err),
+            OpInvalidTransactionError::TxConditionalErr(err) => err.into(),
         }
     }
 }
@@ -187,35 +156,15 @@ impl From<SequencerClientError> for jsonrpsee_types::error::ErrorObject<'static>
     }
 }
 
-impl<T> From<EVMError<T, OpTxError>> for OpEthApiError
-where
-    T: Into<EthApiError>,
-{
-    fn from(error: EVMError<T, OpTxError>) -> Self {
-        match error {
-            EVMError::Transaction(err) => match err.try_into() {
-                Ok(err) => Self::InvalidTransaction(err),
-                Err(err) => {
-                    let err: InvalidTransaction = err;
-                    Self::Eth(EthApiError::InvalidTransaction(err.into()))
-                }
-            },
-            EVMError::Database(err) => Self::Eth(err.into()),
-            EVMError::Header(err) => Self::Eth(err.into()),
-            EVMError::Custom(err) => Self::Eth(EthApiError::EvmCustom(err)),
-            EVMError::CustomAny(err) => Self::Eth(EthApiError::EvmCustom(format!("{err:?}"))),
-        }
+impl From<BlockExecutionError> for OpEthApiError {
+    fn from(error: BlockExecutionError) -> Self {
+        Self::Eth(error.into())
     }
 }
 
-impl FromEvmHalt<OpHaltReason> for OpEthApiError {
-    fn from_evm_halt(halt: OpHaltReason, gas_limit: u64) -> Self {
-        match halt {
-            OpHaltReason::FailedDeposit => {
-                OpInvalidTransactionError::HaltedDepositPostRegolith.into()
-            }
-            OpHaltReason::Base(halt) => EthApiError::from_evm_halt(halt, gas_limit).into(),
-        }
+impl FromEvmHalt<InstrStop> for OpEthApiError {
+    fn from_evm_halt(halt: InstrStop, gas_limit: u64) -> Self {
+        EthApiError::from_evm_halt(halt, gas_limit).into()
     }
 }
 
@@ -234,6 +183,17 @@ impl From<TransactionConversionError> for OpEthApiError {
 impl From<EthTxEnvError> for OpEthApiError {
     fn from(value: EthTxEnvError) -> Self {
         Self::Eth(EthApiError::from(value))
+    }
+}
+
+impl From<OpTxEnvError> for OpEthApiError {
+    fn from(value: OpTxEnvError) -> Self {
+        match value {
+            OpTxEnvError::Eth(err) => err.into(),
+            OpTxEnvError::BlobTransaction => {
+                Self::Eth(RpcInvalidTransactionError::TxTypeNotSupported.into())
+            }
+        }
     }
 }
 

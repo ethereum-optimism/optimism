@@ -75,8 +75,10 @@ registries = []
 allow-git = [
   # Maintenance fork carrying patches not yet included in the selected upstream release.
   "https://github.com/ethereum-optimism/reth",
-  "https://github.com/sigp/discv5",
-  "https://github.com/alloy-rs/evm2",
+  # The reth-core crates at the revision reth patches them to.
+  "https://github.com/paradigmxyz/reth-core",
+  # evm2 as reth resolves it: the pre-transfer URL of alloy-rs/evm2.
+  "https://github.com/DaniPopes/evm2",
 ]
 unknown-registry = "warn"
 unknown-git = "deny"

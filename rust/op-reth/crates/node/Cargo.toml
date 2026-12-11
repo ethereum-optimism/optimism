@@ -56,15 +56,9 @@ reth-optimism-primitives = { workspace = true, features = [
 reth-optimism-exex = { workspace = true, features = ["metrics"] }
 reth-optimism-trie = { workspace = true, features = ["metrics"] }
 
-# revm with required optimism features
-# Note: this must be kept to ensure all features are properly enabled/forwarded
-revm = { workspace = true, features = [
-  "secp256k1",
-  "blst",
-  "c-kzg",
-  "memory_limit",
-] }
-op-revm.workspace = true
+# The native crypto backends of the OP EVM.
+op-evm2 = { workspace = true, features = ["secp256k1", "blst", "c-kzg"] }
+evm2.workspace = true
 
 # ethereum
 alloy-primitives.workspace = true
@@ -94,7 +88,6 @@ reth-db = { workspace = true, features = ["test-utils"] }
 reth-db-common.workspace = true
 reth-node-builder = { workspace = true, features = ["test-utils"] }
 reth-provider = { workspace = true, features = ["test-utils"] }
-reth-revm = { workspace = true, features = ["std"] }
 reth-rpc.workspace = true
 reth-rpc-eth-api.workspace = true
 reth-rpc-eth-types.workspace = true
@@ -102,8 +95,8 @@ reth-stages-types.workspace = true
 reth-storage-overlay.workspace = true
 reth-trie-db.workspace = true
 
+alloy-eips.workspace = true
 alloy-network.workspace = true
-alloy-op-evm.workspace = true
 alloy-op-hardforks.workspace = true
 alloy-rlp.workspace = true
 alloy-rpc-types-trace.workspace = true
@@ -121,7 +114,8 @@ asm-keccak = [
   "alloy-primitives/asm-keccak",
   "reth-optimism-node/asm-keccak",
   "reth-node-core/asm-keccak",
-  "revm/asm-keccak",
+  "evm2/asm-keccak",
+  "reth-evm/asm-keccak",
 ]
 keccak-cache-global = [
   "alloy-primitives/keccak-cache-global",
@@ -147,7 +141,6 @@ test-utils = [
 	"reth-evm/test-utils",
 	"reth-network/test-utils",
 	"reth-payload-builder/test-utils",
-	"reth-revm/test-utils",
 	"reth-db/test-utils",
 	"reth-provider/test-utils",
 	"reth-transaction-pool/test-utils",

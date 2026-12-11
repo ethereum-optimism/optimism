@@ -16,7 +16,7 @@ use reth_chainspec::{ChainSpec, ChainSpecBuilder, EthereumHardfork, MAINNET, MIN
 use reth_db::Database;
 use reth_db_common::init::init_genesis;
 use reth_ethereum_primitives::{Block, BlockBody, Receipt, Transaction, TransactionSigned};
-use reth_evm::{ConfigureEvm, execute::Executor};
+use reth_evm::{ConfigureEvm, database::StateProviderDatabase, execute::Executor};
 use reth_evm_ethereum::EthEvmConfig;
 use reth_node_api::{NodePrimitives, NodeTypesWithDB};
 use reth_primitives_traits::{AlloyBlockHeader, Block as _, RecoveredBlock};
@@ -25,7 +25,6 @@ use reth_provider::{
     ProviderFactory, StateProvider, StateRootProvider, StorageSettingsCache,
     providers::ProviderNodeTypes, test_utils::create_test_provider_factory_with_chain_spec,
 };
-use reth_revm::database::StateProviderDatabase;
 use secp256k1::{Keypair, Secp256k1, SecretKey};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -416,16 +415,14 @@ pub(crate) mod destroyed_accounts {
     };
     use alloy_eips::{BlockNumHash, NumHash};
     use alloy_primitives::{Address, B256, U256, keccak256};
+    use evm2::evm::AccountInfo;
     use reth_db::DatabaseError;
     use reth_provider::{ProviderError, ProviderResult};
-    use reth_revm::{
-        db::{AccountStatus, BundleAccount, BundleState, states::StorageSlot},
-        state::AccountInfo,
-    };
     use reth_trie::{
         HashedPostState, HashedStorage,
         hashed_cursor::{HashedCursor, HashedStorageCursor},
     };
+    use reth_trie_common::bundle_state::{AccountStatus, BundleAccount, BundleState, StorageSlot};
 
     /// Hashed storage key of the plain slot `slot`.
     pub(crate) fn hashed_slot(slot: u64) -> B256 {

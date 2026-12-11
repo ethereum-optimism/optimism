@@ -1,8 +1,6 @@
-pub use alloy_op_evm::{
-    spec as revm_spec, spec_by_timestamp_after_bedrock as revm_spec_by_timestamp_after_bedrock,
-};
+use alloy_primitives::{Address, B256, Bytes};
 use op_alloy_rpc_types_engine::OpFlashblockPayloadBase;
-use revm::primitives::{Address, B256, Bytes};
+pub use op_evm2::env::spec_by_timestamp_after_bedrock;
 
 /// Context relevant for execution of a next block w.r.t OP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +23,7 @@ pub struct OpNextBlockEnvAttributes {
 impl<H: alloy_consensus::BlockHeader> reth_rpc_eth_api::helpers::pending_block::BuildPendingEnv<H>
     for OpNextBlockEnvAttributes
 {
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c
     /// `reth_rpc_eth_api::helpers::pending_block::NextBlockEnvAttributes::build_pending_env`
     ///
     /// Copies upstream pending-environment defaults for the OP attribute type, except that

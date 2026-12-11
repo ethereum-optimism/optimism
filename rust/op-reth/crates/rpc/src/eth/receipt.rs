@@ -6,7 +6,7 @@ use alloy_eips::eip2718::Encodable2718;
 use alloy_rpc_types_eth::{Log, TransactionReceipt};
 use op_alloy_consensus::{OpReceipt, OpTransaction, parse_post_exec_payload_from_transactions};
 use op_alloy_rpc_types::{L1BlockInfo, OpTransactionReceipt, OpTransactionReceiptFields};
-use op_revm::tx_da_footprint;
+use op_evm2::transaction::tx_da_footprint;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
 use reth_node_api::NodePrimitives;
 use reth_optimism_evm::RethL1BlockInfo;
@@ -106,11 +106,6 @@ where
         .map(|parsed| parsed.payload);
 
         for input in inputs {
-            // We must clear this cache as different L2 transactions can have different
-            // L1 costs. A potential improvement here is to only clear the cache if the
-            // new transaction input has changed, since otherwise the L1 cost wouldn't.
-            l1_block_info.clear_tx_l1_cost();
-
             let op_gas_refund = post_exec_payload
                 .as_ref()
                 .and_then(|payload| payload.gas_refund_for_idx(input.meta.index));
@@ -189,12 +184,12 @@ impl OpReceiptFieldsBuilder {
         }
     }
 
-    /// Applies [`L1BlockInfo`](op_revm::L1BlockInfo).
+    /// Applies [`L1BlockInfo`](op_evm2::L1BlockInfo).
     pub fn l1_block_info<T: Encodable2718 + OpTransaction>(
         mut self,
         chain_spec: &impl OpHardforks,
         tx: &T,
-        l1_block_info: &mut op_revm::L1BlockInfo,
+        l1_block_info: &mut op_evm2::L1BlockInfo,
     ) -> Result<Self, OpEthApiError> {
         let timestamp = self.block_timestamp;
 
@@ -322,7 +317,7 @@ impl OpReceiptBuilder {
     pub fn new<N>(
         chain_spec: &impl OpHardforks,
         input: ConvertReceiptInput<'_, N>,
-        l1_block_info: &mut op_revm::L1BlockInfo,
+        l1_block_info: &mut op_evm2::L1BlockInfo,
         op_gas_refund: Option<u64>,
     ) -> Result<Self, OpEthApiError>
     where

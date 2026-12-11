@@ -1,7 +1,9 @@
 # Upstream assumptions the OP Stack breaks
 
 The precondition question, and the places where the OP Stack breaks an assumption upstream
-reth and revm rely on. Both the reth update procedure
+reth, evm2 and revm rely on. op-reth executes on evm2 through `rust/op-evm2`; kona executes
+on revm through `rust/op-revm` and `rust/alloy-op-evm`. Each precondition below names the site
+in both engines. Both the reth update procedure
 ([UPDATING-RETH](UPDATING-RETH.md), step 7) and its review
 ([`docs/ai/reth-update-review.md`](../docs/ai/reth-update-review.md)) use it.
 
@@ -24,7 +26,10 @@ Each one encodes an assumption. Name the assumption, then check it against the l
 
 ## Where OP breaks upstream preconditions
 
-**1. Deposit transactions skip `validate_env` entirely.**
+**1. Deposit transactions skip the Ethereum transaction checks.**
+On evm2, a deposit has its own handler: `deposit::prepare` (`rust/op-evm2/src/handler/deposit.rs`)
+mirrors evm2's `prepare_with_hooks` and keeps only intrinsic and floor gas, the sender warm-up
+and nonce bump, and the base account warm-up. On revm,
 `OpHandler::validate_env` (`rust/op-revm/src/handler.rs`) returns `Ok(())` for
 `DEPOSIT_TRANSACTION_TYPE` before reaching `validation::validate_env`, because deposits
 are pre-verified on L1 (
@@ -44,32 +49,40 @@ checked for:
 - the EIP-3860 initcode size limit
 - `nonce == u64::MAX`
 
-**Asymmetry worth knowing:** `OpHandler` does *not* override `validate_initial_tx_gas`, so
+**Asymmetry worth knowing:** neither engine skips the intrinsic gas checks of a deposit: on revm
+`OpHandler` does *not* override `validate_initial_tx_gas`, so
 deposits still get the intrinsic-gas, EIP-7623 floor and EIP-8037 regular-gas checks. Skipping
 `validate_env` is not the same as skipping validation — check which one a given upstream
 assumption is enforced by. The cap does not bind a deposit's *execution* either:
 `OpHandler::tx_gas` splits a deposit's gas limit with the cap lifted, so the whole limit is
 regular gas and the EIP-8037 reservoir is empty.
 
-**2. Deposits take a separate `validate_against_state_and_deduct_caller` branch.**
-Same file. Relative to the upstream body, the deposit arm skips
+**2. Deposits take a separate sender validation.**
+On evm2, `deposit::prepare` runs none of the Ethereum sender checks. On revm, the deposit arm
+of `validate_against_state_and_deduct_caller` (`rust/op-revm/src/handler.rs`) skips
 `validate_account_nonce_and_code_with_components` (so no EIP-3607 caller-has-code
 rejection and no nonce-match check) and skips `ensure_enough_balance` (so no
 `LackOfFundForMaxFee`; the balance update saturates instead). It additionally credits
 `tx.mint()`.
 
-**3. A failed deposit is not an excluded transaction.** `OpHandler::catch_error` routes
-deposit failures to `catch_error_failed_deposit`, which reverts to the first checkpoint,
-still bumps the nonce, still persists the mint, and reports `OpHaltReason::FailedDeposit`.
+**3. A failed deposit is not an excluded transaction.** On evm2, the deposit handler
+(`rust/op-evm2/src/handler/deposit.rs`) rolls the state back to its checkpoint before the
+mint, then bumps the nonce, persists the mint and reports a failed deposit. On revm,
+`OpHandler::catch_error` routes deposit failures to `catch_error_failed_deposit`, which reverts
+to the first checkpoint, still bumps the nonce, still persists the mint, and reports
+`OpHaltReason::FailedDeposit`.
 Upstream logic that assumes "invalid transaction ⇒ no state change / not in the block"
 does not hold.
 
 **4. Pre-Regolith deposits skip the block-gas admission check.**
-`validate_block_gas` in `rust/alloy-op-evm/src/block/mod.rs` returns early for them.
+`OpBlockExecutor::execute_transaction_without_commit` in `rust/op-evm2/src/block/mod.rs` does not
+check them, and `validate_block_gas` in `rust/alloy-op-evm/src/block/mod.rs` returns early for
+them.
 
-**5. The post-exec transaction type (`0x7D`) never reaches revm.**
-`OpBlockExecutor::execute_transaction_without_commit` synthesises its result and returns
-before `evm.transact`. Upstream invariants of the form "every transaction in a block was
+**5. The post-exec transaction type (`0x7D`) never reaches the EVM.**
+`OpBlockExecutor::execute_transaction_without_commit` (`rust/op-evm2/src/block/mod.rs` and
+`rust/alloy-op-evm/src/block/mod.rs`) synthesises its result and returns before the EVM
+executes it. Upstream invariants of the form "every transaction in a block was
 executed" do not hold.
 
 **6. A per-account storage root is consensus.**
@@ -87,18 +100,29 @@ persistence threshold, a nonzero `num_state_masking_blocks`, and enough blocks t
 persistence. `with_persistence_threshold(0)` turns masking off, and under the default
 threshold a short test never persists at all.
 
+**7. The Ethereum spec and the block environment do not determine OP execution.**
+Upstream precondition: reth reuses a transaction result from prewarming when
+`ConfigureEvm::reuses_prewarm_results` allows it, because on Ethereum the spec and the block
+environment fix the outcome of a transaction. OP execution also depends on the `L1Block` fee
+parameters, the operator fee and the post-exec refunds of the block, which a prewarm result does
+not capture. The precondition holds for op-reth only while `OpEvmConfig` returns `false` there
+(`rust/op-reth/crates/evm/src/lib.rs`) and `--engine.prewarm-reuse` stays denied (`DENIED_ARGS`
+in `rust/op-reth/crates/cli/src/lib.rs`). Any upstream change that reuses execution results
+under another switch needs the same check.
+
 ## How to check one
 
 For preconditions 1–5:
 
 1. From the upstream diff, name the assumption in one sentence
    ("this branch was unreachable because L1 rejects `gas_limit > cap` pre-execution").
-2. Find where upstream *enforces* it — usually a `return Err(...)` in
-   `revm-handler/src/validation.rs` or `pre_execution.rs`. Read that function at the new
-   version rather than trusting the list above.
+2. Find where upstream *enforces* it — usually a `return Err(...)` in evm2's
+   `evm2::ethereum` handler steps, or in `revm-handler/src/validation.rs` or
+   `pre_execution.rs`. Read that function at the new version rather than trusting the list
+   above.
 3. Trace whether an OP transaction can reach the changed code without passing that check:
-   grep `rust/op-revm/src/handler.rs` for the enforcing function and for
-   `DEPOSIT_TRANSACTION_TYPE`.
+   grep `rust/op-evm2/src/handler/` and `rust/op-revm/src/handler.rs` for the enforcing
+   function and for the deposit type.
 4. If it can, treat the change as consensus-affecting regardless of how upstream labelled
    it. It needs a test, red against a deliberately-broken variant and green against the
    real code ([UPDATING-RETH](UPDATING-RETH.md), Procedure step 7).

@@ -9,7 +9,7 @@ use metrics::{Label, gauge};
 use reth_db::Database;
 use tracing::error;
 
-/// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+/// UPSTREAM-MIRROR(copy): reth@rev:28a437c
 /// `reth_db::database_metrics::DatabaseMetrics`
 ///
 /// Mirrors the implementation for `DatabaseEnv`, which hard-codes reth's own table names.

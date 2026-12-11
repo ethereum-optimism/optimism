@@ -60,7 +60,7 @@ impl OpPendingEnvBuilder {
 
     /// Returns the chain's alloy-chains block time hint in whole seconds.
     ///
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1 `reth_rpc_eth_types::simulate::sanitize_chain`
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c `reth_rpc_eth_types::simulate::sanitize_chain`
     ///
     /// Rounds up as upstream's `eth_simulateV1` derives its timestamp increment.
     fn hint_block_time(chain: Chain) -> Option<u64> {
@@ -179,7 +179,7 @@ where
         self.inner.eth_api.pending_block_kind()
     }
 
-    /// UPSTREAM-MIRROR(override): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(override): reth@rev:28a437c
     /// `reth_rpc_eth_api::helpers::pending_block::LoadPendingBlock::local_pending_state`
     ///
     /// Serves the flashblock pending state instead of the pool-built one. Keep upstream's blocking
@@ -237,7 +237,11 @@ mod tests {
     use alloy_consensus::Header;
     use alloy_primitives::{Address, B256, U256};
     use alloy_rpc_types_eth::BlockOverrides;
-    use op_revm::OpSpecId;
+    use evm2::{
+        block::bundle_state::{AccountStatus, BundleState},
+        evm::AccountInfo,
+    };
+    use op_evm2::OpSpecId;
     use reth_chain_state::ExecutedBlock;
     use reth_chainspec::{Chain, EthChainSpec, ForkCondition, MAINNET, NamedChain};
     use reth_db_common::init::init_genesis;
@@ -245,7 +249,7 @@ mod tests {
     use reth_evm::ConfigureEvm;
     use reth_execution_types::BlockExecutionOutput;
     use reth_optimism_chainspec::OP_MAINNET;
-    use reth_optimism_evm::{OpEvmConfig, revm_spec_by_timestamp_after_bedrock};
+    use reth_optimism_evm::{OpEvmConfig, spec_by_timestamp_after_bedrock};
     use reth_optimism_flashblocks::PendingFlashBlock;
     use reth_optimism_forks::{OpHardfork, OpHardforks};
     use reth_optimism_primitives::OpPrimitives;
@@ -254,10 +258,6 @@ mod tests {
     use reth_rpc_eth_types::PendingBlock;
     use reth_storage_api::{AccountReader, StateProvider, StateProviderFactory};
     use reth_trie::{HashedPostState, KeccakKeyHasher, SortedTrieData};
-    use revm::{
-        database::{AccountStatus, BundleState},
-        state::AccountInfo,
-    };
     use rstest::rstest;
     use std::{sync::Arc, time::Instant};
 
@@ -313,11 +313,8 @@ mod tests {
         let timestamp = attributes.timestamp;
 
         let evm_env = evm_config.next_evm_env(parent.header(), &attributes).unwrap();
-        assert_eq!(
-            evm_env.cfg_env.spec,
-            revm_spec_by_timestamp_after_bedrock(&chain_spec, jovian - 1)
-        );
-        assert_ne!(evm_env.cfg_env.spec, OpSpecId::JOVIAN);
+        assert_eq!(evm_env.spec(), spec_by_timestamp_after_bedrock(&chain_spec, jovian - 1));
+        assert_ne!(evm_env.spec(), OpSpecId::JOVIAN);
 
         let ctx = evm_config.context_for_next_block(&parent, attributes).unwrap();
         assert!(!ctx.no_user_tx_activation_block);

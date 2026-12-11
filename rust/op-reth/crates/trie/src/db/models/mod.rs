@@ -5,6 +5,9 @@
 //! database interactions and defines the necessary tables and models for storing trie branches,
 //! accounts, and storage leaves.
 
+#[macro_use]
+mod tables_macro;
+
 mod block;
 pub use block::*;
 mod storage;
@@ -20,13 +23,12 @@ use alloy_primitives::{B256, BlockNumber};
 use reth_db::{
     BlockNumberList, TableSet, TableType, TableViewer,
     table::{DupSort, TableInfo},
-    tables,
 };
 use reth_primitives_traits::{Account, StorageEntry};
 use reth_trie_common::{BranchNodeCompact, StorageTrieEntry, StoredNibbles, StoredNibblesSubKey};
 use std::fmt;
 
-tables! {
+proofs_tables! {
     // The proofs schema uses the 3-table-per-data-type pattern. Table names retain their `V2`
     // prefix for compatibility with existing proofs databases.
     //

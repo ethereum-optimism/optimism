@@ -4,18 +4,19 @@ use alloy_consensus::{
     proofs,
 };
 use alloy_eips::{eip7685::EMPTY_REQUESTS_HASH, merge::BEACON_NONCE};
-use alloy_evm::block::BlockExecutorFactory;
-use alloy_op_evm::OpBlockExecutionCtx;
-use alloy_primitives::Bloom;
-use reth_evm::execute::{BlockAssembler, BlockAssemblerInput};
-use reth_execution_errors::BlockExecutionError;
+use alloy_primitives::{B256, Bloom};
+use reth_evm::{
+    BlockExecutionError, EvmEnv,
+    execute::{BlockAssembler, BlockAssemblerInput, BlockExecutorFactory},
+};
 use reth_execution_types::BlockExecutionResult;
 use reth_optimism_chainspec::OpChainSpec;
 use reth_optimism_consensus::{calculate_receipt_root_optimism, isthmus};
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_primitives::OpReceipt;
 use reth_primitives_traits::SignedTransaction;
-use revm::context::Block as _;
+
+use crate::OpBlockExecutionCtx;
 
 /// Block builder for Optimism.
 #[derive(Debug, Clone)]
@@ -29,7 +30,7 @@ impl OpBlockAssembler {
         Self { chain_spec }
     }
 
-    /// UPSTREAM-MIRROR(copy): reth@op-v2.8.1-1
+    /// UPSTREAM-MIRROR(copy): reth@rev:28a437c
     /// `reth_evm_ethereum::EthBlockAssembler::assemble_block`
     ///
     /// Copies upstream block assembly with OP receipt roots, withdrawals, and DA fields.
@@ -39,7 +40,7 @@ impl OpBlockAssembler {
                 ExecutionCtx<'a>: Into<OpBlockExecutionCtx>,
                 Transaction: SignedTransaction,
                 Receipt = OpReceipt,
-            >,
+            > + 'static,
         H,
     >(
         &self,
@@ -50,14 +51,15 @@ impl OpBlockAssembler {
             execution_ctx: ctx,
             transactions,
             output: BlockExecutionResult { receipts, gas_used, blob_gas_used, requests: _ },
-            bundle_state,
+            execution_state,
             state_root,
             state_provider,
             ..
         } = input;
         let ctx = ctx.into();
+        let block = evm_env.block_env();
 
-        let timestamp = evm_env.block_env.timestamp().saturating_to();
+        let timestamp = block.timestamp.saturating_to();
 
         let transactions_root = proofs::calculate_transaction_root(&transactions);
         // Reuse the receipt blooms for the block bloom instead of hashing every log twice.
@@ -77,7 +79,7 @@ impl OpBlockAssembler {
             // withdrawals root field in block header is used for storage root of L2 predeploy
             // `l2tol1-message-passer`
             Some(
-                isthmus::withdrawals_root(bundle_state, state_provider)
+                isthmus::withdrawals_root(execution_state, state_provider)
                     .map_err(BlockExecutionError::other)?,
             )
         } else if self.chain_spec.is_canyon_active_at_timestamp(timestamp) {
@@ -100,19 +102,19 @@ impl OpBlockAssembler {
         let header = Header {
             parent_hash: ctx.parent_hash,
             ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: evm_env.block_env.beneficiary(),
+            beneficiary: block.beneficiary,
             state_root,
             transactions_root,
             receipts_root,
             withdrawals_root,
             logs_bloom,
             timestamp,
-            mix_hash: evm_env.block_env.prevrandao().unwrap_or_default(),
+            mix_hash: B256::from(block.prevrandao),
             nonce: BEACON_NONCE.into(),
-            base_fee_per_gas: Some(evm_env.block_env.basefee()),
-            number: evm_env.block_env.number().saturating_to(),
-            gas_limit: evm_env.block_env.gas_limit(),
-            difficulty: evm_env.block_env.difficulty(),
+            base_fee_per_gas: Some(block.basefee.saturating_to()),
+            number: block.number.saturating_to(),
+            gas_limit: block.gas_limit.saturating_to(),
+            difficulty: block.difficulty,
             gas_used: *gas_used,
             extra_data: ctx.extra_data,
             parent_beacon_block_root: ctx.parent_beacon_block_root,
@@ -143,7 +145,7 @@ where
             ExecutionCtx<'a> = OpBlockExecutionCtx,
             Transaction: SignedTransaction,
             Receipt = OpReceipt,
-        >,
+        > + 'static,
 {
     type Block = Block<F::Transaction>;
 

@@ -8,7 +8,7 @@ Stack carries on top of upstream Ethereum execution.
 
 - **op-reth** is the primary execution-layer implementation. It lives in the monorepo at
   `rust/op-reth`, built on [reth](https://github.com/paradigmxyz/reth) with OP Stack
-  extensions (deposit transactions, L1 fee model, OP hardforks).
+  extensions (deposit transactions, L1 fee model, OP hardforks). It executes on op-evm2.
 - **kona-client** carries its own execution path for fault proofs (and future zk proofs).
   It does **not** embed op-reth: the proof program executes blocks via `op-revm` and
   `op-alloy` directly through `kona-executor` (`rust/kona/crates/proof/executor`), keeping the
@@ -24,11 +24,18 @@ Stack carries on top of upstream Ethereum execution.
 - **op-revm** (`rust/op-revm`) executes a single transaction on revm: deposits, the L1 and
   operator fees, the OP precompile set and the fork-to-L1-spec mapping.
 - **alloy-op-evm** (`rust/alloy-op-evm`) executes a block on op-revm: system calls, the DA
-  footprint, post-exec refunds and receipts. op-reth and kona-executor build on these two.
+  footprint, post-exec refunds and receipts. kona-executor builds on these two.
 - **op-evm2** (`rust/op-evm2`) implements both levels on the
   [evm2](https://github.com/alloy-rs/evm2) engine: transaction handlers in `src/handler/`,
   precompiles in `src/precompiles.rs`, fees in `src/l1block.rs` and the block executor in
   `src/block/`. Its tests check it against op-revm and alloy-op-evm.
+- **reth-optimism-evm** (`rust/op-reth/crates/evm`) adapts op-evm2 to reth: `OpEvmConfig`
+  implements reth's `ConfigureEvm`, and its `OpBlockExecutor` forwards reth's `BlockExecutor`
+  to op-evm2's. Every transaction it hands to op-evm2 carries its EIP-2718 encoding, from which
+  the L1 data fee, the operator fee and the DA footprint are computed; only simulated calls
+  (`eth_call`, `eth_estimateGas`) run without one and so pay neither fee. A storage error is
+  fatal for evm2 (reth's `ProviderError` keeps `Database::is_fatal`'s default), so it fails the
+  block as an internal error and never marks a transaction or block invalid.
 
 An execution rule lives in both op-evm2 and the op-revm / alloy-op-evm pair, so a change to one
 side needs the same change on the other. The required `rust-op-evm2-parity` check fails a PR that

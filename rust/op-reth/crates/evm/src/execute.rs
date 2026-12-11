@@ -8,68 +8,66 @@ mod tests {
     use crate::OpEvmConfig;
     use alloc::sync::Arc;
     use alloy_consensus::{Block, BlockBody, Eip658Value, Header, SignableTransaction, TxEip1559};
-    use alloy_primitives::{Address, Signature, StorageKey, StorageValue, U256, address, b256};
+    use alloy_primitives::{Address, Signature, U256, address, b256};
+    use evm2::evm::{AccountInfo, InMemoryDB};
     use op_alloy_consensus::TxDeposit;
-    use op_revm::constants::L1_BLOCK_CONTRACT;
+    use op_evm2::constants::L1_BLOCK_CONTRACT;
     use reth_chainspec::MIN_TRANSACTION_GAS;
     use reth_evm::execute::{BasicBlockExecutor, BlockExecutionOutput, Executor};
     use reth_optimism_chainspec::{OP_DEV, OpChainSpec, OpChainSpecBuilder};
     use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
-    use reth_primitives_traits::{Account, RecoveredBlock};
-    use reth_revm::{database::StateProviderDatabase, test_utils::StateProviderTest};
-    use reth_storage_api::StateProvider;
-    use std::{collections::HashMap, str::FromStr};
+    use reth_primitives_traits::RecoveredBlock;
+    use std::str::FromStr;
 
-    fn create_op_state_provider() -> StateProviderTest {
-        let mut db = StateProviderTest::default();
+    fn create_op_state_provider() -> InMemoryDB {
+        let mut db = InMemoryDB::default();
 
-        let l1_block_contract_account =
-            Account { balance: U256::ZERO, bytecode_hash: None, nonce: 1 };
-
-        let mut l1_block_storage = HashMap::default();
-        // base fee
-        l1_block_storage.insert(StorageKey::with_last_byte(1), StorageValue::from(1000000000));
-        // l1 fee overhead
-        l1_block_storage.insert(StorageKey::with_last_byte(5), StorageValue::from(188));
-        // l1 fee scalar
-        l1_block_storage.insert(StorageKey::with_last_byte(6), StorageValue::from(684000));
-        // l1 free scalars post ecotone
-        l1_block_storage.insert(
-            StorageKey::with_last_byte(3),
-            StorageValue::from_str(
-                "0x0000000000000000000000000000000000001db0000d27300000000000000005",
-            )
-            .unwrap(),
+        db.insert_account_info(
+            &L1_BLOCK_CONTRACT,
+            AccountInfo { balance: U256::ZERO, nonce: 1, ..AccountInfo::empty() },
         );
 
-        db.insert_account(L1_BLOCK_CONTRACT, l1_block_contract_account, None, l1_block_storage);
+        for (slot, value) in [
+            // base fee
+            (1, U256::from(1000000000)),
+            // l1 fee overhead
+            (5, U256::from(188)),
+            // l1 fee scalar
+            (6, U256::from(684000)),
+            // l1 fee scalars post ecotone
+            (
+                3,
+                U256::from_str(
+                    "0x0000000000000000000000000000000000001db0000d27300000000000000005",
+                )
+                .unwrap(),
+            ),
+        ] {
+            db.insert_account_storage(&L1_BLOCK_CONTRACT, &U256::from(slot), &value);
+        }
 
         db
+    }
+
+    fn insert_account(db: &mut InMemoryDB, address: Address, balance: U256) {
+        db.insert_account_info(&address, AccountInfo { balance, ..AccountInfo::empty() });
     }
 
     fn evm_config(chain_spec: Arc<OpChainSpec>) -> OpEvmConfig {
         OpEvmConfig::optimism(chain_spec)
     }
 
-    /// Build a single-block executor for `chain_spec`, preload the L1 block contract, and execute
-    /// `transactions` (with their recovered `senders`) against `db`.
+    /// Executes `transactions` (with their recovered `senders`) in a block with `header` on
+    /// `db`.
     fn execute_block(
         chain_spec: Arc<OpChainSpec>,
-        db: &StateProviderTest,
+        db: &InMemoryDB,
         header: Header,
         transactions: Vec<OpTransactionSigned>,
         senders: Vec<Address>,
     ) -> BlockExecutionOutput<OpReceipt> {
         let provider = evm_config(chain_spec);
-        let mut executor = BasicBlockExecutor::new(
-            provider,
-            StateProviderDatabase::new(db.into_evm_state_provider()),
-        );
-
-        // make sure the L1 block contract state is preloaded.
-        executor.with_state_mut(|state| {
-            state.load_cache_account(L1_BLOCK_CONTRACT).unwrap();
-        });
+        let executor = BasicBlockExecutor::new(provider, db.clone());
 
         executor
             .execute(&RecoveredBlock::new_unhashed(
@@ -95,8 +93,7 @@ mod tests {
         let mut db = create_op_state_provider();
 
         let addr = Address::ZERO;
-        let account = Account { balance: U256::MAX, ..Account::default() };
-        db.insert_account(addr, account, None, HashMap::default());
+        insert_account(&mut db, addr, U256::MAX);
 
         let chain_spec =
             Arc::new(OpChainSpecBuilder::optimism_mainnet().regolith_activated().build());
@@ -152,9 +149,7 @@ mod tests {
 
         let mut db = create_op_state_provider();
         let addr = Address::ZERO;
-        let account = Account { balance: U256::MAX, ..Account::default() };
-
-        db.insert_account(addr, account, None, HashMap::default());
+        insert_account(&mut db, addr, U256::MAX);
 
         let chain_spec =
             Arc::new(OpChainSpecBuilder::optimism_mainnet().canyon_activated().build());
@@ -215,12 +210,10 @@ mod tests {
 
         // Add sender account with balance from OP_DEV genesis (1,000,000 ETH)
         let sender_balance = U256::from_str("0xD3C21BCECCEDA1000000").unwrap();
-        let sender_account = Account { balance: sender_balance, nonce: 0, bytecode_hash: None };
-        db.insert_account(sender, sender_account, None, HashMap::default());
+        insert_account(&mut db, sender, sender_balance);
 
         // Add recipient account with zero balance so the post-state assertion is exact
-        let recipient_account = Account { balance: U256::ZERO, nonce: 0, bytecode_hash: None };
-        db.insert_account(recipient, recipient_account, None, HashMap::default());
+        insert_account(&mut db, recipient, U256::ZERO);
 
         // Create EIP-1559 transfer transaction
         let transfer_value = U256::from(1_000_000_000_000_000_000u128); // 1 ETH

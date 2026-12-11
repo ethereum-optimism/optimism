@@ -138,6 +138,13 @@ pub enum OpProofsStorageError {
          cleanly, then re-run initialization."
     )]
     InitializeSourceStateTrieUnwindPending,
+    /// reth's pipeline unwind was interrupted, so its stage checkpoints may describe different
+    /// versions of the state.
+    #[error(
+        "reth database is in the middle of an interrupted pipeline unwind. Start `op-reth node` \
+         on this datadir so it completes the unwind, stop it cleanly, then re-run initialization."
+    )]
+    InitializeSourcePipelineUnwindPending,
     /// The snapshot has never been initialized — no init job has run yet.
     #[error("Snapshot is not initialized")]
     SnapshotNotInitialized,

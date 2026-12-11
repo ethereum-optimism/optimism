@@ -29,13 +29,14 @@ pub use receipt::{OpReceiptBuilder, OpReceiptFieldsBuilder};
 use reqwest::Url;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec, EthereumHardforks, Hardforks};
 use reth_node_api::{FullNodeComponents, FullNodeTypes, HeaderTy, NodeTypes};
-use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx};
+use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx, RpcNodeCoreFor};
 use reth_optimism_evm::ConfigurePostExecEvm;
 use reth_optimism_flashblocks::{
     FlashBlock, FlashBlockBuildInfo, FlashBlockCompleteSequence, FlashBlockCompleteSequenceRx,
     FlashBlockConsensusClient, FlashBlockRx, FlashBlockService, FlashblockCachedReceipt,
     FlashblocksListeners, PendingBlockRx, PendingFlashBlock, WsFlashBlockStream,
 };
+use reth_optimism_primitives::OpTransactionSigned;
 use reth_primitives_traits::{NodePrimitives, SealedHeader};
 use reth_rpc::eth::core::EthApiInner;
 use reth_rpc_eth_api::{
@@ -612,6 +613,7 @@ where
             >,
             Types: NodeTypes<
                 ChainSpec: Hardforks + EthereumHardforks,
+                Primitives: NodePrimitives<SignedTx = OpTransactionSigned, Receipt = OpReceipt>,
                 Payload: reth_node_api::PayloadTypes<
                     ExecutionData: for<'a> TryFrom<
                         &'a FlashBlockCompleteSequence,
@@ -622,9 +624,10 @@ where
         >,
     OpRpcConvert<N>: RpcConvert<Network = Optimism>,
     <<N::Types as NodeTypes>::Primitives as NodePrimitives>::Receipt: FlashblockCachedReceipt,
-    OpEthApi<N, OpRpcConvert<N>>: FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
+    OpEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>:
+        FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
 {
-    type EthApi = OpEthApi<N, OpRpcConvert<N>>;
+    type EthApi = OpEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>;
 
     async fn build_eth_api(self, ctx: EthApiCtx<'_, N>) -> eyre::Result<Self::EthApi> {
         let Self {

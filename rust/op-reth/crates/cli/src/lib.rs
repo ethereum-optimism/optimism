@@ -94,6 +94,18 @@ const DENIED_ARGS: &[(&str, &str, &str)] = &[
     ("node", "cpu_cores", CPU_CORES_UNSUPPORTED_HELP),
     ("node", "prewarm_reuse", PREWARM_REUSE_NO_EFFECT_HELP),
     ("node", "lazy_kzg_settings", LAZY_KZG_SETTINGS_NO_EFFECT_HELP),
+    // The JIT args, which `node` and `re-execute` take. Most ids are bare field names, which
+    // another upstream arg may reuse: the CLI snapshot shows any arg they hide by accident.
+    (ANY_SUBCOMMAND, "jit.enabled", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "hot_threshold", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "worker_count", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "channel_capacity", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "max_pending_jobs", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "max_bytecode_len", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "code_cache_bytes", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "idle_evict_duration", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "debug", JIT_UNSUPPORTED_HELP),
+    (ANY_SUBCOMMAND, "blocking", JIT_UNSUPPORTED_HELP),
 ];
 
 /// `DENIED_ARGS` subcommand wildcard.
@@ -154,6 +166,9 @@ const PREWARM_REUSE_NO_EFFECT_HELP: &str = "--engine.prewarm-reuse has no effect
 
 /// Startup error for `--debug.lazy-kzg-settings`: op-reth's pool never loads KZG settings eagerly.
 const LAZY_KZG_SETTINGS_NO_EFFECT_HELP: &str = "--debug.lazy-kzg-settings has no effect on op-reth.\n\nop-reth's transaction pool does not accept blob transactions, so it never loads the KZG\ntrusted setup on startup.";
+
+/// Startup error for the JIT options, which op-reth's EVM configuration does not read.
+const JIT_UNSUPPORTED_HELP: &str = "JIT options are not supported by op-reth.\n\nop-reth executes OP blocks without JIT compilation of EVM bytecode, so they would have no\neffect.";
 
 /// Argument id of upstream `--engine.num-state-masking-blocks`.
 ///
@@ -310,6 +325,13 @@ mod test {
                 &["op-reth", "node", "--debug.lazy-kzg-settings"],
                 "--debug.lazy-kzg-settings has no effect",
             ),
+            (&["op-reth", "node", "--jit"], "JIT options are not supported"),
+            (&["op-reth", "node", "--jit.hot-threshold", "2"], "JIT options are not supported"),
+            (&["op-reth", "node", "--jit.debug"], "JIT options are not supported"),
+            (
+                &["op-reth", "re-execute", "--jit.worker-count", "2"],
+                "JIT options are not supported",
+            ),
         ] {
             let err = Cli::<RollupArgs>::try_parse_with_denied_args_from(args).unwrap_err();
             assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{args:?}");
@@ -414,8 +436,11 @@ mod test {
             .expect("node subcommand")
             .render_long_help()
             .to_string();
+        // Other engine args' help mentions the flag, so look for its own entry.
         assert!(
-            !help.contains("--engine.num-state-masking-blocks"),
+            !help
+                .lines()
+                .any(|line| line.trim_start().starts_with("--engine.num-state-masking-blocks")),
             "state masking must be hidden from node help:\n{help}"
         );
         assert!(
