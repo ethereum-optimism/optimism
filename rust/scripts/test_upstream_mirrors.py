@@ -109,6 +109,44 @@ class WorkspaceParsingTests(unittest.TestCase):
             """))
             self.assertEqual(mirrors.locked_versions(lock), {"example": {"1.0.0"}})
 
+    def test_lockfile_git_revisions_leave_out_cratesio_and_reth(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "Cargo.lock"
+            commit = "66687c18b34d3bdbb899f5eb7605070615c03475"
+            lock.write_text(textwrap.dedent(f"""
+                [[package]]
+                name = "example"
+                version = "1.0.0"
+                source = "registry+https://github.com/rust-lang/crates.io-index"
+
+                [[package]]
+                name = "evm2"
+                version = "0.1.0"
+                source = "git+https://github.com/example/evm2?rev={commit}#{commit}"
+
+                [[package]]
+                name = "reth-evm"
+                version = "2.4.0"
+                source = "git+https://github.com/paradigmxyz/reth?tag=v2.4.0#{commit}"
+
+                [[package]]
+                name = "local"
+                version = "0.1.0"
+            """))
+            self.assertEqual(mirrors.locked_git_revisions(lock), {"evm2": {commit}})
+
+    def test_lockfile_git_source_requires_a_locked_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "Cargo.lock"
+            lock.write_text(textwrap.dedent("""
+                [[package]]
+                name = "evm2"
+                version = "0.1.0"
+                source = "git+https://github.com/example/evm2?rev=66687c1"
+            """))
+            with self.assertRaisesRegex(mirrors.ConfigError, "no locked commit"):
+                mirrors.locked_git_revisions(lock)
+
     def test_reth_pin_requires_one_consistent_source(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             manifest = Path(temp) / "Cargo.toml"
@@ -452,14 +490,40 @@ class ClassificationTests(unittest.TestCase):
     def mirror(version: str, *, crate: str = "revm-handler", kind: str = "override"):
         return mirrors.Mirror(kind, crate, version, "upstream::symbol", "src/file.rs", 10)
 
-    def classify(self, mirror, locked=None, requirements=None):
+    EVM2_COMMIT = "66687c18b34d3bdbb899f5eb7605070615c03475"
+
+    def classify(self, mirror, locked=None, requirements=None, git_revisions=None):
         mirrors.classify(
             [mirror],
             locked=locked or {"revm-handler": {"41.0.0"}},
             reth_info=self.RETH_INFO,
             requirements=requirements or {},
+            git_revisions=git_revisions or {"evm2": {self.EVM2_COMMIT}},
         )
         return mirror
+
+    def test_git_package_statuses(self) -> None:
+        for version, kind, status in (
+            ("rev:66687c1", "copy", "current"),
+            ("rev:aef8d3e", "copy", "stale"),
+            ("rev:aef8d3e", "port", "frozen"),
+            ("rev:66687c18", "copy", "malformed"),
+            ("0.1.0", "copy", "malformed"),
+            ("v0.1.0", "copy", "malformed"),
+        ):
+            with self.subTest(version=version, kind=kind):
+                mirror = self.mirror(version, crate="evm2", kind=kind)
+                self.assertEqual(self.classify(mirror).status, status)
+                if status in ("stale", "frozen"):
+                    self.assertEqual(mirror.pinned, "rev:66687c1")
+
+    def test_git_package_with_two_locked_commits_is_ambiguous(self) -> None:
+        mirror = self.mirror("rev:66687c1", crate="evm2")
+        revisions = {"evm2": {self.EVM2_COMMIT, "aef8d3e" + "0" * 33}}
+        self.assertEqual(self.classify(mirror, git_revisions=revisions).status, "ambiguous-version")
+
+    def test_rev_token_of_a_cratesio_crate_is_malformed(self) -> None:
+        self.assertEqual(self.classify(self.mirror("rev:66687c1")).status, "malformed")
 
     def test_invalid_cratesio_version_is_malformed(self) -> None:
         self.assertEqual(self.classify(self.mirror("banana")).status, "malformed")
@@ -702,6 +766,247 @@ class JustRecipeTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsInstance(json.loads(result.stdout), list)
+
+
+REV = "66687c18b34d3bdbb899f5eb7605070615c03475"
+OTHER_REV = "1" * 40
+UPSTREAM_URL = "https://github.com/alloy-rs/evm2"
+
+
+class Evm2PinTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def write(self, manifest: str, lock_sources: list[str] | None = None) -> None:
+        (self.root / "Cargo.toml").write_text(textwrap.dedent(manifest))
+        sources = lock_sources if lock_sources is not None else [
+            f"git+{UPSTREAM_URL}?rev={REV}#{REV}"
+        ]
+        (self.root / "Cargo.lock").write_text("".join(
+            textwrap.dedent(f"""
+                [[package]]
+                name = "evm2{'' if index == 0 else f'-{index}'}"
+                version = "0.1.0"
+                source = "{source}"
+            """)
+            for index, source in enumerate(sources)
+        ))
+
+    def pin(self, status: str = "ahead", repos: dict[str, str] | None = None):
+        repos = repos or {}
+
+        def repository(repo: str) -> tuple[str, str]:
+            return repos.get(repo, repo), "main"
+
+        with (
+            mock.patch.object(mirrors, "github_repository", side_effect=repository),
+            mock.patch.object(mirrors, "compare_status", return_value=status) as compare,
+        ):
+            rev = mirrors.evm2_pin(self.root / "Cargo.toml", [self.root / "Cargo.lock"])
+        compare.assert_called_once_with("alloy-rs/evm2", REV, "main")
+        return rev
+
+    def write_workspace_pin(self, rev: str = REV) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{rev}", default-features = false }}
+            alloy-primitives = "1.5"
+        """)
+
+    def test_rev_on_the_default_branch_passes(self) -> None:
+        self.write_workspace_pin()
+        self.assertEqual(self.pin("ahead"), REV)
+
+    def test_rev_identical_to_the_default_branch_passes(self) -> None:
+        self.write_workspace_pin()
+        self.assertEqual(self.pin("identical"), REV)
+
+    def test_rev_off_the_default_branch_fails(self) -> None:
+        # A fork-only commit compares as diverged or behind against upstream's default branch.
+        self.write_workspace_pin()
+        for status in ("diverged", "behind"):
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(mirrors.ConfigError, "not on main"):
+                    self.pin(status)
+
+    def test_unknown_commit_fails_closed(self) -> None:
+        self.write_workspace_pin()
+        with (
+            mock.patch.object(mirrors, "github_repository", return_value=("alloy-rs/evm2", "main")),
+            mock.patch.object(
+                mirrors, "compare_status", side_effect=mirrors.ConfigError("HTTP Error 404")
+            ),
+        ):
+            with self.assertRaisesRegex(mirrors.ConfigError, "404"):
+                mirrors.evm2_pin(self.root / "Cargo.toml", [self.root / "Cargo.lock"])
+
+    def test_short_rev_fails(self) -> None:
+        self.write_workspace_pin(REV[:7])
+        with self.assertRaisesRegex(mirrors.ConfigError, "full 40-hex"):
+            self.pin()
+
+    def test_tag_or_branch_fails(self) -> None:
+        for ref in ('tag = "v0.1.0"', 'branch = "main"', f'rev = "{REV}", branch = "main"'):
+            with self.subTest(ref=ref):
+                self.write(f"""
+                    [workspace.dependencies]
+                    evm2 = {{ git = "{UPSTREAM_URL}", {ref} }}
+                """)
+                with self.assertRaisesRegex(mirrors.ConfigError, "`rev` alone"):
+                    self.pin()
+
+    def test_registry_dependency_fails(self) -> None:
+        self.write("""
+            [workspace.dependencies]
+            evm2 = "0.1"
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "git dependency"):
+            self.pin()
+
+    def test_sibling_crates_must_pin_the_same_rev(self) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+            evm2-inspectors = {{ git = "{UPSTREAM_URL}", rev = "{OTHER_REV}" }}
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "different revs"):
+            self.pin()
+
+    def test_renamed_dependency_on_the_repository_is_checked(self) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            engine = {{ git = "{UPSTREAM_URL}.git", package = "evm2", rev = "{OTHER_REV}" }}
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "different revs"):
+            self.pin()
+
+    def test_patch_through_a_redirecting_repository_passes(self) -> None:
+        patch_url = "https://github.com/DaniPopes/evm2"
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+
+            [patch."{UPSTREAM_URL}"]
+            evm2 = {{ git = "{patch_url}", rev = "{REV}" }}
+        """, [f"git+{patch_url}?rev={REV}#{REV}"])
+        self.assertEqual(self.pin(repos={"DaniPopes/evm2": "alloy-rs/evm2"}), REV)
+
+    def test_patch_to_another_repository_fails(self) -> None:
+        patch_url = "https://github.com/someone/evm2"
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+
+            [patch."{UPSTREAM_URL}"]
+            evm2 = {{ git = "{patch_url}", rev = "{REV}" }}
+        """, [f"git+{patch_url}?rev={REV}#{REV}"])
+        with (
+            mock.patch.object(
+                mirrors, "github_repository", side_effect=lambda repo: (repo, "main")
+            ),
+            mock.patch.object(mirrors, "compare_status", return_value="ahead"),
+        ):
+            with self.assertRaisesRegex(mirrors.ConfigError, "someone/evm2 is someone/evm2"):
+                mirrors.evm2_pin(self.root / "Cargo.toml", [self.root / "Cargo.lock"])
+
+    def test_patch_with_a_path_fails(self) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+
+            [patch."{UPSTREAM_URL}"]
+            evm2 = {{ path = "../evm2/crates/evm2" }}
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "git dependency"):
+            self.pin()
+
+    def test_patch_with_another_rev_fails(self) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "{UPSTREAM_URL}", rev = "{REV}" }}
+
+            [patch."{UPSTREAM_URL}"]
+            evm2 = {{ git = "https://github.com/DaniPopes/evm2", rev = "{OTHER_REV}" }}
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "different revs"):
+            self.pin()
+
+    def test_non_github_source_fails(self) -> None:
+        self.write(f"""
+            [workspace.dependencies]
+            evm2 = {{ git = "https://gitlab.com/alloy-rs/evm2", rev = "{REV}" }}
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "only https://github.com"):
+            self.pin()
+
+    def test_every_locked_evm2_package_must_resolve_to_the_rev(self) -> None:
+        self.write_workspace_pin()
+        self.write(
+            (self.root / "Cargo.toml").read_text(),
+            [
+                f"git+{UPSTREAM_URL}?rev={REV}#{REV}",
+                f"git+{UPSTREAM_URL}?rev={OTHER_REV}#{OTHER_REV}",
+            ],
+        )
+        with self.assertRaisesRegex(mirrors.ConfigError, "commits other than the pinned rev"):
+            self.pin()
+
+    def test_a_locked_evm2_package_is_required(self) -> None:
+        self.write_workspace_pin()
+        (self.root / "Cargo.lock").write_text("")
+        with self.assertRaisesRegex(mirrors.ConfigError, "no evm2 git source"):
+            self.pin()
+
+    def test_missing_pin_fails(self) -> None:
+        self.write("""
+            [workspace.dependencies]
+            alloy-primitives = "1.5"
+        """)
+        with self.assertRaisesRegex(mirrors.ConfigError, "no evm2 git dependency"):
+            self.pin()
+
+    def test_repository_lookup_follows_the_api_and_fails_closed(self) -> None:
+        response = io.BytesIO(json.dumps(
+            {"full_name": "alloy-rs/evm2", "default_branch": "main"}
+        ).encode())
+        response.__enter__ = lambda self=response: self  # type: ignore[method-assign]
+        response.__exit__ = lambda *args: None  # type: ignore[method-assign]
+        with mock.patch.object(mirrors.urllib.request, "urlopen", return_value=response):
+            self.assertEqual(
+                mirrors.github_repository("DaniPopes/evm2"), ("alloy-rs/evm2", "main")
+            )
+        with (
+            mock.patch.object(
+                mirrors.urllib.request, "urlopen", side_effect=OSError("rate limited")
+            ) as urlopen,
+            mock.patch.object(mirrors.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(mirrors.ConfigError, "rate limited"):
+                mirrors.github_repository("alloy-rs/evm2")
+        self.assertEqual(urlopen.call_count, 3)
+
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_check_evm2_pin_cli(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.write_workspace_pin()
+        subprocess.run(["git", "-C", str(self.root), "add", "Cargo.lock"], check=True)
+        for status, code in (("ahead", 0), ("diverged", 1)):
+            with self.subTest(status=status):
+                with (
+                    mock.patch.object(mirrors, "RUST_ROOT", self.root),
+                    mock.patch.object(
+                        mirrors, "github_repository", return_value=("alloy-rs/evm2", "main")
+                    ),
+                    mock.patch.object(mirrors, "compare_status", return_value=status),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(mirrors.main(["--check-evm2-pin"]), code)
 
 
 if __name__ == "__main__":

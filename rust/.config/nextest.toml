@@ -46,3 +46,7 @@ slow-timeout = { period = "2m", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'test(=p2p_version::peers_negotiate_eth_71)'
 retries = 2
+
+# `just test-op-evm2-pure-rust`. A profile of its own writes its JUnit report to
+# `target/nextest/op-evm2-pure-rust/`, so it does not replace the workspace run's report.
+[profile.op-evm2-pure-rust]

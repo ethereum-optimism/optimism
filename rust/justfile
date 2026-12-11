@@ -99,11 +99,17 @@ build-lokahi-debug:
 
 # Run all outer-workspace tests. SP1 guests require generated vkeys and are tested by CI after
 # their ELFs are built.
-test: test-unit test-beacon-blob-stack test-docs test-custom-embeds
+test: test-unit test-op-evm2-pure-rust test-beacon-blob-stack test-docs test-custom-embeds
 
 # Run unit tests (excluding online tests)
 test-unit *args="-E '!test(test_online)'":
   cargo nextest run --workspace --all-features {{args}}
+
+# Run the op-evm2 tests with default features. The workspace's `--all-features` run swaps op-evm2's
+# default pure-Rust crypto backends, except BN254's, for native ones; this run tests the backends
+# that a no_std or proof build uses.
+test-op-evm2-pure-rust:
+  cargo nextest run --profile op-evm2-pure-rust --locked -p op-evm2
 
 # Exercise the production beacon blob parser without debug assertions on a bounded stack.
 test-beacon-blob-stack:
@@ -152,6 +158,22 @@ check-upstream-mirrors: test-upstream-mirrors
 # for draft PRs only.
 check-reth-tag-pin:
   scripts/upstream-mirrors.py --check-tag-pin
+
+# Fail unless every evm2 git dependency, `[patch]` entries included, pins one full `rev` of a
+# repository GitHub resolves to alloy-rs/evm2, every tracked Cargo.lock resolves evm2 to it, and
+# the commit is on the upstream default branch (asks the GitHub API).
+check-evm2-pin:
+  scripts/upstream-mirrors.py --check-evm2-pin
+
+# Run the tests of the op-evm2 parity check.
+test-op-evm2-parity:
+  python3 -m unittest scripts/test_check_op_evm2_parity.py
+
+# Fail if the branch changes rust/op-revm/src but not rust/op-evm2, unless a commit carries the
+# trailer `Op-Evm2-Parity: n/a (<reason>)`. Takes `--base <rev>` (default origin/develop), `--head
+# <rev>` and `--branch <ci-branch>`.
+check-op-evm2-parity *ARGS: test-op-evm2-parity
+  scripts/check-op-evm2-parity.py "$@"
 
 # Check formatting (requires nightly)
 fmt-check:
@@ -565,6 +587,9 @@ check-no-std:
     # alloy
     alloy-op-evm
     alloy-op-hardforks
+
+    # evm2
+    op-evm2
 
     # op-alloy
     op-alloy

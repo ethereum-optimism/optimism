@@ -1,0 +1,35 @@
+//! OP Stack transaction execution on [evm2](https://github.com/alloy-rs/evm2).
+//!
+//! The crate defines the OP EVM type family [`OpEvmTypes`]: the fork identifier [`OpSpecId`], the
+//! transaction type [`OpTx`], the transaction handlers of each fork ([`op_tx_registry`]), the
+//! precompiles of each fork ([`op_precompiles`]) and the L1 fee parameters [`L1BlockInfo`] that
+//! the EVM keeps in its extension state. [`op_evm`] builds an EVM from these parts.
+//!
+//! # Features
+//!
+//! - `std` (default): the standard library. Build with `default-features = false` for `no_std`.
+//! - The default crypto backends of the precompiles are pure Rust. The native backends of `evm2`
+//!   are opt-in, each under the feature of the same name: `secp256k1`, `blst`, `c-kzg`, `gmp` and
+//!   `p256-aws-lc-rs`, with `portable` for portable builds of `blst` and `c-kzg`. `native-crypto`
+//!   enables them all. BN254 always runs on the pure-Rust backend.
+#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
+extern crate alloc;
+
+pub mod constants;
+mod evm;
+pub mod handler;
+pub mod l1block;
+pub mod precompiles;
+pub mod result;
+pub mod spec;
+pub mod transaction;
+
+pub use evm::{OpEvm, OpEvmExt, OpEvmTypes, OpTxResult, OpVersion, op_evm};
+pub use handler::{PaymentOverflow, op_tx_registry};
+pub use l1block::L1BlockInfo;
+pub use precompiles::{OpPrecompileCache, op_precompile_map, op_precompiles};
+pub use result::{DepositFailure, OpTxResultExt};
+pub use spec::OpSpecId;
+pub use transaction::{AsOpTx, OpTx, OpTypedTx};

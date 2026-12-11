@@ -1,0 +1,82 @@
+[package]
+name = "op-evm2"
+description = "OP Stack transaction execution on evm2"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Depends on evm2 by git revision, which crates.io does not accept.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# evm2
+evm2.workspace = true
+
+# alloy
+alloy-consensus.workspace = true
+alloy-eips.workspace = true
+alloy-primitives.workspace = true
+
+# op-alloy
+op-alloy-consensus.workspace = true
+op-alloy-flz.workspace = true
+
+# misc
+once_cell = { workspace = true, features = ["alloc", "race"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+op-revm = { workspace = true, features = [
+	"std",
+	"optional_balance_check",
+	"optional_block_gas_limit",
+	"optional_eip3607",
+	"optional_fee_charge",
+	"optional_no_base_fee",
+] }
+# The reference precompiles run on the native crypto backends, and `bn` (substrate-bn) for
+# BN254, so that the default (pure-Rust) backends of `op-evm2` are compared against other
+# libraries. `--all-features` still compares the native backends of both sides on different
+# precompile code, and BN254 on arkworks, which op-evm2 always uses, against substrate-bn.
+revm = { workspace = true, features = [
+	"std",
+	"secp256k1",
+	"blst",
+	"c-kzg",
+	"gmp",
+	"bn",
+	"p256-aws-lc-rs",
+	"portable",
+] }
+proptest.workspace = true
+alloy-op-hardforks.workspace = true
+rstest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+
+[features]
+# The default crypto backends are the pure-Rust ones. The native backends below are opt-in.
+default = ["std"]
+std = [
+	"evm2/std",
+	"alloy-consensus/std",
+	"alloy-eips/std",
+	"alloy-primitives/std",
+	"op-alloy-consensus/std",
+	"once_cell/std",
+	"thiserror/std",
+]
+
+# Native crypto backends, see the features of the same name in `evm2`.
+secp256k1 = ["evm2/secp256k1"]
+blst = ["evm2/blst"]
+c-kzg = ["evm2/c-kzg"]
+gmp = ["evm2/gmp"]
+p256-aws-lc-rs = ["evm2/p256-aws-lc-rs"]
+portable = ["evm2/portable"]
+native-crypto = ["secp256k1", "blst", "c-kzg", "gmp", "p256-aws-lc-rs", "portable"]
