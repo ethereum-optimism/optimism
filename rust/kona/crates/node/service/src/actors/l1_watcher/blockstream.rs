@@ -64,13 +64,44 @@ mod tests {
 
     /// An L1 block at `number`, as `eth_getBlockByNumber` returns it.
     fn block(number: u64) -> alloy_rpc_types_eth::Block {
+        block_at(number, 0)
+    }
+
+    /// An L1 block at `number`; a different `timestamp` gives a different block at that height.
+    fn block_at(number: u64, timestamp: u64) -> alloy_rpc_types_eth::Block {
         alloy_rpc_types_eth::Block::new(
             alloy_rpc_types_eth::Header::new(alloy_consensus::Header {
                 number,
+                timestamp,
                 ..Default::default()
             }),
             alloy_rpc_types_eth::BlockTransactions::Hashes(Vec::new()),
         )
+    }
+
+    /// An L1 reorg can replace the block at a label with another at the same height, or with a
+    /// lower one. Both are changes the watcher must publish, so the stream yields them.
+    #[tokio::test(start_paused = true)]
+    async fn yields_same_height_and_lower_replacements() {
+        let l1 = RpcMock::default();
+        let (first, replacement, lower) = (block_at(5, 1), block_at(5, 2), block_at(4, 3));
+        for block in [&first, &replacement, &lower] {
+            l1.expect("eth_getBlockByNumber", block);
+        }
+        let mut stream = BlockStream::new_as_stream(
+            l1.l1_provider(),
+            BlockLabel::Latest,
+            Duration::from_secs(4),
+        );
+
+        for expected in [first, replacement, lower] {
+            let yielded = stream.next().await.unwrap();
+            assert_eq!(
+                (yielded.number, yielded.hash),
+                (expected.header.number, expected.header.hash)
+            );
+        }
+        l1.assert_finished();
     }
 
     #[tokio::test(start_paused = true)]

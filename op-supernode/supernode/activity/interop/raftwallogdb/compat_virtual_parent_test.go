@@ -19,7 +19,7 @@ import (
 // by the activation block with its real parent hash.
 func seedPreVirtualParentDB(t *testing.T, dir string, activation eth.BlockID, parentHash common.Hash, ts uint64) {
 	t.Helper()
-	db, err := Open(dir, eth.ChainIDFromUInt64(10))
+	db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 
 	virtualParent := eth.BlockID{Hash: parentHash, Number: activation.Number - 1}
@@ -35,7 +35,7 @@ func TestCompat_HidesPreVirtualParentEntry(t *testing.T) {
 	parentHash := hash(0x63)
 	seedPreVirtualParentDB(t, dir, activation, parentHash, 1000)
 
-	db, err := Open(dir, eth.ChainIDFromUInt64(10))
+	db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -58,14 +58,14 @@ func TestCompat_HidesPreVirtualParentEntry(t *testing.T) {
 func TestCompat_PostChangeLayoutUnaffected(t *testing.T) {
 	dir := t.TempDir()
 	{
-		db, err := Open(dir, eth.ChainIDFromUInt64(10))
+		db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 		require.NoError(t, err)
 		// Post-#20726: activation block is the first entry, with a real parent hash.
 		require.NoError(t, db.SealBlock(hash(0x63), blockID(100, 0x64), 1000))
 		require.NoError(t, db.Close())
 	}
 
-	db, err := Open(dir, eth.ChainIDFromUInt64(10))
+	db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -80,13 +80,13 @@ func TestCompat_PostChangeLayoutUnaffected(t *testing.T) {
 func TestCompat_OnlyVirtualParent_NotHidden(t *testing.T) {
 	dir := t.TempDir()
 	{
-		db, err := Open(dir, eth.ChainIDFromUInt64(10))
+		db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 		require.NoError(t, err)
 		require.NoError(t, db.SealBlock(common.Hash{}, blockID(99, 0x63), 1000))
 		require.NoError(t, db.Close())
 	}
 
-	db, err := Open(dir, eth.ChainIDFromUInt64(10))
+	db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -100,14 +100,14 @@ func TestCompat_OnlyVirtualParent_NotHidden(t *testing.T) {
 func TestCompat_GenesisAnchor_NotHidden(t *testing.T) {
 	dir := t.TempDir()
 	{
-		db, err := Open(dir, eth.ChainIDFromUInt64(10))
+		db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 		require.NoError(t, err)
 		require.NoError(t, db.SealBlock(common.Hash{}, blockID(0, 0xA0), 0))
 		require.NoError(t, db.SealBlock(hash(0xA0), blockID(1, 0xA1), 1))
 		require.NoError(t, db.Close())
 	}
 
-	db, err := Open(dir, eth.ChainIDFromUInt64(10))
+	db, err := Open(dir, eth.ChainIDFromUInt64(10), testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

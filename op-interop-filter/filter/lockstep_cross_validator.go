@@ -154,7 +154,7 @@ func (v *LockstepCrossValidator) ResetCrossValidatedTimestamp(timestamp uint64) 
 	if v.crossValidatedOK.Load() && v.crossValidatedTs.Load() <= timestamp {
 		return
 	}
-	v.crossValidatedTs.Store(timestamp)
+	v.storeCrossValidatedTimestamp(timestamp)
 	v.crossValidatedOK.Store(true)
 	v.log.Info("Reset cross-validated timestamp", "timestamp", timestamp)
 }
@@ -327,7 +327,7 @@ func (v *LockstepCrossValidator) advanceValidation() {
 
 	// Lazy initialization: start from the configured start timestamp
 	if !v.crossValidatedOK.Load() {
-		v.crossValidatedTs.Store(v.startTimestamp)
+		v.storeCrossValidatedTimestamp(v.startTimestamp)
 		v.crossValidatedOK.Store(true)
 		v.log.Info("Cross-validator initialized", "startTimestamp", v.startTimestamp)
 		return
@@ -360,11 +360,18 @@ func (v *LockstepCrossValidator) advanceValidation() {
 		}
 
 		// Advance
-		v.crossValidatedTs.Store(nextTs)
+		v.storeCrossValidatedTimestamp(nextTs)
 		currentTs = nextTs
 
 		v.log.Debug("Advanced cross-validated timestamp", "timestamp", nextTs)
 	}
+}
+
+// storeCrossValidatedTimestamp sets the cross-validated timestamp and reports it,
+// so a filter whose validation stalls shows it in its own metrics.
+func (v *LockstepCrossValidator) storeCrossValidatedTimestamp(timestamp uint64) {
+	v.crossValidatedTs.Store(timestamp)
+	v.metrics.RecordCrossUnsafeValidatedTimestamp(timestamp)
 }
 
 // validateTimestamp validates all executing messages with the given inclusion timestamp

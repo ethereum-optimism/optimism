@@ -188,6 +188,8 @@ commands:
                 name: "sccache read-only default + tuning"
                 command: |
                   {
+                    echo "export SCCACHE_GCS_BUCKET=${SCCACHE_GCS_BUCKET_OVERRIDE:-${SCCACHE_GCS_BUCKET}}"
+                    echo "export GCP_SERVICE_ACCOUNT_EMAIL=${SCCACHE_READER_SERVICE_ACCOUNT_OVERRIDE:-${GCP_SERVICE_ACCOUNT_EMAIL}}"
                     echo "export SCCACHE_GCS_KEY_PREFIX=sccache"
                     echo "export SCCACHE_GCS_RW_MODE=READ_ONLY"
                     echo "export SCCACHE_ERROR_LOG=/tmp/sccache.log"
@@ -211,12 +213,12 @@ commands:
                   - run:
                       name: "sccache GCS identity: read/write (public develop)"
                       command: |
-                        if [ "${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}" != "ethereum-optimism/optimism" ]; then
-                          echo "Not ethereum-optimism/optimism; sccache stays read-only"
+                        if [ "${CI_ACTIVE:-}" != "true" ]; then
+                          echo "CI_ACTIVE not set; sccache stays read-only"
                           exit 0
                         fi
                         {
-                          echo "export GCP_SERVICE_ACCOUNT_EMAIL=sccache-writer@oplabs-tools-artifacts.iam.gserviceaccount.com"
+                          echo "export GCP_SERVICE_ACCOUNT_EMAIL=${SCCACHE_WRITER_SERVICE_ACCOUNT_OVERRIDE:-sccache-writer@oplabs-tools-artifacts.iam.gserviceaccount.com}"
                           echo "export SCCACHE_GCS_RW_MODE=READ_WRITE"
                         } >> "$BASH_ENV"
             - run:
@@ -1752,7 +1754,7 @@ jobs:
                   # Any failure logs one line and passes, leaving no file for the jobs not yet done.
                   trap 'echo "Could not fetch queue timings, the splits run as today"; exit 0' ERR
                   API=https://circleci.com/api/v2
-                  SLUG=gh/ethereum-optimism/optimism
+                  SLUG=gh/${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}
                   CURL=(curl -fsS --max-time 10 --retry 2 --retry-delay 1 --retry-max-time 10)
                   if [ -n "${CIRCLE_TIMINGS_TOKEN:-}" ]; then CURL+=(-H "Circle-Token: $CIRCLE_TIMINGS_TOKEN"); fi
                   cd "$(mktemp -d)"

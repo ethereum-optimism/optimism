@@ -122,7 +122,7 @@ case "${TRIGGER_SOURCE}" in
     #    code rather than a conditional.
     # ---------------------------------------------------------
     elif [[ "${BRANCH}" == "develop" ]]; then
-      if [[ "${CIRCLE_PROJECT_USERNAME:-}/${CIRCLE_PROJECT_REPONAME:-}" != "ethereum-optimism/optimism" ]]; then
+      if [[ "${CI_ACTIVE:-}" != "true" ]]; then
         run main
         run release
         run contracts_feature_tests
@@ -147,7 +147,7 @@ case "${TRIGGER_SOURCE}" in
     ;;
 esac
 
-if [[ "${CIRCLE_PROJECT_USERNAME:-}/${CIRCLE_PROJECT_REPONAME:-}" != "ethereum-optimism/optimism" ]]; then
+if [[ "${CI_ACTIVE:-}" != "true" ]]; then
   skip_group public_repo_only
 fi
 

@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/addresses"
+	"github.com/ethereum-optimism/optimism/op-challenger/game/fault/contracts/gameargs"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/pipeline"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
@@ -244,6 +245,17 @@ func (v *continuationVerifier) resolveGameMode() (continuationGameMode, error) {
 		mode.fallbackGameType = &fallback
 		mode.fallbackImplementation = v.expected.PermissionedDisputeGameImpl
 		mode.permissionless = true
+	case opcm.GameTypeZKDisputeGame:
+		// The ZK implementation is shared by every chain of the OPCM and has no ChainState field.
+		implementations, err := readContinuationOPCMImplementations(v.ctx, v.backend, v.dci.Opcm)
+		if err != nil {
+			return continuationGameMode{}, fmt.Errorf("failed to read pinned OPCM implementations: %w", err)
+		}
+		fallback := uint32(opcm.GameTypeSuperPermissioned)
+		mode.respectedImplementation = implementations.ZkDisputeGameImpl
+		mode.fallbackGameType = &fallback
+		mode.fallbackImplementation = v.expected.PermissionedDisputeGameImpl
+		mode.permissionless = true
 	default:
 		return continuationGameMode{}, fmt.Errorf(
 			"initial game type mismatch: expected a supported value from frozen DeployOPChainInput, observed %d",
@@ -402,6 +414,9 @@ func (v *continuationVerifier) verifyGameConfiguration(
 	}
 
 	if mode.permissionless {
+		if opcm.GameType(mode.respectedGameType) == opcm.GameTypeZKDisputeGame {
+			v.verifyZKChallengerBond()
+		}
 		return nil
 	}
 
@@ -433,6 +448,32 @@ func (v *continuationVerifier) verifyGameConfiguration(
 		expectedVM,
 	)
 	return implementations
+}
+
+// verifyZKChallengerBond compares the configured ZK challenger bond with the frozen input. The
+// StandardValidator pins every other ZK game argument but accepts any non-zero bond.
+func (v *continuationVerifier) verifyZKChallengerBond() {
+	const check = "ZK challenger bond"
+	const source = "frozen DeployOPChainInput.ZkChallengerBond"
+	gameArgs, err := readContinuation[[]byte](
+		v.ctx,
+		v.backend,
+		v.expected.DisputeGameFactoryProxy,
+		continuationGameArgsMethod,
+		uint32(opcm.GameTypeZKDisputeGame),
+	)
+	if err != nil {
+		v.addReadError(check, source, v.dci.ZkChallengerBond, err)
+		return
+	}
+	decoded, err := gameargs.ParseZK(gameArgs)
+	if err != nil {
+		v.addReadError(check, source, v.dci.ZkChallengerBond, err)
+		return
+	}
+	if decoded.ChallengerBond.Cmp(v.dci.ZkChallengerBond) != 0 {
+		v.addMismatch(check, source, v.dci.ZkChallengerBond, decoded.ChallengerBond)
+	}
 }
 
 func (v *continuationVerifier) verifyConfiguredGameArgs(
@@ -836,14 +877,20 @@ func standardValidatorInput(
 	contracts addresses.OpChainContracts,
 ) opcm.StandardValidatorInput {
 	gameType := opcm.GameType(dci.DisputeGameType)
-	useDevInput := gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona
-	// ZKPrestate stays zero: deploy() never registers ZK_DISPUTE_GAME, so a fresh chain has none.
+	isZK := gameType == opcm.GameTypeZKDisputeGame
+	useDevInput := isZK || gameType == opcm.GameTypeCannonKona || gameType == opcm.GameTypeSuperCannonKona
+	var cannonKonaPrestate, zkPrestate common.Hash
+	if isZK {
+		zkPrestate = dci.DisputeAbsolutePrestate
+	} else {
+		cannonKonaPrestate = dci.DisputeAbsolutePrestate
+	}
 	return opcm.StandardValidatorInput{
 		SystemConfig:        contracts.SystemConfigProxy,
 		AbsolutePrestate:    dci.DisputeAbsolutePrestate,
 		CannonPrestate:      dci.CannonAbsolutePrestate,
-		CannonKonaPrestate:  dci.DisputeAbsolutePrestate,
-		ZKPrestate:          common.Hash{},
+		CannonKonaPrestate:  cannonKonaPrestate,
+		ZKPrestate:          zkPrestate,
 		L2ChainID:           dci.L2ChainId,
 		Proposer:            dci.Proposer,
 		L1PAOMultisig:       dci.OpChainProxyAdminOwner,

@@ -72,19 +72,6 @@ abstract contract ResourceMetering is Initializable {
     /// @notice Reserve extra slots (to a total of 50) in the storage layout for future upgrades.
     uint256[47] private __gap;
 
-    /// @notice Meters access to a function based an amount of a requested resource.
-    /// @param _amount Amount of the resource requested.
-    modifier metered(uint64 _amount) {
-        // Record initial gas amount so we can refund for it later.
-        uint256 initialGas = gasleft();
-
-        // Run the underlying function.
-        _;
-
-        // Run the metering function.
-        _metered(_amount, initialGas);
-    }
-
     /// @notice Getter for the gas published to L2 in the last counted block.
     /// @return PublishedParams
     function publishedParams() public view returns (PublishedParams memory) {
@@ -93,7 +80,7 @@ abstract contract ResourceMetering is Initializable {
 
     /// @notice An internal function that holds all of the logic for metering a resource.
     /// @param _amount     Amount of the resource requested.
-    /// @param _initialGas The amount of gas before any modifier execution.
+    /// @param _initialGas The gas left when the caller started its work.
     function _metered(uint64 _amount, uint256 _initialGas) internal {
         // Update block number and base fee if necessary.
         uint256 blockDiff = block.number - params.prevBlockNum;
@@ -158,9 +145,9 @@ abstract contract ResourceMetering is Initializable {
         // during any 1 day period in the last 5 years, so should be fine.
         uint256 gasCost = resourceCost / Math.max(block.basefee, 1 gwei);
 
-        // Give the user a refund based on the amount of gas they used to do all of the work up to
-        // this point. Since we're at the end of the modifier, this should be pretty accurate. Acts
-        // effectively like a dynamic stipend (with a minimum value).
+        // Give the user a refund based on the amount of gas they used to do all of the work between
+        // _initialGas and this point. Gas spent after this point is not credited. Acts effectively
+        // like a dynamic stipend (with a minimum value).
         uint256 usedGas = _initialGas - gasleft();
         if (gasCost > usedGas) {
             Burn.gas(gasCost - usedGas);

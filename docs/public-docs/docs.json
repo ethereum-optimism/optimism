@@ -3551,6 +3551,7 @@
                   "op-stack/protocol/privileged-roles",
                   "op-stack/security/faq-sec-model",
                   "op-stack/security/security-policy",
+                  "op-stack/security/security-advisories",
                   "op-stack/security/audit-reports",
                   "op-stack/security/pause",
                   "op-stack/security/exchanges-and-bridges",
@@ -3562,6 +3563,7 @@
                 "pages": [
                   "op-stack/features/subblocks",
                   "op-stack/features/sdm",
+                  "op-stack/features/per-chain-withdrawal-delays",
                   "op-stack/features/custom-gas-token",
                   "op-stack/features/bridged-usdc-standard",
                   "op-stack/features/span-batches",
@@ -4550,6 +4552,7 @@
                   "ko/op-stack/protocol/privileged-roles",
                   "ko/op-stack/security/faq-sec-model",
                   "ko/op-stack/security/security-policy",
+                  "ko/op-stack/security/security-advisories",
                   "ko/op-stack/security/audit-reports",
                   "ko/op-stack/security/pause",
                   "ko/op-stack/security/exchanges-and-bridges",

@@ -1,5 +1,6 @@
 use crate::{
-    DaFootprintExceedsGasLimit, InvalidCrossTx, OpPooledTx,
+    DaFootprintExceedsGasLimit, OpPooledTx,
+    interop::earliest_inclusion_timestamp,
     interop_filter::{InteropFilterClient, parse_access_list_items_to_inbox_entries},
 };
 use alloy_consensus::{BlockHeader, Transaction};
@@ -253,28 +254,48 @@ where
         let TransactionValidationOutcome::Valid { transaction, .. } = &outcome else {
             return outcome;
         };
-        if self.interop_client.is_none() || !has_inbox_entries(transaction.transaction()) {
+        if !has_inbox_entries(transaction.transaction()) {
             return outcome;
         }
+        let Some(interop_client) = self.interop_client.as_ref() else {
+            return outcome;
+        };
 
         // Don't hold the state provider's database read transaction across the remote call.
         state.take();
-        let remote = self.validate_remote(transaction.transaction()).await;
+        let inclusion_timestamp = earliest_inclusion_timestamp(self.block_timestamp());
+
         let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
             unreachable!("matched as valid above")
         };
         let transaction = transaction.into_transaction();
-        if let Err(err) = remote {
-            return TransactionValidationOutcome::Invalid(transaction, err);
+
+        // We don't need to check for deposit transaction in here, because they won't come from
+        // txpool
+        if let Some(Err(err)) = interop_client
+            .is_valid_cross_tx(
+                transaction.access_list(),
+                transaction.hash(),
+                inclusion_timestamp,
+                Some(CHECK_ACCESS_LIST_TIMEOUT_SECS),
+                self.fork_tracker.is_interop_activated(),
+            )
+            .await
+        {
+            return TransactionValidationOutcome::Invalid(
+                transaction,
+                InvalidPoolTransactionError::Other(Box::new(err)),
+            );
         }
 
         // The pool records the outcome's nonce and balance as the sender's state, and a block can
         // land during the remote call, so read them again.
         let outcome = self.validate_local(origin, transaction, state);
         if let TransactionValidationOutcome::Valid { transaction, .. } = &outcome {
+            // The filter vouched for the tx until `inclusion_timestamp` plus the timeout.
             transaction
                 .transaction()
-                .set_interop_deadline(self.block_timestamp() + CHECK_ACCESS_LIST_TIMEOUT_SECS);
+                .set_interop_deadline(inclusion_timestamp + CHECK_ACCESS_LIST_TIMEOUT_SECS);
         }
         outcome
     }
@@ -323,17 +344,6 @@ where
         let outcome = self.inner.validate_one_with_state(origin, transaction, state);
         let outcome = self.apply_da_footprint_check(outcome);
         self.apply_op_checks(outcome)
-    }
-
-    /// The interop filter check, a remote call of up to `CHECK_ACCESS_LIST_TIMEOUT_SECS`.
-    async fn validate_remote(&self, transaction: &Tx) -> Result<(), InvalidPoolTransactionError> {
-        match self.is_valid_cross_tx(transaction).await {
-            None | Some(Ok(())) => Ok(()),
-            Some(Err(InvalidCrossTx::CrossChainTxPreInterop)) => {
-                Err(InvalidTransactionError::TxTypeNotSupported.into())
-            }
-            Some(Err(err)) => Err(InvalidPoolTransactionError::Other(Box::new(err))),
-        }
     }
 
     /// Since Jovian a block's total DA footprint must not exceed its gas limit
@@ -466,22 +476,6 @@ where
             };
         }
         outcome
-    }
-
-    /// Wrapper for is valid cross tx
-    pub async fn is_valid_cross_tx(&self, tx: &Tx) -> Option<Result<(), InvalidCrossTx>> {
-        // We don't need to check for deposit transaction in here, because they won't come from
-        // txpool
-        self.interop_client
-            .as_ref()?
-            .is_valid_cross_tx(
-                tx.access_list(),
-                tx.hash(),
-                self.block_info.timestamp.load(Ordering::Relaxed),
-                Some(CHECK_ACCESS_LIST_TIMEOUT_SECS),
-                self.fork_tracker.is_interop_activated(),
-            )
-            .await
     }
 }
 
@@ -1053,7 +1047,9 @@ mod tests {
         use crate::{
             InvalidCrossTx, OpL1BlockInfo, OpPooledTransaction, OpTransactionValidator,
             interop::MaybeInteropTransaction,
-            interop_filter::{CROSS_L2_INBOX_ADDRESS, InteropFilterClient},
+            interop_filter::{
+                CROSS_L2_INBOX_ADDRESS, InteropFilterClient, InteropTxValidatorError,
+            },
         };
         use alloy_consensus::{SignableTransaction, TxEip1559, transaction::Recovered};
         use alloy_eips::{
@@ -1067,11 +1063,11 @@ mod tests {
         use reth_optimism_chainspec::{OP_MAINNET, OpChainSpec};
         use reth_optimism_evm::OpEvmConfig;
         use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
-        use reth_primitives_traits::transaction::error::InvalidTransactionError;
         use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
         use reth_transaction_pool::{
-            PoolTransaction, TransactionOrigin, TransactionValidationOutcome,
-            blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
+            PoolTransaction, TransactionOrigin, TransactionValidationOutcome, TransactionValidator,
+            blobstore::InMemoryBlobStore,
+            error::{InvalidPoolTransactionError, PoolError, PoolErrorKind},
             validate::EthTransactionValidatorBuilder,
         };
         use std::{
@@ -1167,12 +1163,14 @@ mod tests {
             filter_url: String,
             interop_active: bool,
         ) -> TestValidator {
-            validator_for(provider(balance), filter_url, interop_active).await
+            validator_for(provider(balance), vec![filter_url], interop_active).await
         }
 
+        /// A validator checking interop txs with the filters at `filter_urls`, or, with none, with
+        /// the client that stands in for an unconfigured filter.
         async fn validator_for(
             client: MockEthProvider<OpPrimitives, Arc<OpChainSpec>>,
-            filter_url: String,
+            filter_urls: Vec<String>,
             interop_active: bool,
         ) -> TestValidator {
             let inner = EthTransactionValidatorBuilder::new(
@@ -1180,7 +1178,7 @@ mod tests {
                 OpEvmConfig::optimism(OP_MAINNET.clone()),
             )
             .build(InMemoryBlobStore::default());
-            let interop = InteropFilterClient::builder(vec![filter_url], 10).build().await;
+            let interop = InteropFilterClient::builder(filter_urls, 10).build().await;
             let validator = OpTransactionValidator::with_block_info(
                 inner,
                 OpL1BlockInfo {
@@ -1194,6 +1192,62 @@ mod tests {
         }
 
         const FUNDED: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+
+        /// A tx from [`SIGNER`] with `access_list`.
+        fn tx_with_access_list(access_list: AccessList) -> OpPooledTransaction {
+            let tx: OpTransactionSigned = TxEip1559 {
+                chain_id: 10,
+                gas_limit: 50_000,
+                max_fee_per_gas: 1_000_000_000,
+                to: TxKind::Call(Address::with_last_byte(0x42)),
+                access_list,
+                ..Default::default()
+            }
+            .into_signed(Signature::test_signature())
+            .into();
+            let recovered = Recovered::new_unchecked(tx, SIGNER);
+            let len = recovered.encode_2718_len();
+            OpPooledTransaction::new(recovered, len)
+        }
+
+        /// Without a filter, a node rejects interop txs on the batch path the pool takes too, and
+        /// doesn't penalize the peer that relayed them: one with a filter may accept them.
+        #[tokio::test]
+        async fn no_filter_rejects_interop_txs_in_a_batch() {
+            let validator = validator_for(provider(FUNDED), Vec::new(), true).await;
+            // Naming `CrossL2Inbox` without a storage key doesn't make a tx an interop tx.
+            let not_interop = tx_with_access_list(AccessList(vec![AccessListItem {
+                address: CROSS_L2_INBOX_ADDRESS,
+                storage_keys: Vec::new(),
+            }]));
+
+            let outcomes = TransactionValidator::validate_transactions(
+                &validator,
+                [
+                    (TransactionOrigin::External, interop_tx()),
+                    (TransactionOrigin::External, not_interop),
+                ],
+            )
+            .await;
+
+            let [rejected, admitted]: [_; 2] = outcomes.try_into().expect("two outcomes");
+            assert!(admitted.is_valid(), "got {admitted:?}");
+            let TransactionValidationOutcome::Invalid(_, err) = rejected else {
+                panic!("expected the interop tx to be rejected, got {rejected:?}");
+            };
+            assert!(
+                matches!(
+                    err.downcast_other_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::ValidationError(
+                        InteropTxValidatorError::NoFilterConfigured
+                    ))
+                ),
+                "got {err:?}"
+            );
+            let penalizes_peer = PoolError::new(B256::ZERO, PoolErrorKind::InvalidTransaction(err))
+                .is_bad_transaction();
+            assert!(!penalizes_peer, "must not penalize the relaying peer");
+        }
 
         #[tokio::test]
         async fn unfunded_interop_tx_is_rejected_without_calling_the_filter() {
@@ -1248,7 +1302,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn funded_cross_chain_tx_before_interop_is_unsupported() {
+        async fn funded_cross_chain_tx_before_interop_is_rejected_without_penalty() {
             let calls = Arc::new(AtomicUsize::new(0));
             let (url, _server) = counting_filter(calls.clone(), true).await;
             let validator = validator(FUNDED, url, false).await;
@@ -1260,13 +1314,14 @@ mod tests {
             };
             assert!(
                 matches!(
-                    err,
-                    InvalidPoolTransactionError::Consensus(
-                        InvalidTransactionError::TxTypeNotSupported
-                    )
+                    err.downcast_other_ref::<InvalidCrossTx>(),
+                    Some(InvalidCrossTx::CrossChainTxPreInterop)
                 ),
                 "got {err:?}"
             );
+            let penalizes_peer = PoolError::new(B256::ZERO, PoolErrorKind::InvalidTransaction(err))
+                .is_bad_transaction();
+            assert!(!penalizes_peer, "an older or filterless peer may relay it");
             assert_eq!(calls.load(Ordering::SeqCst), 0);
         }
 
@@ -1281,7 +1336,7 @@ mod tests {
                 during_check.add_account(SIGNER, ExtendedAccount::new(1, FUNDED));
             })
             .await;
-            let validator = validator_for(client, url, true).await;
+            let validator = validator_for(client, vec![url], true).await;
 
             let outcome =
                 validator.validate_one(TransactionOrigin::External, interop_tx_with_nonce(1)).await;
@@ -1306,7 +1361,7 @@ mod tests {
                 during_check.add_account(SIGNER, ExtendedAccount::new(0, U256::ZERO));
             })
             .await;
-            let validator = validator_for(client, url, true).await;
+            let validator = validator_for(client, vec![url], true).await;
 
             let outcome = validator.validate_one(TransactionOrigin::External, interop_tx()).await;
 
@@ -1316,6 +1371,148 @@ mod tests {
             assert!(matches!(err, InvalidPoolTransactionError::Consensus(_)), "got {err:?}");
             assert!(tx.interop_deadline().is_none(), "a rejected tx must not get a deadline");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// The pool asks the interop filter whether a relay is valid in the next block, the earliest
+    /// block that can include it.
+    mod interop_admission {
+        use crate::{
+            OpL1BlockInfo, OpPooledTransaction, OpTransactionValidator,
+            interop::MaybeInteropTransaction,
+            interop_filter::{CROSS_L2_INBOX_ADDRESS, InteropFilterClient},
+            validator::CHECK_ACCESS_LIST_TIMEOUT_SECS,
+        };
+        use alloy_consensus::{Header, SignableTransaction, TxEip1559, transaction::Recovered};
+        use alloy_eips::{
+            eip2718::Encodable2718,
+            eip2930::{AccessList, AccessListItem},
+        };
+        use alloy_primitives::{Address, B256, Signature, TxKind, U256};
+        use jsonrpsee::types::ErrorObjectOwned;
+        use jsonrpsee_server::{RpcModule, ServerBuilder, ServerHandle};
+        use op_alloy_rpc_types::SuperchainDAError;
+        use reth_optimism_chainspec::OpChainSpecBuilder;
+        use reth_optimism_evm::OpEvmConfig;
+        use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
+        use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
+        use reth_transaction_pool::{
+            TransactionOrigin, TransactionValidationOutcome, blobstore::InMemoryBlobStore,
+            validate::EthTransactionValidatorBuilder,
+        };
+        use std::{net::SocketAddr, sync::Arc};
+
+        /// Timestamp of the newest block the pool has seen.
+        const HEAD: u64 = 1_000;
+
+        /// Starts an interop filter that applies the "initiated before included" rule to a message
+        /// initiated at `init_timestamp`, and returns its URL.
+        async fn start_filter(init_timestamp: u64) -> (String, ServerHandle) {
+            let server = ServerBuilder::default()
+                .build("127.0.0.1:0".parse::<SocketAddr>().unwrap())
+                .await
+                .unwrap();
+            let url = format!("http://{}", server.local_addr().unwrap());
+            let mut module = RpcModule::new(());
+            module
+                .register_method("interop_checkAccessList", move |params, _, _| {
+                    let (_, _, descriptor): (
+                        serde_json::Value,
+                        serde_json::Value,
+                        serde_json::Value,
+                    ) = params.parse()?;
+                    let inclusion_timestamp = descriptor["timestamp"]
+                        .as_str()
+                        .and_then(|t| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok())
+                        .expect("descriptor carries a hex timestamp");
+                    if init_timestamp < inclusion_timestamp {
+                        return Ok(());
+                    }
+                    Err(ErrorObjectOwned::owned(
+                        SuperchainDAError::ConflictingData as i32,
+                        "initiating message not before inclusion timestamp",
+                        None::<()>,
+                    ))
+                })
+                .unwrap();
+            module
+                .register_method("admin_getFailsafeEnabled", |_, _, _| {
+                    Ok::<_, ErrorObjectOwned>(false)
+                })
+                .unwrap();
+            (url, server.start(module))
+        }
+
+        /// A relay: a tx whose access list declares one executing message.
+        fn relay_tx() -> OpPooledTransaction {
+            let tx: OpTransactionSigned = TxEip1559 {
+                chain_id: 10,
+                gas_limit: 100_000,
+                max_fee_per_gas: 1_000_000_000,
+                to: TxKind::Call(Address::with_last_byte(0x42)),
+                access_list: AccessList(vec![AccessListItem {
+                    address: CROSS_L2_INBOX_ADDRESS,
+                    storage_keys: vec![B256::ZERO],
+                }]),
+                ..Default::default()
+            }
+            .into_signed(Signature::test_signature())
+            .into();
+            let recovered = Recovered::new_unchecked(tx, Address::with_last_byte(1));
+            let len = recovered.encode_2718_len();
+            OpPooledTransaction::new(recovered, len)
+        }
+
+        /// Validates a relay whose message was initiated at `init_timestamp`, on a pool whose
+        /// newest block is at [`HEAD`].
+        async fn validate(
+            init_timestamp: u64,
+        ) -> TransactionValidationOutcome<OpPooledTransaction> {
+            let (url, _filter) = start_filter(init_timestamp).await;
+            let chain_spec =
+                Arc::new(OpChainSpecBuilder::optimism_mainnet().lagoon_activated().build());
+            let tx = relay_tx();
+            let client = MockEthProvider::<OpPrimitives>::new()
+                .with_chain_spec(chain_spec.clone())
+                .with_genesis_block();
+            client.add_account(tx.transaction().signer(), ExtendedAccount::new(0, U256::MAX));
+            let inner =
+                EthTransactionValidatorBuilder::new(client, OpEvmConfig::optimism(chain_spec))
+                    .build(InMemoryBlobStore::default());
+            let validator =
+                OpTransactionValidator::with_block_info(inner, OpL1BlockInfo::default())
+                    .with_interop(InteropFilterClient::builder(vec![url], 10).build().await);
+            validator.update_l1_block_info(
+                &Header { timestamp: HEAD, ..Default::default() },
+                None::<&OpTransactionSigned>,
+            );
+            validator.validate_one(TransactionOrigin::External, tx).await
+        }
+
+        /// A message initiated in the newest block's slot can be included in the next block, so
+        /// the relay is admitted, and its deadline counts from the next block's earliest timestamp.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn admits_message_initiated_at_head_timestamp() {
+            let outcome = validate(HEAD).await;
+
+            let TransactionValidationOutcome::Valid { transaction, .. } = outcome else {
+                panic!("got {outcome:?}");
+            };
+            assert_eq!(
+                transaction.transaction().interop_deadline(),
+                Some(HEAD + 1 + CHECK_ACCESS_LIST_TIMEOUT_SECS)
+            );
+        }
+
+        /// The next block can be as early as `HEAD + 1`, so a message initiated then is rejected.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn rejects_message_initiated_after_head_timestamp() {
+            let outcome = validate(HEAD + 1).await;
+
+            assert!(
+                matches!(outcome, TransactionValidationOutcome::Invalid(..)),
+                "got {outcome:?}"
+            );
         }
     }
 }

@@ -102,8 +102,9 @@ So the `super-range` and `super-aggregation` vkeys depend on the `log-commitment
 `just build-elfs-native` for local iteration and the fast per-PR compile check; CI persists the
 native manifest with the generated ELFs. Native ELF hashes may differ across build environments
 because paths and other environment details are embedded. The daily reproducibility job
-rebuilds each `kona-sp1` registry version from `kona-sp1-program/v<version>` using that tag's
-Docker `just build-elfs` recipe and compares only its `super-aggregation` vkey to the registry.
+rebuilds each `kona-sp1` registry version, and each `kona-sp1-program/v<version>` tag except
+four early RCs, using that tag's Docker `just build-elfs` recipe. It compares only the
+`super-aggregation` vkey to the registry, so a tag without a registry entry fails the job.
 For tags that have the `verify-elfs` recipe, it also runs it on the rebuilt set.
 
 Host-toolchain workspace builds need neither ELFs nor `vkeys.toml`. Host binaries load guest

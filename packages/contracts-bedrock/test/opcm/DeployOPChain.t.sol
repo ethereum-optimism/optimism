@@ -96,6 +96,12 @@ contract DeployOPChain_TestBase is Test, FeatureFlags {
     uint256 disputeSplitDepth = 30;
     Duration disputeClockExtension = Duration.wrap(3 hours);
     Duration disputeMaxClockDuration = Duration.wrap(3.5 days);
+    // The ZK absolute prestate is a verification key; the tests only need it to be non-zero. The
+    // durations are the standard values, which the StandardValidator requires.
+    Claim zkAbsolutePrestate = Claim.wrap(keccak256("zkAbsolutePrestate"));
+    Duration zkMaxChallengeDuration = Duration.wrap(4 days);
+    Duration zkMaxProveDuration = Duration.wrap(3 days);
+    uint256 zkChallengerBond = 1 ether;
     address opcmAddr;
     ISuperchainConfig superchainConfig;
     bool useCustomGasToken = false;
@@ -170,6 +176,9 @@ contract DeployOPChain_TestBase is Test, FeatureFlags {
             disputeClockExtension: disputeClockExtension,
             disputeMaxClockDuration: disputeMaxClockDuration,
             allowCustomDisputeParameters: false,
+            zkMaxChallengeDuration: zkMaxChallengeDuration,
+            zkMaxProveDuration: zkMaxProveDuration,
+            zkChallengerBond: zkChallengerBond,
             operatorFeeScalar: 0,
             operatorFeeConstant: 0,
             superchainConfig: superchainConfig,
@@ -315,7 +324,7 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
 
         DeployOPChain.Output memory doo = deployOPChain.run(deployOPChainInput);
         _checkCannonKonaPermissionlessDeployment(doo);
-        _validatePermissionlessDeployment(doo);
+        _validatePermissionlessDeployment(doo, bytes32(0));
 
         uint256 bond = doo.disputeGameFactoryProxy.initBonds(GameTypes.CANNON_KONA);
         vm.deal(address(this), bond);
@@ -379,7 +388,7 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
 
         DeployOPChain.Output memory doo = deployOPChain.run(deployOPChainInput);
         _checkSuperCannonKonaPermissionlessDeployment(doo);
-        _validatePermissionlessDeployment(doo);
+        _validatePermissionlessDeployment(doo, bytes32(0));
 
         Types.OutputRootWithChainId[] memory outputRoots = new Types.OutputRootWithChainId[](1);
         outputRoots[0] =
@@ -420,6 +429,45 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
                 Encoding.encodeSuperRootProof(proof)
             );
         assertTrue(asr.isGameRespected(game), "fallback game must be respected");
+    }
+
+    /// @notice ZK_DISPUTE_GAME deploys with a SUPER_PERMISSIONED fallback and no fault game.
+    function test_run_zkDisputeGame_succeeds() public {
+        skipIfDevFeatureDisabled(DevFeatures.SUPER_ROOT_GAMES_MIGRATION);
+        deployOPChainInput.disputeGameType = GameTypes.ZK_DISPUTE_GAME;
+        deployOPChainInput.disputeAbsolutePrestate = zkAbsolutePrestate;
+        deployOPChainInput.startingAnchorRoot = permissionlessAnchorRoot;
+
+        DeployOPChain.Output memory doo = deployOPChain.run(deployOPChainInput);
+        _validatePermissionlessDeployment(doo, zkAbsolutePrestate.raw());
+
+        IOPContractsManagerContainer.Implementations memory impls = IOPContractsManagerV2(opcmAddr).implementations();
+        assertEq(
+            address(doo.disputeGameFactoryProxy.gameImpls(GameTypes.ZK_DISPUTE_GAME)),
+            impls.zkDisputeGameImpl,
+            "selected impl"
+        );
+        assertEq(
+            doo.disputeGameFactoryProxy.initBonds(GameTypes.ZK_DISPUTE_GAME),
+            deployOPChain.DEFAULT_INIT_BOND(),
+            "selected init bond"
+        );
+        assertEq(address(doo.faultDisputeGame), address(0), "output faultDisputeGame");
+        _assertGameNotRegistered(doo, GameTypes.SUPER_CANNON_KONA);
+        _checkSuperPermissionedFallback(doo);
+
+        LibGameArgs.ZKGameArgs memory args =
+            LibGameArgs.decodeZK(doo.disputeGameFactoryProxy.gameArgs(GameTypes.ZK_DISPUTE_GAME));
+        assertEq(args.absolutePrestate, zkAbsolutePrestate.raw(), "selected prestate wiring");
+        assertEq(args.maxChallengeDuration, zkMaxChallengeDuration.raw(), "max challenge duration wiring");
+        assertEq(args.maxProveDuration, zkMaxProveDuration.raw(), "max prove duration wiring");
+        assertEq(args.challengerBond, zkChallengerBond, "challenger bond wiring");
+
+        assertEq(
+            doo.anchorStateRegistryProxy.respectedGameType().raw(),
+            GameTypes.ZK_DISPUTE_GAME.raw(),
+            "respected game type"
+        );
     }
 
     /// @notice CANNON_KONA is rejected when the OPCM uses super roots.
@@ -509,14 +557,14 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
         assertEq(anchor.l2SequenceNumber, deployOPChainInput.startingAnchorRoot.l2SequenceNumber, "anchor seq");
     }
 
-    function _validatePermissionlessDeployment(DeployOPChain.Output memory doo) internal view {
+    function _validatePermissionlessDeployment(DeployOPChain.Output memory doo, bytes32 _zkPrestate) internal view {
         IOPContractsManagerStandardValidator validator = IOPContractsManagerV2(opcmAddr).opcmStandardValidator();
         validator.validateWithOverrides(
             IOPContractsManagerStandardValidator.ValidationInputDev({
                 sysCfg: doo.systemConfigProxy,
                 cannonPrestate: cannonAbsolutePrestate.raw(),
                 cannonKonaPrestate: cannonKonaAbsolutePrestate.raw(),
-                zkPrestate: bytes32(0),
+                zkPrestate: _zkPrestate,
                 l2ChainID: l2ChainId,
                 proposer: proposer
             }),
@@ -540,6 +588,24 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
             "selected impl"
         );
         assertEq(address(doo.faultDisputeGame), impls.superFaultDisputeGameImpl, "output faultDisputeGame");
+
+        assertEq(
+            LibGameArgs.decode(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_CANNON_KONA)).absolutePrestate,
+            deployOPChainInput.disputeAbsolutePrestate.raw(),
+            "selected prestate wiring"
+        );
+        assertEq(
+            doo.anchorStateRegistryProxy.respectedGameType().raw(),
+            GameTypes.SUPER_CANNON_KONA.raw(),
+            "respected game type"
+        );
+        _checkSuperPermissionedFallback(doo);
+    }
+
+    /// @notice Checks the SUPER_PERMISSIONED fallback and the starting anchor of a permissionless super-root
+    /// deployment.
+    function _checkSuperPermissionedFallback(DeployOPChain.Output memory doo) internal view {
+        IOPContractsManagerContainer.Implementations memory impls = IOPContractsManagerV2(opcmAddr).implementations();
         assertEq(doo.disputeGameFactoryProxy.initBonds(GameTypes.SUPER_PERMISSIONED), 0, "fallback init bond");
         assertEq(
             address(doo.disputeGameFactoryProxy.gameImpls(GameTypes.SUPER_PERMISSIONED)),
@@ -548,19 +614,12 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
         );
         assertEq(address(doo.permissionedDisputeGame), impls.superPermissionedDisputeGameImpl, "output fallback");
 
-        assertEq(
-            LibGameArgs.decode(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_CANNON_KONA)).absolutePrestate,
-            deployOPChainInput.disputeAbsolutePrestate.raw(),
-            "selected prestate wiring"
-        );
         LibGameArgs.SuperPermissionedGameArgs memory fallbackArgs =
             LibGameArgs.decodeSuperPermissioned(doo.disputeGameFactoryProxy.gameArgs(GameTypes.SUPER_PERMISSIONED));
         assertEq(address(fallbackArgs.anchorStateRegistry), address(doo.anchorStateRegistryProxy), "fallback ASR");
         assertEq(fallbackArgs.proposer, proposer, "fallback proposer");
 
-        IAnchorStateRegistry asr = doo.anchorStateRegistryProxy;
-        assertEq(asr.respectedGameType().raw(), GameTypes.SUPER_CANNON_KONA.raw(), "respected game type");
-        Proposal memory anchor = asr.getStartingAnchorRoot();
+        Proposal memory anchor = doo.anchorStateRegistryProxy.getStartingAnchorRoot();
         assertEq(anchor.root.raw(), deployOPChainInput.startingAnchorRoot.root.raw(), "anchor root");
         assertEq(anchor.l2SequenceNumber, deployOPChainInput.startingAnchorRoot.l2SequenceNumber, "anchor seq");
     }

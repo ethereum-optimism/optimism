@@ -229,3 +229,12 @@ func TestValidatePresetConfigRejectsZKProposerOptionWithoutZK(t *testing.T) {
 	})
 	require.EqualError(t, validatePresetConfig(cfg), "ZK proposer options require WithZK")
 }
+
+func TestValidatePresetConfigRejectsZKInitialGameWithOtherGameTypes(t *testing.T) {
+	cfg, _ := collectPresetConfig([]Option{
+		WithZKInitialGame(),
+		WithGameTypeAdded(gameTypes.CannonKonaGameType),
+	})
+	require.EqualError(t, validatePresetConfig(cfg),
+		"WithZKInitialGame cannot be combined with WithGameTypeAdded or WithRespectedGameTypeOverride")
+}

@@ -196,6 +196,26 @@ async fn test_public_node_removes_saved_loopback_record() {
         .expect("a public node kept a saved loopback record");
 }
 
+/// A node should remove the saved records outside its allowed subnets at startup, as it would
+/// skip them as bootnodes, so that it neither seeds the table with them nor redials them. They
+/// may have been saved before the subnets were set, or while others were.
+///
+/// The records are on documentation addresses, which reach no host when the driver seeds the table
+/// with the one it keeps.
+#[tokio::test]
+async fn test_node_removes_saved_records_outside_the_allowed_subnets() {
+    let inside = enr_at(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), TEST_CHAIN_ID);
+    let outside = enr_at(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), TEST_CHAIN_ID);
+    let (mut driver, dir) = driver_with_bootstore(accept_all, &[inside.clone(), outside.clone()]);
+    driver.filter = record_filter(accept_all, &["192.0.2.0/24"]);
+    let path = dir.path().join("bootstore.json");
+    let (_handler, _records) = driver.start();
+
+    wait_for_bootstore(&path, |saved| saved.contains(&inside) && !saved.contains(&outside))
+        .await
+        .expect("the node kept a saved record outside the allowed subnets");
+}
+
 /// The bootstore should save only the records a session confirmed, and the bootnodes, not the
 /// rest of discv5's table. The table also holds records from other nodes' answers to our
 /// lookups, which nothing has shown are at the address in them, and the bootstore would dial
