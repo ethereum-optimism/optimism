@@ -3,15 +3,15 @@
 //! Two parts decide which connections the swarm makes and keeps:
 //!
 //! - The gate [`Behaviour`] holds the peers, IP addresses and subnets the operator blocked, the
-//!   subnets it allows, the protected peers, the inbound handshakes running, and the connected
-//!   peers. It is a [`NetworkBehaviour`], a field of the gossip [`crate::Behaviour`], and its docs
-//!   say why.
+//!   subnets it allows, the protected peers, the inbound handshakes running, the connected peers,
+//!   and the unprotected peers per subnet. It is a [`NetworkBehaviour`], a field of the gossip
+//!   [`crate::Behaviour`], and its docs say why.
 //! - A [`ConnectionGate`] keeps the driver's dial bookkeeping: which peers are being dialed, and
 //!   how often each address was dialed. Before each dial, it checks the peer, and then each of its
 //!   addresses, against the gate [`Behaviour`].
 
-use crate::{DialError, PeerLimits};
-use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet};
+use crate::{ConnectionGater, DialError, PeerLimits};
+use kona_peers::{AllowedSubnets, CanonicalIp, CanonicalNet, PeersPerSubnet};
 use libp2p::{
     Multiaddr, PeerId,
     core::{Endpoint, transport::PortUse},
@@ -45,7 +45,8 @@ pub trait ConnectionGate {
 
     /// Checks whether the gossip swarm may dial `peer_id` at `addr`, once
     /// [`Self::can_dial_peer`] allows the peer: the address hasn't been dialed too often, and
-    /// `gate` doesn't refuse its IP. Returns the reason in a [`DialError`] if not.
+    /// `gate` refuses neither its IP nor a new peer in its subnet. Returns the reason in a
+    /// [`DialError`] if not.
     ///
     /// A DNS name must be resolved first: an address with a name counts as one without an IP.
     fn can_dial_addr(
@@ -69,8 +70,8 @@ pub trait ConnectionGate {
 }
 
 /// The peers, IP addresses and subnets the operator blocked, the peers banned for their score, the
-/// subnets the operator allows, the protected peers, the inbound handshakes running, and the
-/// connected peers.
+/// subnets the operator allows, the protected peers, the inbound handshakes running, the connected
+/// peers, and the unprotected peers per subnet.
 ///
 /// # Why it is a behaviour
 ///
@@ -109,6 +110,8 @@ pub struct Behaviour {
     protected_peers: HashSet<PeerId>,
     /// The inbound handshakes running, and the connected peers.
     inbound: Inbound,
+    /// The peers counted per subnet, see [`Subnets`].
+    subnets: Subnets,
 }
 
 impl Behaviour {
@@ -200,13 +203,16 @@ impl Behaviour {
         self.blocked_subnets.iter().copied().collect()
     }
 
-    /// Protects a peer.
+    /// Protects a peer. It no longer counts toward its subnet's limit.
     pub fn protect_peer(&mut self, peer_id: PeerId) {
         self.protected_peers.insert(peer_id);
+        self.subnets.remove(&peer_id);
         debug!(target: "gossip", peer=?peer_id, "Protected peer");
     }
 
-    /// Removes the protection of a peer.
+    /// Removes the protection of a peer. It counts toward its subnet's limit from its next
+    /// connection or dial on, not by the ones open now, so if its subnet is full by then, that
+    /// connection or dial is refused.
     pub fn unprotect_peer(&mut self, peer_id: &PeerId) {
         self.protected_peers.remove(peer_id);
         debug!(target: "gossip", peer=?peer_id, "Unprotected peer");
@@ -235,7 +241,7 @@ impl Behaviour {
 
     /// Returns why the gate refuses an IP address: it is blocked by itself, lies in a blocked
     /// subnet, or lies outside the allowed subnets.
-    pub fn check_ip(&self, ip: CanonicalIp) -> Result<(), DialError> {
+    pub(crate) fn check_ip(&self, ip: CanonicalIp) -> Result<(), DialError> {
         if self.is_blocked_addr(&ip) {
             return Err(DialError::AddressBlocked { ip });
         }
@@ -246,6 +252,19 @@ impl Behaviour {
             return Err(DialError::OutsideAllowedSubnets { ip });
         }
         Ok(())
+    }
+
+    /// Returns why the gate refuses to dial `peer_id` at `ip`, once [`Self::check_peer`] allows the
+    /// peer: `ip` is blocked by itself, lies in a blocked subnet, or lies outside the allowed
+    /// subnets, or `peer_id` is unprotected and the subnet of `ip` has as many unprotected peers as
+    /// [`PeersPerSubnet`] allows. A dial is only ever made to a peer that is neither connected nor
+    /// being dialed, so it would count as a new peer.
+    pub fn check_addr(&self, peer_id: &PeerId, ip: CanonicalIp) -> Result<(), DialError> {
+        self.check_ip(ip)?;
+        if self.is_protected_peer(peer_id) {
+            return Ok(());
+        }
+        self.subnets.check(ip)
     }
 
     /// Returns whether an IP address lies in a blocked subnet.
@@ -263,10 +282,11 @@ impl Behaviour {
 }
 
 /// Refuses inbound connections from blocked or banned peers, from blocked IP addresses and subnets,
-/// from outside the allowed subnets, beyond the inbound handshakes it allows at once, and from new
-/// unprotected peers beyond the inbound peers it allows, and from any peer beyond the inbound
-/// connections it allows one peer, and our own connections to addresses blocked while we dialed
-/// them. Has no protocol or events of its own.
+/// from outside the allowed subnets, beyond the inbound handshakes it allows at once, from new
+/// unprotected peers beyond the inbound peers it allows, from any peer beyond the inbound
+/// connections it allows one peer, and from new unprotected peers in a subnet that has as many as
+/// it allows. Refuses our own dials to new unprotected peers in such a subnet, and our own
+/// connections to addresses blocked while we dialed them. Has no protocol or events of its own.
 ///
 /// A refusal is a [`DialError`], as a dial the gate refuses gets, in the
 /// [`ListenError::Denied`](libp2p::swarm::ListenError::Denied) the swarm reports.
@@ -290,7 +310,7 @@ impl NetworkBehaviour for Behaviour {
         _local_addr: &Multiaddr,
         remote_addr: &Multiaddr,
     ) -> Result<(), ConnectionDenied> {
-        if let Some(ip) = crate::ConnectionGater::ip_from_addr(remote_addr) &&
+        if let Some(ip) = ConnectionGater::ip_from_addr(remote_addr) &&
             let Err(refusal) = self.check_ip(ip)
         {
             debug!(target: "gossip", %remote_addr, %refusal, "Refusing a connection by its address");
@@ -315,6 +335,10 @@ impl NetworkBehaviour for Behaviour {
     /// refused, and ours, which a duplicate would have competed with, stays open. Any peer,
     /// protected or not, is refused an inbound connection beyond its second.
     ///
+    /// Last, refuses a new unprotected peer from a subnet that has as many counted peers as
+    /// [`PeersPerSubnet`] allows, and counts it otherwise. A peer counted already, by a connection
+    /// or dial the gate let in while it was unprotected, is let in.
+    ///
     /// Either way, its handshake no longer counts.
     fn handle_established_inbound_connection(
         &mut self,
@@ -328,7 +352,7 @@ impl NetworkBehaviour for Behaviour {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection from a blocked or banned peer");
             return Err(Self::refuse_inbound(refusal));
         }
-        if let Some(ip) = crate::ConnectionGater::ip_from_addr(remote_addr) &&
+        if let Some(ip) = ConnectionGater::ip_from_addr(remote_addr) &&
             let Err(refusal) = self.check_ip(ip)
         {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection from an address blocked during its handshake");
@@ -338,7 +362,42 @@ impl NetworkBehaviour for Behaviour {
             debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection while the inbound peers are full");
             return Err(Self::refuse_inbound(refusal));
         }
+        if !self.is_protected_peer(&peer) &&
+            let Some(ip) = ConnectionGater::ip_from_addr(remote_addr) &&
+            let Err(refusal) = self.subnets.try_add(peer, ip)
+        {
+            debug!(target: "gossip", %peer, %remote_addr, %refusal, "Refusing a connection while its subnet is full");
+            return Err(Self::refuse_inbound(refusal));
+        }
         Ok(dummy::ConnectionHandler)
+    }
+
+    /// Counts the peer of a dial toward the subnet of its first address with an IP, until the dial
+    /// fails, or the peer's last connection closes, unless the peer is protected. Refuses the dial
+    /// if that subnet has as many unprotected peers as [`PeersPerSubnet`] allows, though the
+    /// driver checks with [`Behaviour::check_addr`] before it dials.
+    ///
+    /// The first address stands for the peer: a dial to a discovered peer carries one address.
+    /// Only `opp2p_connectPeer` with a DNS name can carry more, one per IP it resolves to, and
+    /// libp2p keeps whichever connects first, so such a peer may count in another subnet than the
+    /// one it connected from. Static peers can have several addresses too, but are protected.
+    fn handle_pending_outbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        maybe_peer: Option<PeerId>,
+        addresses: &[Multiaddr],
+        _effective_role: Endpoint,
+    ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
+        if let Some(peer) = maybe_peer &&
+            !self.is_protected_peer(&peer) &&
+            let Some(ip) = addresses.iter().find_map(ConnectionGater::ip_from_addr)
+        {
+            self.subnets.try_add_dial(connection_id, peer, ip).map_err(|refusal| {
+                debug!(target: "gossip", %peer, ?addresses, %refusal, "Refusing our dial while its subnet is full");
+                ConnectionDenied::new(refusal)
+            })?;
+        }
+        Ok(Vec::new())
     }
 
     /// Refuses a connection we dialed to an address blocked while the dial was in flight.
@@ -356,7 +415,7 @@ impl NetworkBehaviour for Behaviour {
         _role_override: Endpoint,
         _port_use: PortUse,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        if let Some(ip) = crate::ConnectionGater::ip_from_addr(addr) &&
+        if let Some(ip) = ConnectionGater::ip_from_addr(addr) &&
             let Err(refusal) = self.check_ip(ip)
         {
             debug!(target: "gossip", %addr, %refusal, "Refusing our connection to a blocked address");
@@ -372,8 +431,13 @@ impl NetworkBehaviour for Behaviour {
     /// Also stops counting the handshake of an inbound connection that failed: the swarm reports
     /// one that fails or times out, and one another behaviour refuses, whose handshake the gate may
     /// have let in.
+    ///
+    /// Then stops counting a peer toward its subnet once it has neither a connection open nor a
+    /// dial of ours in flight: after a connection closes, a dial fails, or an inbound connection
+    /// fails, which the swarm also reports when another behaviour refuses one the gate let in.
     fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         self.inbound.on_swarm_event(&event);
+        self.subnets.on_swarm_event(&event, &self.inbound);
     }
 
     fn on_connection_handler_event(
@@ -432,6 +496,11 @@ impl Inbound {
         self.pending.remove(connection_id);
     }
 
+    /// Returns whether `peer` has a connection open, in either direction.
+    fn is_connected(&self, peer: &PeerId) -> bool {
+        self.connected_peers.contains_key(peer)
+    }
+
     /// Returns why a new inbound connection from `peer` is refused: it has
     /// [`MAX_INBOUND_CONNECTIONS_PER_PEER`] open already, or it is unprotected, has no inbound
     /// connection open yet, and `max` unprotected peers have one already.
@@ -480,6 +549,80 @@ impl Inbound {
     }
 }
 
+/// The peers the gate counts per subnet, see [`PeersPerSubnet`]: each peer it let in unprotected,
+/// by an inbound connection or a dial, until the peer has neither a connection open nor a dial in
+/// flight, or is protected. A connected peer isn't counted if it was unprotected since, or if the
+/// gate counted none of its connections: those at non-public addresses, or dials without a peer
+/// ID.
+#[derive(Debug, Clone, Default)]
+struct Subnets {
+    /// The unprotected peers per subnet.
+    peers: PeersPerSubnet,
+    /// Our dials in flight that counted their peer, until they connect or fail.
+    dials: HashMap<ConnectionId, PeerId>,
+}
+
+impl Subnets {
+    /// Returns why a new peer at `ip` is refused: its subnet is full.
+    fn check(&self, ip: CanonicalIp) -> Result<(), DialError> {
+        if self.peers.has_room(&ip) { Ok(()) } else { Err(self.refusal(ip)) }
+    }
+
+    /// Counts `peer` at `ip`, unless it is new and its subnet is full.
+    fn try_add(&mut self, peer: PeerId, ip: CanonicalIp) -> Result<(), DialError> {
+        if self.peers.try_add(peer, ip) { Ok(()) } else { Err(self.refusal(ip)) }
+    }
+
+    /// Counts the peer of our dial `connection_id` at `ip`, unless it is new and its subnet is
+    /// full, and keeps the dial in flight until it connects or fails.
+    fn try_add_dial(
+        &mut self,
+        connection_id: ConnectionId,
+        peer: PeerId,
+        ip: CanonicalIp,
+    ) -> Result<(), DialError> {
+        self.try_add(peer, ip)?;
+        self.dials.insert(connection_id, peer);
+        Ok(())
+    }
+
+    /// Stops counting `peer`, whatever its connections and dials, as when it is protected.
+    fn remove(&mut self, peer: &PeerId) {
+        self.peers.remove(peer);
+    }
+
+    /// Returns the refusal of a new peer at `ip`.
+    fn refusal(&self, ip: CanonicalIp) -> DialError {
+        let subnet = PeersPerSubnet::subnet(&ip);
+        DialError::PeersPerSubnetLimit { ip, subnet, limit: self.peers.limit().get() }
+    }
+
+    /// Forgets the dials that connected or failed, and stops counting a peer that has neither a
+    /// connection open, as `inbound` keeps them, nor a dial in flight. `inbound` must have seen
+    /// the event already.
+    fn on_swarm_event(&mut self, event: &FromSwarm<'_>, inbound: &Inbound) {
+        let peer = match event {
+            FromSwarm::ConnectionEstablished(established) => {
+                self.dials.remove(&established.connection_id);
+                None
+            }
+            FromSwarm::DialFailure(failure) => {
+                self.dials.remove(&failure.connection_id);
+                failure.peer_id
+            }
+            FromSwarm::ListenFailure(failure) => failure.peer_id,
+            FromSwarm::ConnectionClosed(closed) => Some(closed.peer_id),
+            _ => None,
+        };
+        if let Some(peer) = peer &&
+            !inbound.is_connected(&peer) &&
+            !self.dials.values().any(|dialed| *dialed == peer)
+        {
+            self.peers.remove(&peer);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,12 +631,24 @@ mod tests {
         multiaddr::Protocol,
         swarm::{
             ListenError,
-            behaviour::{ConnectionClosed, ConnectionEstablished, ListenFailure},
+            behaviour::{ConnectionClosed, ConnectionEstablished, DialFailure, ListenFailure},
         },
     };
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
     use std::{net::IpAddr, time::Duration};
+
+    /// A public address. Only peers at public addresses count toward their subnet's limit: at a
+    /// private one, such as `10.0.0.1`, they never would.
+    const PUBLIC_IP: &str = "1.2.3.1";
+    /// Another public address in the /24 of [`PUBLIC_IP`].
+    const SAME_SUBNET_IP: &str = "1.2.3.2";
+    /// The /24 of [`PUBLIC_IP`] and [`SAME_SUBNET_IP`].
+    const PUBLIC_SUBNET: &str = "1.2.3.0/24";
+    /// A public address in the next /24.
+    const OTHER_SUBNET_IP: &str = "1.2.4.1";
+    /// An address that isn't public, so peers at it never count toward a subnet's limit.
+    const LOOPBACK_IP: &str = "127.0.0.1";
 
     /// A point where the swarm asks the gate about a connection.
     #[derive(Debug, Clone, Copy)]
@@ -630,8 +785,8 @@ mod tests {
     #[case::banned_peer("banned_peer", |gate: &mut Behaviour, peer: PeerId| {
         gate.ban_peer(peer, Instant::now() + Duration::from_secs(60))
     })]
-    #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr("10.0.0.1".parse().unwrap()))]
-    #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet("10.0.0.0/8".parse().unwrap()))]
+    #[case::blocked_address("blocked_address", |gate: &mut Behaviour, _: PeerId| gate.block_addr(PUBLIC_IP.parse().unwrap()))]
+    #[case::blocked_subnet("blocked_subnet", |gate: &mut Behaviour, _: PeerId| gate.block_subnet(PUBLIC_SUBNET.parse().unwrap()))]
     #[case::outside_allowed_subnets("outside_allowed_subnets", |gate: &mut Behaviour, _: PeerId| {
         *gate = Behaviour::restricted_to(vec!["192.168.0.0/16".parse().unwrap()].into())
     })]
@@ -647,13 +802,17 @@ mod tests {
         establish(gate, peer, 1, true);
         establish(gate, peer, 2, true);
     })]
+    #[case::peers_per_subnet("peers_per_subnet", |gate: &mut Behaviour, _: PeerId| {
+        *gate = subnet_limit_one();
+        Direction::Inbound.connect(gate, PeerId::random(), 1, SAME_SUBNET_IP).expect("let in");
+    })]
     fn test_refused_inbound_connections_are_counted_by_reason(
         #[case] reason: &str,
         #[case] refuse: fn(&mut Behaviour, PeerId),
     ) {
         let peer = PeerId::random();
         let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
-        let remote: Multiaddr = "/ip4/10.0.0.1/tcp/40000".parse().unwrap();
+        let remote: Multiaddr = format!("/ip4/{PUBLIC_IP}/tcp/40000").parse().unwrap();
         let mut gate = Behaviour::default();
         refuse(&mut gate, peer);
 
@@ -834,6 +993,232 @@ mod tests {
         let result = established_inbound(&mut gate, peer, 2);
 
         assert_eq!(result.map_err(|refusal| refusal.reason()), expected);
+    }
+
+    /// At a limit of 1 per subnet, a new unprotected peer from a subnet that has one is refused, in
+    /// either direction, whichever direction the first came from. A dial in flight counts.
+    #[rstest]
+    fn test_peers_per_subnet_are_capped(
+        #[values(Direction::Inbound, Direction::Dial)] first: Direction,
+        #[values(Direction::Inbound, Direction::Dial)] second: Direction,
+    ) {
+        let mut gate = subnet_limit_one();
+        first.connect(&mut gate, PeerId::random(), 0, PUBLIC_IP).expect("let in");
+
+        let refusal = second.connect(&mut gate, PeerId::random(), 1, SAME_SUBNET_IP);
+
+        let full: CanonicalNet = PUBLIC_SUBNET.parse().unwrap();
+        assert!(
+            matches!(refusal, Err(DialError::PeersPerSubnetLimit { subnet, limit: 1, .. }) if subnet == full),
+            "{refusal:?}"
+        );
+        assert!(second.connect(&mut gate, PeerId::random(), 2, OTHER_SUBNET_IP).is_ok());
+    }
+
+    /// Protected peers are let into a full subnet, in either direction, and don't count toward
+    /// one.
+    #[rstest]
+    fn test_protected_peers_skip_the_subnet_limit(
+        #[values(Direction::Inbound, Direction::Dial)] direction: Direction,
+    ) {
+        let mut gate = subnet_limit_one();
+        let protected = PeerId::random();
+        gate.protect_peer(protected);
+        direction.connect(&mut gate, protected, 0, PUBLIC_IP).expect("let in");
+        direction.connect(&mut gate, PeerId::random(), 1, SAME_SUBNET_IP).expect("let in");
+
+        let other = PeerId::random();
+        gate.protect_peer(other);
+        assert!(direction.connect(&mut gate, other, 2, SAME_SUBNET_IP).is_ok());
+        assert!(gate.check_addr(&other, SAME_SUBNET_IP.parse().unwrap()).is_ok());
+    }
+
+    /// A peer already counted, by a connection or a dial in flight, is let in again from its
+    /// subnet, however full.
+    #[rstest]
+    fn test_a_counted_peer_is_let_in_again(
+        #[values(Direction::Inbound, Direction::Dial)] first: Direction,
+    ) {
+        let mut gate = subnet_limit_one();
+        let peer = PeerId::random();
+        first.connect(&mut gate, peer, 0, PUBLIC_IP).expect("let in");
+
+        assert!(Direction::Inbound.connect(&mut gate, peer, 1, PUBLIC_IP).is_ok());
+    }
+
+    /// With one unprotected peer counted in a subnet, at a limit of 1, a new peer from it is let in
+    /// once the counted one has neither a connection open nor a dial in flight, or is protected.
+    #[rstest]
+    #[case::closed(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        close(gate, peer, 0, true, 0);
+    }, true)]
+    #[case::dial_failed(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        fail_dial(gate, peer, 0);
+    }, true)]
+    #[case::dial_connected_then_closed(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, false);
+        close(gate, peer, 0, false, 0);
+    }, true)]
+    #[case::refused_by_another_behaviour(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        fail_inbound(gate, peer, 0);
+    }, true)]
+    #[case::protected(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        gate.protect_peer(peer);
+    }, true)]
+    #[case::unprotected_while_connected(|gate: &mut Behaviour, peer: PeerId| {
+        gate.protect_peer(peer);
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        gate.unprotect_peer(&peer);
+    }, true)]
+    #[case::protected_then_closed(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        gate.protect_peer(peer);
+        close(gate, peer, 0, true, 0);
+    }, true)]
+    #[case::open(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+    }, false)]
+    #[case::dial_connected(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, false);
+    }, false)]
+    #[case::dial_failed_while_connected(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        Direction::Dial.connect(gate, peer, 1, PUBLIC_IP).unwrap();
+        fail_dial(gate, peer, 1);
+    }, false)]
+    #[case::closed_while_dialing(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Dial.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        Direction::Inbound.connect(gate, peer, 1, PUBLIC_IP).unwrap();
+        establish(gate, peer, 1, true);
+        close(gate, peer, 1, true, 0);
+    }, false)]
+    #[case::refused_while_connected(|gate: &mut Behaviour, peer: PeerId| {
+        Direction::Inbound.connect(gate, peer, 0, PUBLIC_IP).unwrap();
+        establish(gate, peer, 0, true);
+        fail_inbound(gate, peer, 1);
+    }, false)]
+    fn test_a_subnet_slot_is_freed_once_its_peer_is_gone(
+        #[case] events: fn(&mut Behaviour, PeerId),
+        #[case] freed: bool,
+    ) {
+        let mut gate = subnet_limit_one();
+        events(&mut gate, PeerId::random());
+
+        let result = Direction::Inbound.connect(&mut gate, PeerId::random(), 9, SAME_SUBNET_IP);
+
+        assert_eq!(result.is_ok(), freed, "{result:?}");
+    }
+
+    /// At a limit of 1 per subnet, new unprotected peers at addresses that aren't public, such as
+    /// loopback ones on a devnet, are let in, in either direction.
+    #[rstest]
+    fn test_non_public_peers_skip_the_subnet_limit(
+        #[values(Direction::Inbound, Direction::Dial)] direction: Direction,
+    ) {
+        let mut gate = subnet_limit_one();
+        for id in 0..3 {
+            assert!(direction.connect(&mut gate, PeerId::random(), id, LOOPBACK_IP).is_ok());
+        }
+    }
+
+    /// A peer unprotected while connected doesn't count by its open connection, so another peer
+    /// fills its subnet, and then its next connection is refused.
+    #[test]
+    fn test_an_unprotected_peer_counts_from_its_next_connection() {
+        let mut gate = subnet_limit_one();
+        let peer = PeerId::random();
+        gate.protect_peer(peer);
+        Direction::Inbound.connect(&mut gate, peer, 0, PUBLIC_IP).expect("let in");
+        establish(&mut gate, peer, 0, true);
+        gate.unprotect_peer(&peer);
+
+        let other = PeerId::random();
+        Direction::Inbound.connect(&mut gate, other, 1, SAME_SUBNET_IP).expect("let in");
+        establish(&mut gate, other, 1, true);
+        let refusal = Direction::Inbound.connect(&mut gate, peer, 2, PUBLIC_IP);
+
+        assert!(
+            matches!(refusal, Err(DialError::PeersPerSubnetLimit { limit: 1, .. })),
+            "{refusal:?}"
+        );
+    }
+
+    /// A gate that allows one unprotected peer per subnet.
+    fn subnet_limit_one() -> Behaviour {
+        let subnets = Subnets {
+            peers: PeersPerSubnet::new(std::num::NonZeroUsize::MIN),
+            ..Subnets::default()
+        };
+        Behaviour { subnets, ..Behaviour::default() }
+    }
+
+    /// Which side starts a connection.
+    #[derive(Debug, Clone, Copy)]
+    enum Direction {
+        /// The peer dials us.
+        Inbound,
+        /// We dial the peer.
+        Dial,
+    }
+
+    impl Direction {
+        /// Asks `gate` to let in the connection `id` with `peer` at `ip`: an inbound one once its
+        /// handshake completes, or our dial before it starts.
+        fn connect(
+            self,
+            gate: &mut Behaviour,
+            peer: PeerId,
+            id: usize,
+            ip: &str,
+        ) -> Result<(), DialError> {
+            let local: Multiaddr = "/ip4/127.0.0.1/tcp/9222".parse().unwrap();
+            let remote: Multiaddr = format!("/ip4/{ip}/tcp/9222").parse().unwrap();
+            let id = ConnectionId::new_unchecked(id);
+            let denied = match self {
+                Self::Inbound => {
+                    gate.handle_established_inbound_connection(id, peer, &local, &remote).err()
+                }
+                Self::Dial => gate
+                    .handle_pending_outbound_connection(id, Some(peer), &[remote], Endpoint::Dialer)
+                    .err(),
+            };
+            denied
+                .map_or(Ok(()), |denied| Err(denied.downcast::<DialError>().expect("a DialError")))
+        }
+    }
+
+    /// Tells `gate` that our dial `id` to `peer` failed.
+    fn fail_dial(gate: &mut Behaviour, peer: PeerId, id: usize) {
+        gate.on_swarm_event(FromSwarm::DialFailure(DialFailure {
+            peer_id: Some(peer),
+            error: &libp2p::swarm::DialError::Aborted,
+            connection_id: ConnectionId::new_unchecked(id),
+        }));
+    }
+
+    /// Tells `gate` that the inbound connection `id` from `peer` failed after its handshake, as
+    /// when another behaviour refuses it.
+    fn fail_inbound(gate: &mut Behaviour, peer: PeerId, id: usize) {
+        let (local, remote) = memory_addrs();
+        gate.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
+            local_addr: &local,
+            send_back_addr: &remote,
+            error: &ListenError::Aborted,
+            connection_id: ConnectionId::new_unchecked(id),
+            peer_id: Some(peer),
+        }));
     }
 
     /// The endpoint of a memory connection, inbound or one we dialed.

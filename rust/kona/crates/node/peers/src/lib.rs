@@ -47,3 +47,6 @@ pub use monitoring::PeerMonitoring;
 
 mod canonical;
 pub use canonical::{AllowedSubnets, CanonicalIp, CanonicalNet};
+
+mod subnet_limit;
+pub use subnet_limit::PeersPerSubnet;

@@ -1,7 +1,7 @@
 //! Error types for the gossip networking module.
 
 use crate::BehaviourError;
-use kona_peers::CanonicalIp;
+use kona_peers::{CanonicalIp, CanonicalNet};
 use libp2p::{Multiaddr, PeerId};
 use thiserror::Error;
 
@@ -175,6 +175,16 @@ pub enum DialError {
         /// The most inbound connections the gate allows one peer.
         limit: usize,
     },
+    /// The subnet of the address has as many unprotected peers as the gate allows.
+    #[error("Subnet {subnet} of {ip} has {limit} unprotected peers already")]
+    PeersPerSubnetLimit {
+        /// The address of the new peer.
+        ip: CanonicalIp,
+        /// The subnet it counts in.
+        subnet: CanonicalNet,
+        /// The most unprotected peers the gate allows from one subnet.
+        limit: usize,
+    },
     /// No address is left to dial, though the gate refused none: none is for the peer, or a DNS
     /// name didn't resolve.
     #[error("No address to dial peer: {peer_id}")]
@@ -209,6 +219,7 @@ impl DialError {
             Self::InboundHandshakeLimit { .. } => "inbound_handshakes",
             Self::InboundPeerLimit { .. } => "inbound_peers",
             Self::InboundConnectionsPerPeerLimit { .. } => "inbound_connections_per_peer",
+            Self::PeersPerSubnetLimit { .. } => "peers_per_subnet",
             Self::NoAddresses { .. } => "no_addresses",
             Self::SwarmRefused { .. } => "swarm_refused",
         }
