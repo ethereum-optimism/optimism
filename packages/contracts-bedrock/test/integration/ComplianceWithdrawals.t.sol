@@ -289,7 +289,7 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
         Types.WithdrawalTransaction[] memory txs = new Types.WithdrawalTransaction[](2);
         txs[0] = _withdrawal(0, alice, greedy, AMOUNT);
         txs[1] = _withdrawal(1, alice, greedy, AMOUNT);
-        txs[1].data = new bytes(100_000);
+        txs[1].data = new bytes(50_000);
         _prove(txs[0]);
         _proveAndWarpToHoldable(txs[1]);
 
