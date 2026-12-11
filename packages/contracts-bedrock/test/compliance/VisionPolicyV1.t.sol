@@ -1212,6 +1212,21 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         vm.prank(verdictWriter);
         policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
     }
+
+    /// @notice Tests that a withdrawal with any gas limit from type(uint64).max up is skipped
+    ///         instead of overflowing and reverting the batch.
+    function testFuzz_clearAndCompleteBatch_hugeGasLimit_succeeds(uint256 _gasLimit) external {
+        BridgeHookTypes.Item[] memory items = _items();
+        (items[0], items[1]) = (items[1], items[0]);
+        items[0].gasLimit = bound(_gasLimit, type(uint64).max, type(uint256).max);
+
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeWithdrawal, (items[0])), 0);
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(BridgeHookHashing.hashItem(items[0]));
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[1])));
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
+    }
 }
 
 /// @title VisionPolicyV1_AddToAllowlist_Test

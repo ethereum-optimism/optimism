@@ -56,6 +56,10 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
     /// @notice Runtime code that loops until it runs out of gas, burning all the gas it gets.
     bytes internal constant BURNING_CODE = hex"5b600056";
 
+    /// @notice Runtime code that loops until less than 10_000 gas is left, then stops, spending
+    ///         almost all the gas it gets without failing.
+    bytes internal constant GREEDY_CODE = hex"5b6127105a10600c576000565b00";
+
     ComplianceWithdrawals_CallRecorder internal recorder;
 
     function setUp() public override {
@@ -272,6 +276,44 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
         assertEq(recorder.calls(), 1);
         assertEq(L1Token.balanceOf(bob), AMOUNT);
         assertEq(address(module).balance, 2 * AMOUNT);
+    }
+
+    /// @notice Tests a target that spends almost all its gas and succeeds. Without data it
+    ///         completes within its cap. With large data, the Portal runs out of gas hashing the
+    ///         withdrawal after the call, so it is skipped with CompletionFailed and keeps its hold
+    ///         and verdict, and anyone can complete it later with more gas.
+    function test_clearAndCompleteBatch_greedyTarget_succeeds() external {
+        address greedy = makeAddr("greedy");
+        vm.etch(greedy, GREEDY_CODE);
+
+        Types.WithdrawalTransaction[] memory txs = new Types.WithdrawalTransaction[](2);
+        txs[0] = _withdrawal(0, alice, greedy, AMOUNT);
+        txs[1] = _withdrawal(1, alice, greedy, AMOUNT);
+        txs[1].data = new bytes(100_000);
+        _prove(txs[0]);
+        _proveAndWarpToHoldable(txs[1]);
+
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](txs.length);
+        bytes32[] memory ids = new bytes32[](txs.length);
+        for (uint256 i; i < txs.length; i++) {
+            (ids[i], items[i]) = _holdWithdrawal(txs[i]);
+        }
+        uint64 expiry = _expiry();
+
+        vm.expectEmit(address(policy));
+        emit CompletionFailed(ids[1]);
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: 30_000_000 }(items, _expiries(items.length));
+
+        _assertReleased(ids[0]);
+        _assertHeldWithdrawal(ids[1]);
+        assertEq(module.items(ids[1]).expiresAt, expiry);
+        assertEq(greedy.balance, AMOUNT);
+
+        vm.prank(anyone);
+        module.completeWithdrawal{ gas: 30_000_000 }(items[1]);
+        _assertReleased(ids[1]);
+        assertEq(greedy.balance, 2 * AMOUNT);
     }
 
     /// @notice Tests the path of a clean user: finalizing without a verdict before the hold delay

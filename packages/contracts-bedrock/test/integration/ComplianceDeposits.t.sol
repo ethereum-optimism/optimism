@@ -276,6 +276,30 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         assertEq(address(module).balance, 0);
     }
 
+    /// @notice Tests that when the gas runs out partway, clearAndCompleteBatch completes the
+    ///         items whose caps fit, skips the rest with CompletionFailed, and keeps their verdicts.
+    function test_clearAndCompleteBatch_partialGas_succeeds() external {
+        (bytes32[] memory ids, BridgeHookTypes.Item[] memory items) = _heldETHDeposits(4);
+        uint64[] memory expiries = _expiries(items.length);
+
+        // Room for the first deposit's cap, the 50_000 reserve and its verdict, but not for the
+        // second cap once the first deposit has completed.
+        uint256 gas = uint256(750_000) * 64 / 63 + 50_000 + 50_000;
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: gas }(items, expiries);
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, items.length - 1, "failed");
+        _assertReleased(ids[0]);
+        for (uint256 i = 1; i < ids.length; i++) {
+            _assertHeldDeposit(ids[i]);
+            assertEq(module.items(ids[i]).expiresAt, expiries[i]);
+        }
+    }
+
     /// @notice Tests that the deny list beats both the allowlist and a clear verdict. A refused
     ///         completion changes nothing, and the deposit completes once the entry is removed.
     function test_completeDeposit_afterRecipientUndenied_succeeds() external {
@@ -394,5 +418,19 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _completeDeposit(items[1]);
 
         _assertReleased(ids[1]);
+    }
+
+    /// @notice Holds the given number of ETH deposits from alice and returns their ids and items.
+    function _heldETHDeposits(uint256 _count)
+        internal
+        returns (bytes32[] memory ids_, BridgeHookTypes.Item[] memory items_)
+    {
+        ids_ = new bytes32[](_count);
+        items_ = new BridgeHookTypes.Item[](_count);
+        for (uint256 i; i < _count; i++) {
+            _depositETH(alice, bob, AMOUNT);
+            (ids_[i], items_[i]) = _heldDeposit();
+        }
+        vm.roll(block.number + 1);
     }
 }

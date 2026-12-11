@@ -161,7 +161,7 @@
   },
   "src/compliance/VisionPolicyV1.sol:VisionPolicyV1": {
     "initCodeHash": "0x73823bf697dd04c133545be4b408f8d6c481996304723f86dfd38abda17c7dbc",
-    "sourceCodeHash": "0x3573f0edf5ad344571392053fa941804d1862deed8456c67c8509d6b0ebdefcd"
+    "sourceCodeHash": "0xa3a1c899681924723e5ee65946e53623768666f8b066590f407a22e87b94ca7e"
   },
   "src/dispute/AnchorStateRegistry.sol:AnchorStateRegistry": {
     "initCodeHash": "0x18d8dfc7dde36b3778514aa0e7b93148d0a89a461621d6aede07e8cf2d540166",
