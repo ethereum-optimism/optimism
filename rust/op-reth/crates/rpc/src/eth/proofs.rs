@@ -11,7 +11,6 @@ use alloy_serde::JsonStorageKey;
 use async_trait::async_trait;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee_core::RpcResult;
-use jsonrpsee_types::error::ErrorObject;
 use reth_errors::RethError;
 use reth_optimism_trie::{OpProofsStorage, OpProofsStore};
 use reth_provider::StateProofProvider;
@@ -72,7 +71,6 @@ pub struct EthApiExt<Eth, P> {
 impl<Eth, P> EthApiExt<Eth, P>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     P: OpProofsStore + Clone + 'static,
 {
     /// Creates a new instance of the `EthApiExt`.
@@ -135,7 +133,6 @@ where
 impl<Eth, P> EthApiOverrideServer for EthApiExt<Eth, P>
 where
     Eth: FullEthApi + Send + Sync + 'static,
-    ErrorObject<'static>: From<Eth::Error>,
     P: OpProofsStore + Clone + 'static,
 {
     async fn get_proof(
