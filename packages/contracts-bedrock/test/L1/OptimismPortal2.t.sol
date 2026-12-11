@@ -5245,6 +5245,22 @@ contract OptimismPortal2_BridgeHook_Test is OptimismPortal2_TestInit {
         assertEq(published.prevBlockNum, block.number);
     }
 
+    /// @notice Tests that removing the hook counts the gas this block bought before it.
+    function test_removeHook_countsAlreadyPublished_succeeds() external {
+        forceSetBridgeHook(hook);
+        vm.mockCall(hook, abi.encodePacked(IBridgeHook.screenDeposit.selector), abi.encode(false));
+        vm.prank(depositor, depositor);
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
+        (, uint64 boughtGas,) = optimismPortal2.params();
+
+        vm.prank(proxyAdminOwner);
+        optimismPortal2.removeHook();
+
+        IResourceMetering.PublishedParams memory published = optimismPortal2.publishedParams();
+        assertEq(published.prevPublishedGas, boughtGas);
+        assertEq(published.prevBlockNum, block.number);
+    }
+
     /// @notice Tests that setting a hook keeps a count that already started in this block.
     function test_initialize_countStarted_succeeds() external {
         StorageSlot memory slot = ForgeArtifacts.getSlot("OptimismPortal2", "_publishedParams");
