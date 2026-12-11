@@ -41,7 +41,7 @@ func TestReceiptUnmarshalJSONWithoutOpFields(t *testing.T) {
 	wire, err := json.Marshal(gethReceipt())
 	require.NoError(t, err)
 
-	var r optypes.Receipt
+	r := optypes.Receipt{OPGasRefund: uint64Ptr(1)}
 	require.NoError(t, json.Unmarshal(wire, &r))
 
 	require.Nil(t, r.DepositNonce)
@@ -56,6 +56,7 @@ func TestReceiptUnmarshalJSONWithoutOpFields(t *testing.T) {
 	require.Nil(t, r.OperatorFeeScalar)
 	require.Nil(t, r.OperatorFeeConstant)
 	require.Nil(t, r.DAFootprintGasScalar)
+	require.Nil(t, r.OPGasRefund)
 	require.Equal(t, common.HexToHash("0xaaaa"), r.TxHash)
 
 	reencoded, err := json.Marshal(&r)
@@ -68,13 +69,13 @@ func TestReceiptUnmarshalJSONNullOpFields(t *testing.T) {
 	require.NoError(t, err)
 	var obj map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(wire, &obj))
-	for _, k := range []string{"l1GasPrice", "l1Fee", "l1FeeScalar", "l1BaseFeeScalar", "operatorFeeScalar", "depositNonce"} {
+	for _, k := range []string{"l1GasPrice", "l1Fee", "l1FeeScalar", "l1BaseFeeScalar", "operatorFeeScalar", "depositNonce", "opGasRefund"} {
 		obj[k] = json.RawMessage("null")
 	}
 	wire, err = json.Marshal(obj)
 	require.NoError(t, err)
 
-	var r optypes.Receipt
+	r := optypes.Receipt{OPGasRefund: uint64Ptr(1)}
 	require.NoError(t, json.Unmarshal(wire, &r))
 	require.Nil(t, r.L1GasPrice)
 	require.Nil(t, r.L1Fee)
@@ -82,6 +83,7 @@ func TestReceiptUnmarshalJSONNullOpFields(t *testing.T) {
 	require.Nil(t, r.L1BaseFeeScalar)
 	require.Nil(t, r.OperatorFeeScalar)
 	require.Nil(t, r.DepositNonce)
+	require.Nil(t, r.OPGasRefund)
 }
 
 func TestReceiptMarshalJSONRoundTrip(t *testing.T) {
