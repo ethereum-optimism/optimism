@@ -135,7 +135,9 @@ contract ResourceMetering_User is StdUtils, ResourceMetering {
         }
     }
 
-    function _burnInternal(uint64 _gasToBurn) private metered(_gasToBurn) { }
+    function _burnInternal(uint64 _gasToBurn) private {
+        _metered(_gasToBurn, gasleft());
+    }
 }
 
 contract ResourceMetering_Invariant is StdInvariant, InvariantTest {
