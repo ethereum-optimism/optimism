@@ -95,7 +95,7 @@ type TwoL2SupernodeInterop struct {
 	DelaySeconds uint64
 
 	// InteropFilter provides direct access to the in-process interop filter.
-	// nil if not using interop filter (WithInteropFilter() not set).
+	// nil if no chain schedules Lagoon, or with WithPermissiveInteropFilter().
 	InteropFilter *sysgo.InteropFilter
 
 	timeTravel *clock.AdvancingClock

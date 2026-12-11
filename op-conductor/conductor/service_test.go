@@ -524,6 +524,21 @@ func (s *OpConductorTestSuite) TestLeadershipPolicyTransfersAfterUnhealthySequen
 	s.cons.AssertExpectations(s.T())
 }
 
+func (s *OpConductorTestSuite) TestSequencerHealthyRequiresHealthCheck() {
+	oc := s.conductor
+	s.True(oc.healthy.Load(), "the control loop assumes health at startup")
+	s.False(oc.SequencerHealthy(s.ctx))
+
+	oc.handleHealthUpdate(nil)
+	s.True(oc.SequencerHealthy(s.ctx), "the first successful check confirms health")
+
+	oc.handleHealthUpdate(health.ErrSequencerNotHealthy)
+	s.False(oc.SequencerHealthy(s.ctx))
+
+	oc.handleHealthUpdate(nil)
+	s.True(oc.SequencerHealthy(s.ctx))
+}
+
 func TestClosedHealthChannelRetainsHealthAndWarns(t *testing.T) {
 	logger, captured := testlog.CaptureLogger(t, log.LevelWarn)
 	updates := make(chan error)
@@ -1582,6 +1597,196 @@ type transferStrategyFunc func(context.Context, string, *consensus.ClusterMember
 
 func (f transferStrategyFunc) SelectTargets(ctx context.Context, self string, membership *consensus.ClusterMembership) (TransferTargets, error) {
 	return f(ctx, self, membership)
+}
+
+func TestHealthDrivenTransferSelectsBeforeStop(t *testing.T) {
+	membership := voters("seq1", "seq2", "seq3")
+	newConductor := func(t *testing.T, strategy TransferStrategy) (*OpConductor, *consensusmocks.Consensus, *clientmocks.SequencerControl) {
+		t.Helper()
+		cons := consensusmocks.NewConsensus(t)
+		ctrl := clientmocks.NewSequencerControl(t)
+		oc := &OpConductor{
+			log:              testlog.Logger(t, log.LevelDebug),
+			metrics:          &metrics.NoopMetricsImpl{},
+			cons:             cons,
+			ctrl:             ctrl,
+			transferStrategy: strategy,
+			shutdownCtx:      t.Context(),
+			prevState:        NewState(true, true, true),
+			actionCh:         make(chan struct{}, 1),
+			retryBackoff:     func() time.Duration { return 0 },
+		}
+		oc.leader.Store(true)
+		oc.seqActive.Store(true)
+		return oc, cons, ctrl
+	}
+
+	t.Run("select once and try candidates in order after stopping", func(t *testing.T) {
+		var selections int
+		strategy := transferStrategyFunc(func(_ context.Context, _ string, membership *consensus.ClusterMembership) (TransferTargets, error) {
+			selections++
+			return TransferTargets{Targets: membership.Servers[1:]}, nil
+		})
+		oc, cons, ctrl := newConductor(t, strategy)
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once(),
+			ctrl.EXPECT().StopSequencer(mock.Anything).Run(func(context.Context) {
+				require.Equal(t, 1, selections)
+			}).Return(common.Hash{}, nil).Once(),
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(errors.New("target unavailable")).Once(),
+			cons.EXPECT().TransferLeaderTo("seq3", "seq3:50050").Return(nil).Once(),
+		)
+		oc.action()
+		require.Equal(t, 1, selections)
+		require.False(t, oc.seqActive.Load())
+		require.False(t, oc.leader.Load())
+	})
+
+	t.Run("stop failure still attempts transfer", func(t *testing.T) {
+		strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return TransferTargets{Targets: membership.Servers[1:2]}, nil
+		})
+		oc, cons, ctrl := newConductor(t, strategy)
+		metricer := &transferRecordingMetrics{}
+		oc.metrics = metricer
+		stopErr := errors.New("stop failed")
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once(),
+			ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, stopErr).Once(),
+			cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(nil).Once(),
+		)
+		require.ErrorIs(t, oc.stopAndTransfer(), stopErr)
+		require.Equal(t, []bool{true}, metricer.transfers)
+		require.False(t, oc.leader.Load())
+	})
+
+	for _, tc := range []struct {
+		name       string
+		active     bool
+		err        error
+		wantQueued int
+	}{
+		{name: "empty list keeps sequencing", active: true},
+		{name: "selection error retries while active", active: true, err: errors.New("selection failed"), wantQueued: 1},
+		{name: "selection error retries while stopped", err: errors.New("selection failed"), wantQueued: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+				return TransferTargets{}, tc.err
+			})
+			oc, cons, _ := newConductor(t, strategy)
+			metricer := &transferRecordingMetrics{}
+			oc.metrics = metricer
+			oc.seqActive.Store(tc.active)
+			cons.EXPECT().ServerID().Return("seq1")
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once()
+
+			oc.action()
+			require.Equal(t, tc.active, oc.seqActive.Load())
+			require.True(t, oc.leader.Load())
+			require.Len(t, oc.actionCh, tc.wantQueued)
+			require.Empty(t, metricer.transfers)
+		})
+	}
+
+	t.Run("round robin keeps sequencing when there is only one voter", func(t *testing.T) {
+		oc, cons, _ := newConductor(t, RoundRobinTransferStrategy{})
+		cons.EXPECT().ServerID().Return("seq1")
+		cons.EXPECT().ClusterMembership().Return(voters("seq1"), nil).Once()
+
+		oc.action()
+		require.True(t, oc.seqActive.Load())
+		require.True(t, oc.leader.Load())
+	})
+
+	t.Run("empty list with Raft fallback stops before transferring", func(t *testing.T) {
+		strategy := transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return TransferTargets{AllowRaftFallback: true}, nil
+		})
+		oc, cons, ctrl := newConductor(t, strategy)
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			cons.EXPECT().ClusterMembership().Return(membership, nil).Once(),
+			ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once(),
+			cons.EXPECT().TransferLeader().Return(nil).Once(),
+		)
+		oc.action()
+		require.False(t, oc.seqActive.Load())
+		require.False(t, oc.leader.Load())
+	})
+
+	t.Run("default Raft stops before transferring", func(t *testing.T) {
+		oc, cons, ctrl := newConductor(t, nil)
+		cons.EXPECT().ServerID().Return("seq1")
+		mock.InOrder(
+			ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once(),
+			cons.EXPECT().TransferLeader().Return(nil).Once(),
+		)
+		oc.action()
+		require.False(t, oc.seqActive.Load())
+		require.False(t, oc.leader.Load())
+	})
+}
+
+func TestHealthDrivenTransferReportsNoTargets(t *testing.T) {
+	const metricName = "op_conductor_unhealthy_leader_no_transfer_targets"
+	cons := consensusmocks.NewConsensus(t)
+	ctrl := clientmocks.NewSequencerControl(t)
+	m := metrics.NewMetrics()
+	var selection TransferTargets
+	var selectionErr error
+	oc := &OpConductor{
+		log:          testlog.Logger(t, log.LevelDebug),
+		metrics:      m,
+		cons:         cons,
+		ctrl:         ctrl,
+		shutdownCtx:  t.Context(),
+		prevState:    NewState(true, false, true),
+		retryBackoff: func() time.Duration { return 0 },
+		transferStrategy: transferStrategyFunc(func(context.Context, string, *consensus.ClusterMembership) (TransferTargets, error) {
+			return selection, selectionErr
+		}),
+	}
+	oc.leader.Store(true)
+	oc.seqActive.Store(true)
+	membership := voters("seq1", "seq2")
+	cons.EXPECT().ServerID().Return("seq1")
+	cons.EXPECT().ClusterMembership().Return(membership, nil)
+
+	requireGauge := func(want float64) {
+		t.Helper()
+		families, err := m.Registry().Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() == metricName {
+				require.Len(t, family.GetMetric(), 1)
+				require.Equal(t, want, family.GetMetric()[0].GetGauge().GetValue())
+				return
+			}
+		}
+		t.Fatalf("metric %s not found", metricName)
+	}
+
+	requireGauge(0)
+	oc.action()
+	requireGauge(1)
+	oc.action()
+	selectionErr = errors.New("selection failed")
+	oc.action()
+	requireGauge(1)
+
+	selectionErr = nil
+	selection.Targets = membership.Servers[1:]
+	ctrl.EXPECT().StopSequencer(mock.Anything).Return(common.Hash{}, nil).Once()
+	cons.EXPECT().TransferLeaderTo("seq2", "seq2:50050").Return(errors.New("target unavailable")).Once()
+	oc.action()
+	requireGauge(0)
+
+	selection.Targets = nil
+	oc.action()
+	requireGauge(1)
 }
 
 func TestTransferLeaderStrategy(t *testing.T) {

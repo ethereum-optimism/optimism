@@ -15,7 +15,7 @@ updates:
     ignore:
       # go-ethereum version bumps are made deliberately: a release can change gas accounting,
       # blob schedules and Engine API versions the OP Stack must follow (see the "go-ethereum
-      # version bumps" section of docs/ai/opgeth-decoupling.md). Listing the update types keeps
+      # version bumps" section of docs/ai/upstream-go-ethereum.md). Listing the update types keeps
       # security updates enabled.
       - dependency-name: "github.com/ethereum/go-ethereum"
         update-types:

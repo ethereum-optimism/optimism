@@ -525,14 +525,14 @@ pub async fn run(config: RunConfig) -> Result<Verdict> {
     Ok(Verdict::Valid)
 }
 
-/// The batch of entries of `missing`, from their receipts on the L2 nodes, computed by the
-/// `log-commitment` ELF, or natively with `--native-core`.
-async fn commit_missing_blocks(
-    config: &RunConfig,
+/// The log-commitment stdin of `missing`, from their receipts on the L2 nodes at
+/// `l2_node_addresses`.
+pub async fn log_commitment_stdin_for_missing(
+    l2_node_addresses: &[String],
     missing: &[MissingLogCommitment],
-) -> Result<Vec<u8>> {
+) -> Result<SP1Stdin> {
     let mut clients = BTreeMap::new();
-    for address in &config.l2_node_addresses {
+    for address in l2_node_addresses {
         let client = L2BlockClient::connect(address).await?;
         clients.insert(client.chain_id().await?, client);
     }
@@ -544,7 +544,16 @@ async fn commit_missing_blocks(
         let receipts = client.receipts(block.block_hash, block.receipts_root).await?;
         blocks.push(BlockReceipts { receipts_root: block.receipts_root, receipts });
     }
-    let stdin = build_log_commitment_stdin_from_receipts(&blocks)?;
+    build_log_commitment_stdin_from_receipts(&blocks)
+}
+
+/// The batch of entries of `missing`, from their receipts on the L2 nodes, computed by the
+/// `log-commitment` ELF, or natively with `--native-core`.
+async fn commit_missing_blocks(
+    config: &RunConfig,
+    missing: &[MissingLogCommitment],
+) -> Result<Vec<u8>> {
+    let stdin = log_commitment_stdin_for_missing(&config.l2_node_addresses, missing).await?;
     if config.native_core {
         return Ok(expected_batch_public_values(&stdin));
     }

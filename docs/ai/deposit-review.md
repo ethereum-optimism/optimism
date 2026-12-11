@@ -86,7 +86,7 @@ It does not vendor them. `op-alloy-consensus` holds the wire format and the sour
 | Upgrade bundle data | [L2 upgrades](https://specs.optimism.io/protocol/l2-upgrades-1-execution.html) | `op-core/nuts/bundles`: the per-fork NUT bundle JSON, shared by both clients | the same JSON files | n/a |
 | Validation and authorization | [Validation and authorization](https://specs.optimism.io/protocol/deposits.html#validation-and-authorization-of-deposited-transactions) | n/a | `op-revm`: `validate_env`, `validate_initial_tx_gas`; `op-evm2`: `handler::deposit::prepare` | `OptimismPortal2`: `depositTransaction` |
 | Mint, caller deduction, nonce | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Nonce handling](https://specs.optimism.io/protocol/deposits.html#nonce-handling) | n/a | `op-revm`: `validate_against_state_and_deduct_caller`; `op-evm2`: `handler::deposit::prepare`, `failed_deposit` | `OptimismPortal2`, `ETHLockbox` |
-| Gas result, refunds, system transactions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Regolith](https://specs.optimism.io/protocol/regolith/overview.html) | n/a | `op-revm`: `last_frame_result`, `refund`, `tx_gas`; `alloy-op-evm`: `validate_block_gas`; `op-evm2`: `handler::deposit::execute` | `ResourceMetering`: `metered`, `useGas` |
+| Gas result, refunds, system transactions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution), [Regolith](https://specs.optimism.io/protocol/regolith/overview.html) | n/a | `op-revm`: `last_frame_result`, `refund`, `tx_gas`; `alloy-op-evm`: `validate_block_gas`; `op-evm2`: `handler::deposit::execute` | `ResourceMetering`: `_metered`, `useGas` |
 | Fee exemptions | [Execution](https://specs.optimism.io/protocol/deposits.html#execution) | n/a | `op-revm`: `reward_beneficiary`, `reimburse_caller`; `op-evm2`: `handler::deposit::execute`, which runs without `OpTxHandlerHooks`, `is_fee_exempt` in `l1block.rs`, `encoded_tx_da_footprint` | n/a |
 | Post-exec refund eligibility | [Lagoon post-exec](https://specs.optimism.io/protocol/lagoon/post-exec.html), [Lagoon SDM](https://specs.optimism.io/protocol/lagoon/sdm.html) | n/a | `alloy-op-evm`: `post_exec_settlement_deltas`, `sanitize_producer_refund`, `verifier_post_exec_refund_for_tx` | n/a |
 | Failure semantics | [Execution](https://specs.optimism.io/protocol/deposits.html#execution) | n/a | `op-revm`: `execution_result`, `catch_error_failed_deposit`; `op-evm2`: `failed_deposit`, `DepositFailure` | n/a |
@@ -105,8 +105,11 @@ A change to the execution rules in `op-revm` needs the same change in `op-evm2`.
 
 The receipts-root encoding is the exception.
 Three implementations reproduce it: op-node in Go, `reth-optimism-consensus`, and `kona-executor`.
-Each one applies the Regolith-to-Canyon nonce strip with its own fork predicate.
+The Rust implementations apply the Regolith-to-Canyon nonce strip with their own fork predicate.
+Go has no fork predicate: `Receipts.EncodeIndex` in `op-core/types/receipt_consensus.go` drops the nonce whenever `DepositReceiptVersion` is nil, so it relies on execution setting the version only from Canyon on.
 Compare all three when a change touches the deposit receipt.
+`reth-optimism-consensus` has a second input: `validate_block_post_execution` can receive a receipts root that reth's engine tree computed in advance.
+The engine tree encodes each receipt as it is, so that root is wrong where the nonce strip applies and must not be used there.
 
 Fork gates live in `alloy-op-hardforks` and in `op-node/rollup`.
 `op-revm` and `op-evm2` each map every OP fork onto an L1 specification identifier.

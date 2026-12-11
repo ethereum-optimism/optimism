@@ -26,6 +26,13 @@ abstract contract Test is ForgeTest {
         vm.assume(_addr != address(0x100));
     }
 
+    /// @notice Call in `setUp` if fuzz tests use `vm.parseJson` or `vm.serialize*` and `setUp` doesn't.
+    ///         Otherwise forge resolves all struct definitions again in each run. Meanwhile the thread
+    ///         can pick up other tests, so a fuzz test can time out after a few runs and still pass.
+    function warmJsonCheatcodes() internal pure {
+        vm.parseJson("{\"a\":1}");
+    }
+
     /// @notice Counts calldata tokens as EIP-7623 defines them: one per zero byte, four per
     ///         non-zero byte.
     /// @param _data The calldata to count.

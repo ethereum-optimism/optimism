@@ -24,9 +24,11 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/apis"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/txplan"
 
 	safety "github.com/ethereum-optimism/optimism/op-service/eth/safety"
 	"github.com/ethereum/go-ethereum/common"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -990,10 +992,21 @@ func RunPreForkActivationTest(t devtest.T, sys *presets.SimpleInterop) {
 
 	// Execute the message on chain B. Interop is not active so the CrossL2Inbox
 	// call reverts, but the tx is still included — the supervisor must not
-	// re-org out reverted interop transactions when the fork is inactive.
-	execMsg := aliceB.SendExecMessage(initMsg, dsl.WithFixedGasLimit(100_000), dsl.WithExpectRevert())
+	// re-org out reverted interop transactions when the fork is inactive. The
+	// test sequencer includes it directly, as op-reth's pool rejects cross-chain
+	// txs before interop.
+	initOutput, err := initMsg.Tx.Result.Eval(t.Ctx())
+	t.Require().NoError(err)
+	execTx := dsl.SubmitExecForMessage(initOutput.Entries[0], aliceB)
+	txplan.WithGasLimit(100_000)(execTx)
+	sys.L2CLB.StopSequencer()
+	sys.TestSequencer.SequenceBlockWithPlannedTxs(t, sys.L2ELB.BlockRefByLabel(eth.Unsafe).Hash, aliceB, execTx)
+	signedExecTx, err := execTx.Signed.Eval(t.Ctx())
+	t.Require().NoError(err)
+	execReceipt := sys.L2ELB.WaitForReceipt(signedExecTx.Hash())
+	t.Require().Equal(gethtypes.ReceiptStatusFailed, execReceipt.Status, "exec tx should revert")
 
-	endTimestamp := sys.L2ChainB.TimestampForBlockNum(bigs.Uint64Strict(execMsg.BlockNumber()))
+	endTimestamp := sys.L2ChainB.TimestampForBlockNum(bigs.Uint64Strict(execReceipt.BlockNumber))
 	t.Require().False(chains[0].Cfg.IsInterop(endTimestamp), "Interop should not be active")
 
 	sys.SuperRoots.AwaitValidatedTimestamp(endTimestamp)

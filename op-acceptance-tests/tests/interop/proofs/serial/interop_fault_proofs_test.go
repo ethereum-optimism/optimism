@@ -77,7 +77,8 @@ func TestInteropFaultProofs_VariedBlockTimes_FasterChainB(gt *testing.T) {
 
 func TestInteropFaultProofs_InvalidBlock(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewSimpleInterop(t)
+	// A permissive filter lets the invalid executing message into the txpool and a block.
+	sys := presets.NewSimpleInterop(t, presets.WithPermissiveInteropFilter())
 	sfp.RunInvalidBlockTest(t, sys, proofRunners()...)
 }
 
@@ -149,7 +150,8 @@ func TestInteropFaultProofs_CycleReplacementPreservesAcyclicPrerequisite(gt *tes
 
 func TestInteropFaultProofs_DepositMessage_InvalidExecution(gt *testing.T) {
 	t := devtest.SerialT(gt)
-	sys := presets.NewSimpleInterop(t)
+	// A permissive filter lets the invalid executing message into the txpool and a block.
+	sys := presets.NewSimpleInterop(t, presets.WithPermissiveInteropFilter())
 	sfp.RunDepositMessageInvalidExecutionTest(t, sys, proofRunners()...)
 }
 

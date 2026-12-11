@@ -1,0 +1,101 @@
+---
+title: 보안 권고
+description: OP Stack 코드에 대해 공개된 보안 권고와 각 취약점의 영향을 받는 버전 및 패치된 버전을 확인합니다.
+rss: true
+diataxis: reference
+---
+
+이 페이지에는 OP Labs가 OP Stack 코드에서 수정하고 공개적으로 발표한 보안 취약점이 나열되어 있습니다.
+각 권고에는 심각도, 영향을 받는 버전과 패치된 버전, 그리고 운영자가 취해야 할 조치가 포함되어 있습니다.
+권고는 최신순으로 나열됩니다.
+새 권고가 게시될 때마다 받아 보려면 [RSS 피드](https://docs.optimism.io/ko/op-stack/security/security-advisories/rss.xml)를 구독하십시오.
+
+<Info>
+  취약점을 보고하려면 [보안 정책](/ko/op-stack/security/security-policy)을 따르십시오.
+  공개 이슈를 등록하지 마십시오.
+</Info>
+
+## 권고 읽는 방법 {#how-to-read-an-advisory}
+
+* **심각도(Severity)** 는 [Optimism 버그 바운티 프로그램](https://immunefi.com/bug-bounty/optimism/information/)의 영향 등급인 Critical, High, Medium을 따릅니다.
+* **영향 받는 버전(Affected)** 과 **패치된 버전(Patched)** 에는 릴리스 버전이 나열됩니다. 영향을 받는 버전을 실행 중이라면 패치된 버전 이상으로 업그레이드하십시오.
+* 태그를 사용하여 심각도 또는 구성 요소별로 권고를 필터링할 수 있습니다.
+
+## 권고 {#advisories}
+
+<Update
+  label="op-reth state root"
+  description="op-reth가 잘못된 state root를 가진 블록을 수락할 수 있음"
+  tags={["High", "op-reth"]}
+  rss={{
+    title: "High: op-reth가 잘못된 state root를 가진 블록을 수락할 수 있음",
+    description: "op-reth v2.8.0 이하 버전에서 조작된 L2 트랜잭션으로 인해 op-reth가 잘못된 state root를 가진 블록을 수락할 수 있습니다. op-reth v2.8.1 이상으로 업그레이드하십시오."
+  }}
+>
+
+**영향 받는 버전.**
+op-reth v2.8.0 이하.
+
+**패치된 버전.**
+[op-reth v2.8.1](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.8.1) 이상.
+
+**요약.**
+조작된 L2 트랜잭션으로 인해 op-reth가 잘못된 state root를 가진 블록을 수락할 수 있었습니다.
+
+**영향.**
+op-reth를 실행하는 체인이 영향을 받습니다.
+이 문제로 인해 무허가 결함 증명(permissionless fault proof)이 손상되고, op-reth와 다른 실행 클라이언트 간에 체인 분할이 발생할 수 있었습니다.
+L1 bridge는 위험에 노출되지 않았습니다.
+
+**패치.**
+op-reth v2.8.1에 수정 사항이 포함되어 있으며, 이 수정 사항은 업스트림 reth에 반영되었습니다.
+
+**해결 방법.**
+없습니다. op-reth v2.8.1 이상으로 업그레이드하십시오.
+
+**제보자.**
+Immunefi의 Optimism 버그 바운티 프로그램을 통해 보고되었습니다.
+
+</Update>
+
+<Update
+  label="Glamsterdam withdrawal relay"
+  description="Glamsterdam L1 gas 가격 재조정 이후 출금이 최종 확정되지만 릴레이에 실패할 수 있음"
+  tags={["High", "op-contracts"]}
+  rss={{
+    title: "High: Glamsterdam L1 gas 가격 재조정 이후 출금이 최종 확정되지만 릴레이에 실패할 수 있음",
+    description: "L1 컨트랙트가 op-contracts v9.0.0 이전 버전인 OP Stack 체인에서는, 낮은 최소 gas 한도로 전송된 출금이 Glamsterdam 활성화 이후 L1에서 최종 확정되지만 릴레이에 실패할 수 있습니다. L1에서 Glamsterdam이 활성화되기 전에 op-contracts v9.0.0(Upgrade 21)으로 업그레이드하십시오."
+  }}
+>
+
+**영향 받는 버전.**
+op-contracts v9.0.0 이전 버전.
+
+**패치된 버전.**
+[op-contracts v9.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v9.0.0) (Upgrade 21) 이상.
+
+**요약.**
+Ethereum의 Glamsterdam 하드 포크에서 L1 gas 가격이 재조정된 이후, 낮은 최소 gas 한도로 전송된 출금이 L1에서 최종 확정되지만 `L1CrossDomainMessenger`를 통한 릴레이에 실패할 수 있었습니다.
+이 경우 출금된 자금은 컨트랙트 업그레이드 전까지 동결된 상태로 남게 됩니다.
+
+**영향.**
+L1 컨트랙트가 op-contracts v9.0.0 이전 버전인 OP Stack 체인이 Ethereum L1에서 Glamsterdam이 활성화되면 영향을 받습니다.
+`L1CrossDomainMessenger`를 통해 릴레이되는 L2-to-L1 메시지와 출금이 영향을 받습니다.
+
+**패치.**
+op-contracts v9.0.0에는 두 가지 변경 사항이 포함되어 있습니다.
+
+* `OptimismPortal2`는 messenger 호출이 실패하면 최종 확정을 되돌립니다(revert). 따라서 출금이 최종 확정되지 않은 상태로 남아 더 많은 gas로 재시도할 수 있습니다.
+* `L1CrossDomainMessenger`는 릴레이 호출 후에 더 많은 gas를 예약하므로, L1-to-L2 메시지의 `baseGas`가 더 높아집니다.
+
+**해결 방법.**
+체인은 L1에서 Glamsterdam이 활성화되기 전에 op-contracts v9.0.0으로 업그레이드해야 합니다.
+
+op-contracts v9.0.0의 L2 컨트랙트는 향후 하드 포크 전까지 릴리스되지 않으므로, 위의 `baseGas` 증가는 아직 L2-to-L1 메시지에 적용되지 않습니다.
+`OptimismPortal2` 변경으로 실패한 출금은 항상 재시도할 수 있습니다.
+출금이 첫 번째 시도에서 성공하도록 하려면 다음을 수행하십시오.
+
+1. L2에서 L1으로 출금을 시작하는 경우, `L2StandardBridge` 또는 `L2CrossDomainMessenger`에 전달하는 `minGasLimit` 인수에 105,000을 더하십시오.
+2. L1에서 출금을 최종 확정하는 경우, `tx.origin`을 `0x0000000000000000000000000000000000000001`로 설정하여 gas를 추정하십시오. 그러면 `L1CrossDomainMessenger`에서의 호출이 완료되지 않을 때 해당 호출이 revert됩니다.
+
+</Update>

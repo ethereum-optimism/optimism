@@ -616,7 +616,6 @@ ipnet = "2.11.0"
 libp2p = "0.57.0"
 libp2p-stream = "0.5.0-alpha"
 libp2p-identity = "0.3.0"
-openssl = "0.10.75"
 
 # ==================== MISC ====================
 ambassador = "0.5.0"

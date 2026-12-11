@@ -1,6 +1,7 @@
 //! An implementation of the [`ConnectionGate`] trait.
 
-use crate::{CanonicalIp, ConnectionGate, DialError, gate};
+use crate::{ConnectionGate, DialError, gate};
+use kona_peers::CanonicalIp;
 use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 use std::{
     collections::{HashMap, HashSet},
@@ -134,12 +135,17 @@ impl ConnectionGater {
     }
 
     /// Returns the IP address in the given [`Multiaddr`], in the form the gate matches.
+    ///
+    /// That is the last IP in the address, the one libp2p's TCP transport dials: it skips
+    /// anything before it, including other IPs.
     pub fn ip_from_addr(addr: &Multiaddr) -> Option<CanonicalIp> {
-        addr.iter().find_map(|component| match component {
-            libp2p::multiaddr::Protocol::Ip4(ip) => Some(IpAddr::V4(ip).into()),
-            libp2p::multiaddr::Protocol::Ip6(ip) => Some(IpAddr::V6(ip).into()),
-            _ => None,
-        })
+        addr.iter()
+            .filter_map(|component| match component {
+                libp2p::multiaddr::Protocol::Ip4(ip) => Some(IpAddr::V4(ip).into()),
+                libp2p::multiaddr::Protocol::Ip6(ip) => Some(IpAddr::V6(ip).into()),
+                _ => None,
+            })
+            .last()
     }
 
     /// Looks up the IPs of a host name with the system resolver. This blocks until the lookup is
@@ -404,6 +410,50 @@ fn test_unresolved_dns_name_counts_as_no_ip() {
 
     let refusal = gater.can_dial_addr(&peer_id, &addr, &gate);
     assert!(matches!(refusal, Err(DialError::InvalidIpAddress { .. })), "{refusal:?}");
+}
+
+/// An address outside the allowed subnets isn't dialed. Every dial goes through this check, so
+/// that covers static peers, `opp2p_connectPeer` and the records discovery hands over.
+#[test]
+fn test_addr_outside_allowed_subnets_is_not_dialed() {
+    use crate::{ConnectionGate, DialError};
+
+    let gater = ConnectionGater::new(GaterConfig::default());
+    let gate = gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into());
+    let peer_id = PeerId::random();
+    let can_dial = |ip: &str| {
+        let addr = format!("/ip4/{ip}/tcp/9222/p2p/{peer_id}").parse().unwrap();
+        gater.can_dial_addr(&peer_id, &addr, &gate)
+    };
+
+    assert!(can_dial("10.0.0.1").is_ok());
+    let refusal = can_dial("192.168.0.1");
+    assert!(matches!(refusal, Err(DialError::OutsideAllowedSubnets { .. })), "{refusal:?}");
+}
+
+/// libp2p's TCP transport dials the last IP and port in an address and skips anything before
+/// them, so the gate decides on an address that nests a second IP, such as one given to
+/// `opp2p_connectPeer`, by that last IP too.
+#[cfg(test)]
+#[rstest::rstest]
+#[case::outside_allowed_subnets(|| gate::Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into()))]
+#[case::blocked_address(|| {
+    let mut gate = gate::Behaviour::default();
+    gate.block_addr("192.168.0.1".parse::<IpAddr>().unwrap().into());
+    gate
+})]
+fn test_nested_addr_is_checked_by_the_ip_dialed(#[case] gate: fn() -> gate::Behaviour) {
+    use crate::ConnectionGate;
+
+    let gater = ConnectionGater::new(GaterConfig::default());
+    let peer_id = PeerId::random();
+    let can_dial = |first: &str, last: &str| {
+        let addr = format!("/ip4/{first}/tcp/1/ip4/{last}/tcp/9222/p2p/{peer_id}").parse().unwrap();
+        gater.can_dial_addr(&peer_id, &addr, &gate()).is_ok()
+    };
+
+    assert!(!can_dial("10.0.0.1", "192.168.0.1"), "let through, but libp2p dials 192.168.0.1");
+    assert!(can_dial("192.168.0.1", "10.0.0.1"), "refused, but libp2p dials 10.0.0.1");
 }
 
 #[test]

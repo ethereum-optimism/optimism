@@ -245,11 +245,14 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 
 	l2ELs := make([]L2ELNode, len(l2Nets))
 	var interopFilter *InteropFilter
-	if cfg.UseInteropFilter {
+	// filterELOpts points op-reth ELs at the interop filter, if one runs.
+	var filterELOpts []OpRethOption
+	if !cfg.PermissiveInteropFilter && lagoonScheduled(l2Nets) {
 		filterProxy := tcpproxy.New(t.Logger().New("proxy", "interop-filter"))
 		require.NoError(filterProxy.Start())
 		t.Cleanup(func() { filterProxy.Close() })
 		filterRPC := "http://" + filterProxy.Addr()
+		filterELOpts = []OpRethOption{OpRethWithInteropURL(filterRPC)}
 
 		rollupConfigs := make(map[eth.ChainID]*rollup.Config, len(l2Nets))
 		l2RPCs := make([]string, len(l2Nets))
@@ -259,7 +262,8 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 			rollupConfigs[l2Net.ChainID()] = l2Net.RollupConfig()
 			l2RPCs[i] = l2ELs[i].UserRPC()
 		}
-		interopFilter = startInteropFilter(t, "interop-filter", l2RPCs, rollupConfigs)
+		interopFilter = startInteropFilter(t, "interop-filter", l2RPCs, rollupConfigs,
+			cfg.MessageExpiryWindow)
 		filterProxy.SetUpstream(ProxyAddr(require, interopFilter.HTTPEndpoint()))
 	} else {
 		for i, l2Net := range l2Nets {
@@ -310,7 +314,7 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 	copy(sequencerELs, l2ELs)
 
 	if !supernodeSequencerEnabled {
-		sequencerELOpts := ResolveMixedL2ELOpts(t)
+		sequencerELOpts := append(ResolveMixedL2ELOpts(t), filterELOpts...)
 		lightSeqStopped := cfg.SupernodeVNSequencerForBootstrap
 		for i, l2Net := range l2Nets {
 			sequencerELs[i] = startSequencerEL(t, l2Net, jwtPath, jwtSecret, sequencerELOpts...)
@@ -365,6 +369,17 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 		TimeTravel:    timeTravelClock,
 		InteropFilter: interopFilter,
 	}, activationTime
+}
+
+// lagoonScheduled reports whether the genesis of any of the networks schedules Lagoon. It reads the
+// genesis op-reth boots from, as buildMixedOpRethNode does to decide on a permissive filter.
+func lagoonScheduled(l2Nets []*L2Network) bool {
+	for _, l2Net := range l2Nets {
+		if l2Net.genesis.Config.LagoonTime != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func buildMultiL2RuntimeWorld(

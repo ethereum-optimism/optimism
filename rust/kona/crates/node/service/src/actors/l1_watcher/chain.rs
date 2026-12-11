@@ -4,10 +4,9 @@ use super::{L1WatcherActorError, L1WatcherDerivationClient};
 use alloy_primitives::Address;
 use kona_genesis::RollupConfig;
 use kona_protocol::BlockInfo;
-use kona_providers_alloy::{AlloyChainProvider, BlockLabel};
-use kona_rpc::L1WatcherQueries;
+use kona_providers_alloy::AlloyChainProvider;
 use std::sync::Arc;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 /// A single L2 chain served by the [`L1WatcherActor`](super::L1WatcherActor).
 ///
@@ -22,10 +21,6 @@ pub struct L1WatcherChain<L1WatcherDerivationClient_> {
     /// The source of truth for this chain's unsafe block signer, read from `SystemConfig`. Gossip
     /// validation and block signing subscribe to it.
     pub(super) block_signer_sender: watch::Sender<Address>,
-    /// The L1 block that this chain's derivation has reached, served as `current_l1`.
-    pub(super) derivation_origin: watch::Receiver<Option<BlockInfo>>,
-    /// The inbound queries for this chain.
-    pub(super) inbound_queries: mpsc::Receiver<L1WatcherQueries>,
 }
 
 impl<L1WatcherDerivationClient_> L1WatcherChain<L1WatcherDerivationClient_> {
@@ -34,16 +29,8 @@ impl<L1WatcherDerivationClient_> L1WatcherChain<L1WatcherDerivationClient_> {
         rollup_config: Arc<RollupConfig>,
         derivation_client: L1WatcherDerivationClient_,
         block_signer_sender: watch::Sender<Address>,
-        derivation_origin: watch::Receiver<Option<BlockInfo>>,
-        inbound_queries: mpsc::Receiver<L1WatcherQueries>,
     ) -> Self {
-        Self {
-            rollup_config,
-            derivation_client,
-            block_signer_sender,
-            derivation_origin,
-            inbound_queries,
-        }
+        Self { rollup_config, derivation_client, block_signer_sender }
     }
 
     /// The id of the L2 chain this instance serves.
@@ -56,8 +43,8 @@ impl<L1WatcherDerivationClient_> L1WatcherChain<L1WatcherDerivationClient_>
 where
     L1WatcherDerivationClient_: L1WatcherDerivationClient,
 {
-    /// Runs independent forwarding, configuration, and query loops for this chain. A closed
-    /// channel tears down only this worker; slow RPCs cannot hold up shared L1 observation.
+    /// Runs independent forwarding and signer loops for this chain. A closed channel tears down
+    /// only this worker; slow RPCs cannot hold up shared L1 observation.
     pub(super) async fn run(
         self,
         provider: AlloyChainProvider,
@@ -65,13 +52,7 @@ where
         finalized: tokio::sync::watch::Receiver<Option<BlockInfo>>,
     ) -> Result<(), L1WatcherActorError<BlockInfo>> {
         let chain_id = self.chain_id();
-        let Self {
-            rollup_config,
-            derivation_client,
-            block_signer_sender,
-            derivation_origin,
-            mut inbound_queries,
-        } = self;
+        let Self { rollup_config, derivation_client, block_signer_sender } = self;
         let mut heads = head.clone();
         let mut finalized = finalized;
         let forward = async {
@@ -97,9 +78,7 @@ where
             Ok::<(), L1WatcherActorError<BlockInfo>>(())
         };
         let signer = Self::refresh_signer(&provider, &rollup_config, &block_signer_sender, head);
-        let queries =
-            Self::serve_queries(&provider, &rollup_config, derivation_origin, &mut inbound_queries);
-        tokio::try_join!(forward, signer, queries)?;
+        tokio::try_join!(forward, signer)?;
         Ok(())
     }
 
@@ -133,53 +112,6 @@ where
                     warn!(target: "l1_watcher", chain_id = config.l2_chain_id.id(), ?result, "Failed to refresh unsafe block signer; retaining previous value")
                 }
             }
-        }
-    }
-
-    async fn serve_queries(
-        provider: &AlloyChainProvider,
-        config: &RollupConfig,
-        derivation_origin: watch::Receiver<Option<BlockInfo>>,
-        queries: &mut mpsc::Receiver<L1WatcherQueries>,
-    ) -> Result<(), L1WatcherActorError<BlockInfo>> {
-        while let Some(query) = queries.recv().await {
-            match query {
-                L1WatcherQueries::Config(sender) => {
-                    let _ = sender.send(config.clone());
-                }
-                L1WatcherQueries::L1State(sender) => {
-                    let current = *derivation_origin.borrow();
-                    let _ = sender.send(Self::l1_state(provider, current).await);
-                }
-            }
-        }
-        Err(L1WatcherActorError::StreamEnded)
-    }
-
-    async fn l1_state(
-        provider: &AlloyChainProvider,
-        current_l1: Option<BlockInfo>,
-    ) -> kona_rpc::L1State {
-        let read = |label| async move {
-            provider
-                .block_info_by_label(label)
-                .await
-                .inspect_err(|error| {
-                    warn!(target: "l1_watcher", ?label, %error, "L1 state query failed");
-                })
-                .ok()
-        };
-        let (head_l1, finalized_l1, safe_l1) = tokio::join!(
-            read(BlockLabel::Latest),
-            read(BlockLabel::Finalized),
-            read(BlockLabel::Safe)
-        );
-        kona_rpc::L1State {
-            current_l1,
-            current_l1_finalized: finalized_l1,
-            head_l1,
-            finalized_l1,
-            safe_l1,
         }
     }
 }
