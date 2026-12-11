@@ -48,6 +48,9 @@ func (m *StepMatcherFlag) Set(value string) error {
 		if err != nil {
 			return fmt.Errorf("failed to parse step interval number: %w", err)
 		}
+		if when == 0 {
+			return fmt.Errorf("step interval must be non-zero: %q", value)
+		}
 		m.matcher = func(st VMState) bool {
 			return st.GetStep()%when == 0
 		}
