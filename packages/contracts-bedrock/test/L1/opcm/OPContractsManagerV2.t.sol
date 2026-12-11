@@ -1133,8 +1133,9 @@ contract OPContractsManagerV2_Upgrade_Test is OPContractsManagerV2_Upgrade_TestI
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
         skipIfSysFeatureEnabled(Features.INTEROP);
 
-        // This also runs on OP Mainnet for completeness, but for now never set a hook on a chain
-        // that carries migrated pre-Bedrock withdrawals. See
+        // This runs on every forked chain, OP Mainnet included, only to check that the override
+        // works against live state. It does not mean OP Mainnet may get a hook: never set one on a
+        // chain that carries migrated pre-Bedrock withdrawals. See
         // https://github.com/ethereum-optimism/optimism/issues/24397
         address hook = _mockBridgeHook("bridgeHook");
         v2UpgradeInput.extraInstructions
