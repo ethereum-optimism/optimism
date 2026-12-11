@@ -234,7 +234,12 @@ pub struct RollupArgs {
     ///
     /// Disagreement detection is best-effort: once the quorum is reached the remaining endpoints
     /// are not awaited, so a slow dissenter beyond the quorum may go unseen.
-    #[arg(long = "rollup.interop-min-responses", value_name = "INTEROP_MIN_RESPONSES")]
+    #[arg(
+        long = "rollup.interop-min-responses",
+        value_name = "INTEROP_MIN_RESPONSES",
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
+        requires = "interop_http"
+    )]
     pub interop_min_responses: Option<usize>,
 
     /// Safety level for interop filter validation.
@@ -518,6 +523,28 @@ mod tests {
         ])
         .args;
         assert_eq!(args, expected_args);
+    }
+
+    #[test]
+    fn test_parse_interop_min_responses_rejects_zero_and_missing_endpoints() {
+        assert!(
+            CommandParser::<RollupArgs>::try_parse_from([
+                "reth",
+                "--rollup.interop-http",
+                "http://a:1",
+                "--rollup.interop-min-responses",
+                "0",
+            ])
+            .is_err()
+        );
+        assert!(
+            CommandParser::<RollupArgs>::try_parse_from([
+                "reth",
+                "--rollup.interop-min-responses",
+                "1",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

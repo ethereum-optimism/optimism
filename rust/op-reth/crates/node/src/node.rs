@@ -1302,7 +1302,7 @@ where
             ctx.chain_spec().chain_id(),
             interop_scheduled,
         )
-        .await;
+        .await?;
 
         let blob_store = reth_node_builder::components::create_blob_store(ctx)?;
         let validator =
@@ -1426,10 +1426,16 @@ async fn interop_filter_client(
     failsafe: InteropFailsafe,
     chain_id: u64,
     interop_scheduled: bool,
-) -> Option<InteropFilterClient> {
+) -> eyre::Result<Option<InteropFilterClient>> {
     if endpoints.is_empty() {
+        if let Some(min_responses) = min_responses {
+            eyre::bail!(
+                "--rollup.interop-min-responses ({min_responses}) is set without any \
+                 --rollup.interop-http endpoint"
+            );
+        }
         if !interop_scheduled {
-            return None;
+            return Ok(None);
         }
         warn!(target: "reth::cli",
             "Interop is scheduled and no interop filter is configured (--rollup.interop-http): the \
@@ -1447,14 +1453,16 @@ async fn interop_filter_client(
             "Interop filter configured: a tx is accepted only when {effective_min_responses} of {endpoint_count} endpoints return a definitive verdict and all agree it is valid"
         );
     }
-    let has_endpoints = !endpoints.is_empty();
     let mut builder = InteropFilterClient::builder(endpoints, chain_id)
         .minimum_safety(safety_level)
         .failsafe(failsafe);
-    if has_endpoints && let Some(min) = min_responses {
+    if let Some(min) = min_responses {
         builder = builder.min_responses(min);
     }
-    Some(builder.build().await)
+    let client = builder.build().await.map_err(|err| {
+        eyre::eyre!("invalid --rollup.interop-http / --rollup.interop-min-responses: {err}")
+    })?;
+    Ok(Some(client))
 }
 
 /// A basic optimism payload service builder
@@ -1789,7 +1797,7 @@ mod tests {
         let client = |endpoints: Vec<String>, interop_scheduled| {
             interop_filter_client(
                 endpoints,
-                Some(2),
+                None,
                 SafetyLevel::CrossUnsafe,
                 InteropFailsafe::default(),
                 10,
@@ -1797,9 +1805,10 @@ mod tests {
             )
         };
 
-        assert!(client(Vec::new(), false).await.is_none());
+        assert!(client(Vec::new(), false).await.expect("valid config").is_none());
 
-        let unconfigured = client(Vec::new(), true).await.expect("interop is scheduled");
+        let unconfigured =
+            client(Vec::new(), true).await.expect("valid config").expect("interop is scheduled");
         let verdict = unconfigured
             .check_access_list(&[B256::ZERO], ExecutingDescriptor::new(10, 0, None))
             .await;
@@ -1807,8 +1816,27 @@ mod tests {
 
         let endpoints =
             vec!["http://interop.local".to_string(), "http://interop2.local".to_string()];
-        assert!(client(endpoints.clone(), false).await.is_some());
-        assert!(client(endpoints, true).await.is_some());
+        assert!(client(endpoints.clone(), false).await.expect("valid config").is_some());
+        assert!(client(endpoints, true).await.expect("valid config").is_some());
+    }
+
+    /// A quorum set without any endpoint is a startup error on every chain: the operator meant to
+    /// run with a filter, and without one the node would reject every interop tx.
+    #[tokio::test]
+    async fn interop_filter_client_rejects_min_responses_without_endpoints() {
+        for interop_scheduled in [false, true] {
+            let err = interop_filter_client(
+                Vec::new(),
+                Some(1),
+                SafetyLevel::CrossUnsafe,
+                InteropFailsafe::default(),
+                10,
+                interop_scheduled,
+            )
+            .await
+            .expect_err("min responses without endpoints");
+            assert!(err.to_string().contains("--rollup.interop-http"), "{err}");
+        }
     }
 
     #[test]
