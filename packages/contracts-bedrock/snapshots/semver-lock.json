@@ -36,8 +36,8 @@
     "sourceCodeHash": "0x1f2793450fa627428450c2040cab19a63db235f2cccdae63baa4959bec7f9d8c"
   },
   "src/L1/opcm/OPContractsManagerV2.sol:OPContractsManagerV2": {
-    "initCodeHash": "0xb924794b241094304fc62c839156dfa4f3e3e19c4337e2bdbbbf064a420630ba",
-    "sourceCodeHash": "0xb6fb2b3776876a8ef9dd749b0f9bcb9f380fa263396ab6ccc6e01e16dc2a4e4d"
+    "initCodeHash": "0x0ac254b14ea38e0f49eb27fe35f28acc7764c97fe92761966abc0fe5a557ad2d",
+    "sourceCodeHash": "0x6ed36ce2313086cc96c1a1d885256fcc81f9e548eaf17281ac9cea53836f2c81"
   },
   "src/L2/BaseFeeVault.sol:BaseFeeVault": {
     "initCodeHash": "0x18650c65fa6f23fefc6f0c5fff605f12be99fce0bfbcbc0644403138e4c8bb12",

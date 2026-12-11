@@ -17,7 +17,6 @@ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 // Libraries
 import { Config } from "scripts/libraries/Config.sol";
 import { console } from "forge-std/console.sol";
-import { DevFeatures } from "src/libraries/DevFeatures.sol";
 
 // Interfaces
 import { IOptimismMintableERC20Full } from "interfaces/universal/IOptimismMintableERC20Full.sol";
@@ -86,7 +85,6 @@ abstract contract CommonTest is Test, Setup, Events {
         }
 
         if (useInteropOverride) {
-            skipIfDevFeatureEnabled(DevFeatures.BRIDGE_HOOK);
             console.log("CommonTest: enabling interop");
             deploy.cfg().setUseInterop(true);
         }

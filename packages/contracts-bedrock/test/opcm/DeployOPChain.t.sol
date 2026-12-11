@@ -230,8 +230,6 @@ contract DeployOPChain_Test is DeployOPChain_TestBase {
     /// @notice Tests that a bridge hook in the input is wired onto the portal by the initial
     ///         OPCM deploy.
     function test_run_bridgeHookSet_succeeds() public {
-        skipIfDevFeatureDisabled(DevFeatures.BRIDGE_HOOK);
-
         address hook = makeAddr("bridgeHook");
         vm.etch(hook, hex"00");
         deployOPChainInput.bridgeHook = IBridgeHook(hook);
