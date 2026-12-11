@@ -268,6 +268,15 @@ pub enum ProposerGauge {
         message = "Total number of failed log-commitment batch proofs"
     )]
     LogBatchError,
+    /// Total number of timestamps given their own log-commitment batches because their
+    /// single-timestamp consolidation did not fit under the stdin limit with the game's batches.
+    /// Each also fails at most one proving attempt; the next attempt proves the timestamp with
+    /// them.
+    #[strum(
+        serialize = "op_zk_proposer_log_timestamp_batch_sets",
+        message = "Total number of timestamps given their own log-commitment batches"
+    )]
+    LogTimestampBatchSets,
     /// Total number of proving spans halved because they exceeded a size, estimate or execution
     /// limit.
     #[strum(

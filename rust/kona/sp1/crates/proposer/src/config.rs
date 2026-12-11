@@ -505,7 +505,7 @@ const DEFAULT_RANGE_GAS_LIMIT: u64 = 200_000_000_000;
 const DEFAULT_AGG_GAS_LIMIT: u64 = 1_000_000_000;
 /// A full batch, about 0.44 of the limit in measured PGU, takes about 45 minutes on a fast prover,
 /// so bidders accept it under the default timeout.
-const DEFAULT_LOG_GAS_LIMIT: u64 = 100_000_000_000;
+pub(crate) const DEFAULT_LOG_GAS_LIMIT: u64 = 100_000_000_000;
 
 /// Floor on how long an auction stays open, so the field can bid and undercut
 /// rather than the fastest poller winning at the ceiling. Observed arrivals are

@@ -14,14 +14,16 @@ import (
 )
 
 const (
-	metricPollInterval         = 100 * time.Millisecond
-	stateWaitTimeout           = 10 * time.Minute
-	defenseTasksSpawnedMetric  = "op_zk_proposer_games_defense_spawned"
-	gameProvingFailuresMetric  = "op_zk_proposer_game_proving_error"
-	logBatchesSubmittedMetric  = "op_zk_proposer_log_batches_submitted"
-	spanBisectionsMetric       = "op_zk_proposer_span_bisections"
-	rangeChainSplitsMetric     = "op_zk_proposer_range_chain_splits"
-	metricsDisabledInstruction = "ZK proposer metrics are disabled; pass presets.WithZKProposerOption(sysgo.WithZKMetrics()) when creating the preset"
+	metricPollInterval          = 100 * time.Millisecond
+	stateWaitTimeout            = 10 * time.Minute
+	defenseTasksSpawnedMetric   = "op_zk_proposer_games_defense_spawned"
+	gameProvingFailuresMetric   = "op_zk_proposer_game_proving_error"
+	gameUnprovableMetric        = "op_zk_proposer_game_unprovable"
+	logBatchesSubmittedMetric   = "op_zk_proposer_log_batches_submitted"
+	logTimestampBatchSetsMetric = "op_zk_proposer_log_timestamp_batch_sets"
+	spanBisectionsMetric        = "op_zk_proposer_span_bisections"
+	rangeChainSplitsMetric      = "op_zk_proposer_range_chain_splits"
+	metricsDisabledInstruction  = "ZK proposer metrics are disabled; pass presets.WithZKProposerOption(sysgo.WithZKMetrics()) when creating the preset"
 )
 
 // Runtime provides the process-owned metrics transport without exposing its endpoint.
@@ -72,6 +74,16 @@ func ProvingFailures(expected int) *StateExpectation {
 	}
 }
 
+// UnprovableGames expects the exact number of games the proposer found it
+// cannot prove within its proving limits.
+func UnprovableGames(expected int) *StateExpectation {
+	return &StateExpectation{
+		description: "unprovable games",
+		expected:    expected,
+		metric:      gameUnprovableMetric,
+	}
+}
+
 // LogBatchesSubmitted expects the exact number of log-commitment batch proof
 // requests.
 func LogBatchesSubmitted(expected int) *StateExpectation {
@@ -88,6 +100,17 @@ func LogBatchesSubmittedAtLeast(minimum int) *StateExpectation {
 		description: "log batches submitted",
 		expected:    minimum,
 		metric:      logBatchesSubmittedMetric,
+		atLeast:     true,
+	}
+}
+
+// LogTimestampBatchSetsAtLeast expects at least minimum timestamps given their
+// own log-commitment batches.
+func LogTimestampBatchSetsAtLeast(minimum int) *StateExpectation {
+	return &StateExpectation{
+		description: "log timestamp batch sets",
+		expected:    minimum,
+		metric:      logTimestampBatchSetsMetric,
 		atLeast:     true,
 	}
 }

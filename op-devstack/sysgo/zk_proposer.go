@@ -73,6 +73,8 @@ type zkProposerConfig struct {
 	Metrics               bool
 	LogPath               string
 	RangeGasLimit         uint64
+	LogGasLimit           uint64
+	MaxStdinBytes         uint64
 	RangeSplitCount       uint64
 	TestingMaxRangeChains uint64
 	// OwnedCreator is a dev key so it can be named before the system's keys exist.
@@ -135,6 +137,28 @@ func WithZKLogPath(path string) ZKProposerOption {
 func WithZKRangeGasLimit(limit uint64) ZKProposerOption {
 	return func(cfg *zkProposerConfig) {
 		cfg.RangeGasLimit = limit
+	}
+}
+
+// WithZKLogGasLimit sets the log-commitment batch request gas limit. The mock
+// provider proves nothing, so the limit only drives the proposer's batching: a
+// small one cuts referenced blocks into many batches. Zero keeps the proposer
+// default.
+func WithZKLogGasLimit(limit uint64) ZKProposerOption {
+	return func(cfg *zkProposerConfig) {
+		cfg.LogGasLimit = limit
+	}
+}
+
+// WithZKMaxStdinBytes sets the proposer's stdin limit for one request, which
+// also caps each log batch's witness. The mock provider proves nothing, so the
+// limit only drives the proposer's batching and stdin checks: a small one makes
+// it bisect spans, give a single timestamp whose consolidation does not fit its
+// own log batches, and fail on a request that still does not fit. Zero keeps
+// the proposer default.
+func WithZKMaxStdinBytes(bytes uint64) ZKProposerOption {
+	return func(cfg *zkProposerConfig) {
+		cfg.MaxStdinBytes = bytes
 	}
 }
 
@@ -294,6 +318,12 @@ func startZKProposer(
 	}
 	if cfg.RangeGasLimit != 0 {
 		env = append(env, zkProposerEnv("RANGE_GAS_LIMIT", strconv.FormatUint(cfg.RangeGasLimit, 10)))
+	}
+	if cfg.LogGasLimit != 0 {
+		env = append(env, zkProposerEnv("LOG_GAS_LIMIT", strconv.FormatUint(cfg.LogGasLimit, 10)))
+	}
+	if cfg.MaxStdinBytes != 0 {
+		env = append(env, zkProposerEnv("MAX_STDIN_BYTES", strconv.FormatUint(cfg.MaxStdinBytes, 10)))
 	}
 	if cfg.RangeSplitCount != 0 {
 		env = append(env, zkProposerEnv("RANGE_SPLIT_COUNT", strconv.FormatUint(cfg.RangeSplitCount, 10)))
