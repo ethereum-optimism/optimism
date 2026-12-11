@@ -267,6 +267,42 @@ impl Behaviour {
         self.subnets.check(ip)
     }
 
+    /// Returns [`Self::check_peer`] and [`Self::check_addr`] as a check of new peers at their IPs,
+    /// for discovery to leave out the records gossip would refuse, see
+    /// [`GossipDriver::discovered_dial_filter`](crate::GossipDriver::discovered_dial_filter).
+    ///
+    /// It checks a copy of the gate, which counts each unprotected peer it accepts, so that the
+    /// records it accepts together don't overfill a subnet either. The gate doesn't change. The
+    /// copy leaves out the inbound connections and the dials in flight, which only the swarm's
+    /// hooks check.
+    pub(crate) fn dial_filter(&self) -> impl FnMut(PeerId, CanonicalIp) -> bool + Send + 'static {
+        let Self {
+            blocked_peers,
+            blocked_addrs,
+            blocked_subnets,
+            banned_peers,
+            allowed_subnets,
+            protected_peers,
+            inbound: _,
+            subnets: Subnets { peers, dials: _ },
+        } = self;
+        let mut gate = Self {
+            blocked_peers: blocked_peers.clone(),
+            blocked_addrs: blocked_addrs.clone(),
+            blocked_subnets: blocked_subnets.clone(),
+            banned_peers: banned_peers.clone(),
+            allowed_subnets: allowed_subnets.clone(),
+            protected_peers: protected_peers.clone(),
+            inbound: Inbound::default(),
+            subnets: Subnets { peers: peers.clone(), dials: HashMap::new() },
+        };
+        move |peer_id, ip| {
+            gate.check_peer(&peer_id).is_ok() &&
+                gate.check_ip(ip).is_ok() &&
+                (gate.is_protected_peer(&peer_id) || gate.subnets.peers.try_add(peer_id, ip))
+        }
+    }
+
     /// Returns whether an IP address lies in a blocked subnet.
     pub fn is_in_blocked_subnet(&self, ip: &CanonicalIp) -> bool {
         self.blocked_subnets.iter().any(|subnet| subnet.contains(ip))
@@ -1153,6 +1189,63 @@ mod tests {
             matches!(refusal, Err(DialError::PeersPerSubnetLimit { limit: 1, .. })),
             "{refusal:?}"
         );
+    }
+
+    /// The subnet filter for discovery starts from the gate's counts, and counts each unprotected
+    /// peer it accepts on its own copy, so that one answer doesn't overfill a subnet. A protected
+    /// peer passes a full subnet, and the gate's own counts don't change.
+    #[test]
+    fn test_the_dial_filter_counts_on_a_copy() {
+        let mut gate = subnet_limit_one();
+        Direction::Inbound.connect(&mut gate, PeerId::random(), 0, PUBLIC_IP).expect("let in");
+        let protected = PeerId::random();
+        gate.protect_peer(protected);
+        let ip = |ip: &str| -> CanonicalIp { ip.parse().unwrap() };
+
+        let mut fits = gate.dial_filter();
+
+        assert!(!fits(PeerId::random(), ip(SAME_SUBNET_IP)), "a new peer in a full subnet");
+        assert!(fits(protected, ip(SAME_SUBNET_IP)), "a protected peer in a full subnet");
+        assert!(fits(PeerId::random(), ip(OTHER_SUBNET_IP)), "a new peer in another subnet");
+        assert!(!fits(PeerId::random(), ip(OTHER_SUBNET_IP)), "a new peer in the subnet it filled");
+        assert!(
+            gate.check_addr(&PeerId::random(), ip(OTHER_SUBNET_IP)).is_ok(),
+            "the gate counted a peer the filter accepted"
+        );
+    }
+
+    /// The dial filter refuses what the gate would refuse to dial: a blocked or banned peer, even
+    /// a protected one, and an IP address that is blocked, by itself or by a subnet, or outside
+    /// the allowed subnets. Once a ban expires, the peer passes again.
+    #[rstest]
+    #[case::blocked_peer(|gate: &mut Behaviour, peer| gate.block_peer(peer), false)]
+    #[case::banned_peer(
+        |gate: &mut Behaviour, peer| gate.ban_peer(peer, Instant::now() + Duration::from_secs(60)),
+        false
+    )]
+    #[case::expired_ban(|gate: &mut Behaviour, peer| gate.ban_peer(peer, Instant::now()), true)]
+    #[case::blocked_addr(|gate: &mut Behaviour, _| gate.block_addr(PUBLIC_IP.parse().unwrap()), false)]
+    #[case::blocked_subnet(
+        |gate: &mut Behaviour, _| gate.block_subnet(PUBLIC_SUBNET.parse().unwrap()),
+        false
+    )]
+    #[case::outside_the_allowed_subnets(
+        |gate: &mut Behaviour, _| *gate = Behaviour::restricted_to(vec!["10.0.0.0/8".parse().unwrap()].into()),
+        false
+    )]
+    fn test_the_dial_filter_refuses_what_the_gate_would(
+        #[case] refuse: fn(&mut Behaviour, PeerId),
+        #[case] fits: bool,
+        #[values(false, true)] protected: bool,
+    ) {
+        let peer = PeerId::random();
+        let mut gate = Behaviour::default();
+        refuse(&mut gate, peer);
+        if protected {
+            gate.protect_peer(peer);
+        }
+
+        assert_eq!(gate.dial_filter()(peer, PUBLIC_IP.parse().unwrap()), fits);
     }
 
     /// A gate that allows one unprotected peer per subnet.

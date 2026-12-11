@@ -166,3 +166,25 @@ fn test_unprotected_counts(
 
     assert_eq!(actual, counts);
 }
+
+/// Discovery's filter leaves out the peers the driver is connected to or dialing, as their records
+/// lead discovery's answer, and lets others through.
+#[tokio::test]
+async fn test_the_dial_filter_leaves_out_connected_and_dialing_peers() {
+    let mut driver_1 = driver_with_lo(4).build().expect("build").start().await.expect("listen");
+    let mut driver_2 = memory_driver().start().await.expect("listen");
+    driver_1.dial_multiaddr(driver_2.peer_addr()).expect("dial");
+    poll_until(&mut driver_1, &mut driver_2, |driver_1, driver_2| {
+        driver_1.is_connected(driver_2.local_peer_id())
+    })
+    .await;
+    let dialing = unreachable_peer();
+    driver_1.dial_discovered(dialing.clone());
+    let ip: CanonicalIp = "1.2.3.4".parse().unwrap();
+
+    let mut would_dial = driver_1.discovered_dial_filter();
+
+    assert!(!would_dial(*driver_2.local_peer_id(), ip), "a connected peer");
+    assert!(!would_dial(dialing.peer_id(), ip), "a peer being dialed");
+    assert!(would_dial(PeerId::random(), ip), "a new peer");
+}

@@ -35,7 +35,7 @@ fn test_record_to_dial(
             OP_SEPOLIA_CHAIN_ID,
             &record_filter(accept_all, &[])
         ),
-        expected.map(|event| RecordToDial { event, enr, socket: SOCKET })
+        expected.map(|event| RecordToDial { event, enr })
     );
     assert_eq!(
         Discv5Driver::record_to_dial(
@@ -156,7 +156,7 @@ fn test_record_to_dial_only_what_the_table_filter_accepts(
     let event = session_from("127.0.0.1")(enr.clone());
     assert_eq!(
         Discv5Driver::record_to_dial(event, OP_SEPOLIA_CHAIN_ID, &record_filter(table_filter, &[])),
-        dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
+        dialed.then(|| RecordToDial { event: "session_established", enr })
     );
 }
 
@@ -178,7 +178,7 @@ fn test_record_to_dial_only_in_the_allowed_subnets(
             OP_SEPOLIA_CHAIN_ID,
             &record_filter(accept_all, allowed_subnets)
         ),
-        dialed.then(|| RecordToDial { event: "session_established", enr, socket: SOCKET })
+        dialed.then(|| RecordToDial { event: "session_established", enr })
     );
 }
 
@@ -190,8 +190,8 @@ fn test_record_to_dial_only_in_the_allowed_subnets(
 /// neither node redials once the connection drops. The private node saves our record, so its
 /// own dial confirms it, and it can redial it.
 ///
-/// The driver dials a record by handing it over to gossip, which dials it. There's no gossip
-/// here, so the test checks the handover.
+/// The driver dials a record by saving it, and handing it to gossip when gossip asks for peers.
+/// There's no gossip here, so the test asks.
 ///
 /// N has a public-only filter, and a bootstore with a public record gossip reaches. L has no
 /// filter, and has N as its bootnode, given by an enode URL on loopback, so L's bootstrap starts
@@ -199,9 +199,7 @@ fn test_record_to_dial_only_in_the_allowed_subnets(
 #[tokio::test]
 async fn test_public_only_node_leaves_the_dial_to_a_private_session() {
     let public = enr_at(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), TEST_CHAIN_ID);
-    let (mut node, dir) = public_driver_with_bootstore(std::slice::from_ref(&public));
-    node.store_interval = Duration::from_millis(100);
-    let path = dir.path().join("bootstore.json");
+    let (node, _dir) = public_driver_with_bootstore(std::slice::from_ref(&public));
     let node_enr = node.disc.local_enr();
     let enode = loopback_enode(&node_enr);
     let (node, mut records) = node.start();
@@ -212,38 +210,21 @@ async fn test_public_only_node_leaves_the_dial_to_a_private_session() {
     let loopback_id = loopback.disc.local_enr().node_id();
     let (loopback, _) = loopback.start();
 
-    // L's bootstrap ends once it has N's record, which needs the session.
+    // L's bootstrap ends once it has N's record, which needs the session, and discv5 puts L in
+    // N's table when the session starts, when it reports the session to N's driver.
     wait_until_started(&loopback).await;
-
-    // N handles the session about when L's bootstrap ends. Each store interval after that, N
-    // hands over its saved public record, so after two of them, L's record would have come.
-    let mut handed_over = Vec::new();
-    while let Ok(record) = records.try_recv() {
-        handed_over.push(record);
-    }
-    let two_ticks = async {
-        let mut ticks = 0;
-        while ticks < 2 {
-            let record = records.recv().await.expect("the driver runs");
-            if record == public {
-                ticks += 1;
-            }
-            handed_over.push(record);
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), two_ticks)
+    wait_for_table(&node, |table| table.iter().any(|enr| enr.node_id() == loopback_id))
         .await
-        .expect("the driver hands its saved records over every store interval");
+        .expect("L is in N's table");
+    // N's driver takes the requests and events that are waiting in a random order, so after 20
+    // requests, the chance it hasn't handled the session is a millionth.
+    for _ in 0..20 {
+        wait_until_started(&node).await;
+    }
 
-    assert!(
-        !handed_over.iter().any(|enr| enr.node_id() == loopback_id),
-        "a public-only node handed a loopback record it doesn't save to gossip to dial"
-    );
-    let saved = BootStore::open(path).expect("the bootstore opens");
-    assert!(
-        !saved.iter().any(|enr| enr.node_id() == loopback_id),
-        "a public-only node saved a loopback record"
-    );
+    let answer = request_records(&node, &mut records, 10).await;
+
+    assert_eq!(answer, [public], "a public-only node handed out a loopback record");
 }
 
 /// The driver should take discv5's event stream before it bootstraps, which can take seconds
@@ -254,7 +235,7 @@ async fn test_public_only_node_leaves_the_dial_to_a_private_session() {
 /// time out, 3s here. P has N as its bootnode, and contacts N in its first lookup, during N's
 /// bootstrap.
 #[tokio::test]
-async fn test_driver_reports_sessions_started_during_bootstrap() {
+async fn test_driver_saves_sessions_started_during_bootstrap() {
     let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free UDP port");
     let silent_peer_id = kona_peers::enr_to_multiaddr(&enr_at_localhost(OP_SEPOLIA_CHAIN_ID))
         .and_then(|addr| addr.iter().last().map(|protocol| protocol.acquire()))
@@ -268,7 +249,7 @@ async fn test_driver_reports_sessions_started_during_bootstrap() {
     );
     node.bootnodes = BootNodes(vec![BootNode::Enode(silent_enode)]);
     let node_enr = node.disc.local_enr();
-    let (_node, mut records) = node.start();
+    let (node, mut records) = node.start();
 
     let mut peer = offline_driver();
     peer.bootnodes = BootNodes(vec![BootNode::Enr(node_enr)]);
@@ -276,16 +257,19 @@ async fn test_driver_reports_sessions_started_during_bootstrap() {
     let peer_id = peer.disc.local_enr().node_id();
     let (_peer, _) = peer.start();
 
-    let handed_over = async {
+    // Nothing else is saved, so the answers are empty until the peer's record comes.
+    let handed_out = async {
         loop {
-            if records.recv().await.expect("the driver runs").node_id() == peer_id {
+            let answer = request_records(&node, &mut records, 10).await;
+            if answer.iter().any(|enr| enr.node_id() == peer_id) {
                 return;
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), handed_over)
+    tokio::time::timeout(Duration::from_secs(10), handed_out)
         .await
-        .expect("the node didn't hand over a peer that started a session during its bootstrap");
+        .expect("the node didn't save a peer that started a session during its bootstrap");
 }
 
 /// discv5 reports every record in a NODES answer as `Discovered`, up to 16 an answer, on an

@@ -33,24 +33,20 @@ fn test_check_enode(
     assert_eq!(check_enode(&filter, &enode).ok(), expected);
 }
 
-/// The driver should hand gossip its chain's bootnodes at startup, so that gossip dials them
-/// although they don't answer discovery, as a bootnode that runs gossip only. Otherwise a
-/// bootnode is dialed only once a session with it starts, as any record that gossip hasn't
-/// reached yet.
+/// The driver should hand gossip its chain's bootnodes when gossip asks for peers, so that gossip
+/// dials them although they don't answer discovery, as a bootnode that runs gossip only.
+/// Otherwise a bootnode is dialed only once a session with it starts, as any record that gossip
+/// hasn't reached yet.
 ///
 /// The bootnode is on loopback, where nothing answers.
 #[tokio::test]
-async fn test_bootnode_is_dialed_at_startup() {
+async fn test_bootnode_is_handed_out_on_request() {
     let bootnode = enr_at_localhost(TEST_CHAIN_ID);
     let (mut driver, _dir) = driver_with_bootstore(accept_all, &[]);
     driver.bootnodes = BootNodes(vec![BootNode::Enr(bootnode.clone())]);
-    let (_handler, mut records) = driver.start();
+    let (handler, mut records) = driver.start();
 
-    let record = tokio::time::timeout(Duration::from_secs(5), records.recv())
-        .await
-        .expect("the driver didn't hand its bootnode to gossip")
-        .expect("the driver runs");
-    assert_eq!(record, bootnode);
+    assert_eq!(request_records(&handler, &mut records, 10).await, [bootnode]);
 }
 
 /// A node with a public-only table filter should neither contact nor keep a loopback bootnode

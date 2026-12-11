@@ -1,7 +1,18 @@
 use kona_disc::{AdvertiseTcpPortError, Discv5Driver};
-use kona_gossip::{ConnectionGater, GossipDriverStarter, PEER_SCORE_INSPECT_FREQUENCY, StartError};
+use kona_gossip::{ConnectionGater, GossipDriverStarter, StartError};
+use std::time::Duration;
+use tokio::time::MissedTickBehavior;
 
 use crate::actors::network::handler::{NetworkHandler, RunningDiscovery};
+
+/// How often the network inspects peer scores and bans the peers below the threshold, see
+/// [`NetworkHandler::handle_peer_monitoring`], while peer monitoring is enabled.
+const PEER_SCORE_INSPECT_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The longest gossip waits between requests for peers while it wants more, whatever discovery's
+/// interval: as often as discovery handed gossip its saved records before gossip asked for them,
+/// so that a slower lookup interval doesn't slow down redialing the peers gossip lost.
+const PEER_REQUEST_MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A network driver. This is the driver that is used to start the network.
 #[derive(Debug)]
@@ -34,8 +45,13 @@ impl NetworkDriver {
         let discovery = match self.discovery {
             Some(discovery) => {
                 discovery.advertise_gossip_tcp_port(&gossip_listen_addr)?;
+                // Gossip asks discovery for peers as often as discovery looks for them, or more
+                // often.
+                let mut peer_requests =
+                    tokio::time::interval(discovery.interval.min(PEER_REQUEST_MAX_INTERVAL));
+                peer_requests.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 let (handler, enr_receiver) = discovery.start();
-                Some(RunningDiscovery { handler, enr_receiver })
+                Some(RunningDiscovery { handler, enr_receiver, peer_requests })
             }
             None => {
                 info!(target: "node::p2p", "Discovery is disabled");
@@ -43,8 +59,7 @@ impl NetworkDriver {
             }
         };
 
-        // We are checking the peer scores every [`PEER_SCORE_INSPECT_FREQUENCY`] seconds.
-        let peer_score_inspector = tokio::time::interval(*PEER_SCORE_INSPECT_FREQUENCY);
+        let peer_score_inspector = tokio::time::interval(PEER_SCORE_INSPECT_INTERVAL);
 
         Ok(NetworkHandler { gossip, discovery, peer_score_inspector })
     }

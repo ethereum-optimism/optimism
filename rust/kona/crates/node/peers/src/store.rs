@@ -146,7 +146,9 @@ impl Records {
 pub struct BootStoreEntry {
     /// The record.
     enr: Enr,
-    /// When a discovery session last confirmed the record's UDP address.
+    /// When a discovery session with the node last confirmed the record's UDP address, see
+    /// [`BootStore::set_udp_verified`]. For the record, not for one of its addresses: a session
+    /// over either family confirms a dual-stack record.
     ///
     /// Ranks the candidates when a full store evicts one, and keeps the record when it expires.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "unix_secs")]
@@ -158,8 +160,8 @@ pub struct BootStoreEntry {
     /// keys: evicted last, seeded first, and redialed.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "unix_secs")]
     tcp_verified_at: Option<SystemTime>,
-    /// When the discovery session with the node at the record's UDP address started, if one did
-    /// since the store was opened. Not saved: the session ends with the process.
+    /// When the last discovery session with the node started, if one did since the store was
+    /// opened, from any socket. Not saved: the session ends with the process.
     ///
     /// Lets a session confirm the record only once it has lasted, so that a flood of fresh
     /// sessions can't outrank the ones that last.
@@ -192,8 +194,8 @@ impl BootStoreEntry {
         self.tcp_verified_at
     }
 
-    /// Returns when the discovery session with the node at the record's UDP address started, if
-    /// one did since the store was opened.
+    /// Returns when the last discovery session with the node started, if one did since the store
+    /// was opened.
     pub const fn session_started_at(&self) -> Option<SystemTime> {
         self.session_started_at
     }
@@ -522,13 +524,9 @@ impl BootStore {
         self.add(BootStoreEntry::candidate(enr));
     }
 
-    /// Notes that a discovery session with the node `node_id`, whose packets came from `socket`,
-    /// started at `at`, if the record's UDP address of the family of `socket` is `socket`. discv5
-    /// doesn't check that for a record without a UDP address of that family, nor for an
-    /// unverifiable record. A session from another socket says nothing about the record's
-    /// address, and ends the count for the session before it: the node now talks to discovery
-    /// from elsewhere, so that session lasting no longer shows the record's address works. Does
-    /// nothing for a node the store doesn't hold.
+    /// Notes that a discovery session with the node `node_id` started at `at`, from any socket,
+    /// and ends the count for the session before it, which may have ended. Does nothing for a node
+    /// the store doesn't hold.
     ///
     /// The session confirms the address only once it has lasted, see [`Self::set_udp_verified`].
     /// That keeps the peers whose sessions last from being crowded out of a full store: anyone
@@ -537,24 +535,22 @@ impl BootStore {
     ///
     /// A session from any socket keeps the record without evidence until `grace` after `at`, see
     /// [`Self::expire`], so that it has the time to confirm the record, or gossip to reach it.
-    pub fn session_started(
-        &mut self,
-        node_id: NodeId,
-        socket: SocketAddr,
-        at: SystemTime,
-        grace: Duration,
-    ) {
+    pub fn session_started(&mut self, node_id: NodeId, at: SystemTime, grace: Duration) {
         if let Some(entry) = self.records.entries.get_mut(&node_id.raw()) {
-            entry.session_started_at = holds_socket(udp_sockets(&entry.enr), socket).then_some(at);
+            entry.session_started_at = Some(at);
             entry.expiry_grace = entry.expiry_grace.max(at.checked_add(grace));
         }
     }
 
-    /// Notes that discovery still holds the session with the node `node_id` at `socket` at `at`,
-    /// so that the session confirms the UDP address of its stored record, if it started at that
-    /// address, see [`Self::session_started`], at least as long ago as
-    /// [`Self::with_verified_refresh`] sets, five minutes by default. geth likewise saves a node
-    /// only once it has answered several pings.
+    /// Notes that discovery still holds a session with the node `node_id` at `at`, and that its
+    /// record has the UDP address `socket`, so that the session confirms the stored record, if the
+    /// stored record has `socket` too and the session started at least as long ago as
+    /// [`Self::with_verified_refresh`] sets, five minutes by default, see
+    /// [`Self::session_started`]. geth likewise saves a node only once it has answered several
+    /// pings.
+    ///
+    /// The store doesn't know which socket the session runs on: `socket` only shows that the
+    /// record discovery holds keeps the stored one's address, whichever the session uses.
     ///
     /// Does nothing for a node the store doesn't hold, nor until the evidence it has is as old as
     /// that either. A newer time changes the file at the next [`Self::sync`].
@@ -841,11 +837,11 @@ mod tests {
         Enr::builder().ip4(ip.into()).udp4(udp).tcp4(tcp).seq(seq).build(key).unwrap()
     }
 
-    /// Notes in `store` a session with the node `node_id` from `socket` that started
-    /// [`VERIFIED_REFRESH`] before `at`, and that discovery still held at `at`, so that it confirms
-    /// the record's UDP address at `at`, if `socket` is that address.
+    /// Notes in `store` a session with the node `node_id` that started [`VERIFIED_REFRESH`] before
+    /// `at`, and that discovery still held at `at` with a record at the UDP address `socket`, so
+    /// that it confirms the stored record at `at`, if that has `socket` too.
     fn confirm_session(store: &mut BootStore, node_id: NodeId, socket: SocketAddr, at: SystemTime) {
-        store.session_started(node_id, socket, at - VERIFIED_REFRESH, Duration::ZERO);
+        store.session_started(node_id, at - VERIFIED_REFRESH, Duration::ZERO);
         store.set_udp_verified(node_id, socket, at);
     }
 
@@ -978,19 +974,17 @@ mod tests {
         );
     }
 
-    /// A session confirms the UDP address of the stored record only if the record has a UDP
-    /// address of the session's family, and the session's packets came from it. discv5 reports
-    /// a session for a record without a UDP address of that family without checking one. A
-    /// session from another socket, as for an unverifiable record, leaves the evidence as it is.
-    /// An IPv4 sender that a socket listening on both families reports at an IPv4-mapped address
-    /// is at the record's IPv4 address.
+    /// A lasting session confirms the stored record only if the record discovery holds has the
+    /// stored one's UDP address: the node may have replaced its record since its session started.
+    /// Otherwise the evidence stays as it is. An IPv4 address that a socket listening on both
+    /// families reports as IPv4-mapped is the record's IPv4 address.
     #[rstest::rstest]
     #[case::matching("1.2.3.4:9222", true)]
     #[case::ipv4_mapped("[::ffff:1.2.3.4]:9222", true)]
     #[case::other_port("1.2.3.4:9000", false)]
     #[case::other_ip("5.6.7.8:9222", false)]
     #[case::no_udp_address_in_the_family("[::1]:9222", false)]
-    fn test_session_confirms_only_the_record_udp_address(
+    fn test_session_confirms_only_a_record_with_the_held_address(
         #[case] socket: SocketAddr,
         #[case] confirms: bool,
     ) {
@@ -1007,8 +1001,7 @@ mod tests {
         assert_eq!(store.sync().unwrap(), confirms);
         let expected = BootStoreEntry {
             udp_verified_at: Some(at(if confirms { 2_000 } else { 1_000 })),
-            session_started_at: confirms.then(|| at(2_000) - VERIFIED_REFRESH),
-            // Whatever the socket, see `test_expire_keeps_a_record_in_its_grace`.
+            session_started_at: Some(at(2_000) - VERIFIED_REFRESH),
             expiry_grace: Some(at(2_000) - VERIFIED_REFRESH),
             ..BootStoreEntry::candidate(enr)
         };
@@ -1152,7 +1145,7 @@ mod tests {
         store.set_udp_verified(enr.node_id(), socket, at(1_000));
         assert_eq!(store.get(enr.node_id()).unwrap().udp_verified_at(), None);
 
-        store.session_started(enr.node_id(), socket, at(1_000), Duration::ZERO);
+        store.session_started(enr.node_id(), at(1_000), Duration::ZERO);
         store.set_udp_verified(enr.node_id(), socket, at(1_000 + refresh - 1));
         assert_eq!(store.get(enr.node_id()).unwrap().udp_verified_at(), None);
         store.set_udp_verified(enr.node_id(), socket, at(1_000 + refresh));
@@ -1203,20 +1196,15 @@ mod tests {
         assert!(store.sync().unwrap(), "the store didn't save its file without the record");
     }
 
-    /// A record without evidence should be kept while the grace of its last session lasts,
-    /// whatever socket the session came from: the session confirms the record only once it has
-    /// lasted, or gossip once it has dialed it, and discovery reports a session only when it
-    /// starts, so nothing would add the record again. A session from another socket than the
-    /// record's UDP address, as behind a NAT that rewrites the source port, can't confirm it, but
-    /// gossip can.
-    #[rstest::rstest]
-    #[case::record_socket("1.1.1.1:9222")]
-    #[case::another_socket("1.1.1.1:9000")]
-    fn test_expire_keeps_a_record_in_its_grace(#[case] socket: SocketAddr) {
+    /// A record without evidence should be kept while the grace of its last session lasts: the
+    /// session confirms the record only once it has lasted, or gossip once it has dialed it, and
+    /// discovery reports a session only when it starts, so nothing would add the record again.
+    #[test]
+    fn test_expire_keeps_a_record_in_its_grace() {
         let enr = enr_of_new_node();
         let mut store = BootStore::in_memory();
         store.add_enr(enr.clone());
-        store.session_started(enr.node_id(), socket, at(NOW - 10), Duration::from_secs(11));
+        store.session_started(enr.node_id(), at(NOW - 10), Duration::from_secs(11));
 
         assert_eq!(store.expire(at(NOW), TTL), 0);
         assert!(store.get(enr.node_id()).is_some(), "a record in its grace was dropped");
@@ -1228,10 +1216,9 @@ mod tests {
     #[test]
     fn test_expire_drops_a_record_past_its_grace() {
         let enr = enr_of_new_node();
-        let udp = SocketAddr::V4(enr.udp4_socket().unwrap());
         let mut store = BootStore::in_memory();
         store.add_enr(enr.clone());
-        store.session_started(enr.node_id(), udp, at(NOW - 10), Duration::from_secs(10));
+        store.session_started(enr.node_id(), at(NOW - 10), Duration::from_secs(10));
 
         assert_eq!(store.expire(at(NOW), TTL), 1);
         assert!(store.get(enr.node_id()).is_none(), "a record past its grace was kept");
@@ -1269,28 +1256,23 @@ mod tests {
         assert_eq!(store.expire(at(NOW + TTL.as_secs() + 1), TTL), 1, "the evidence didn't age");
     }
 
-    /// A session from another socket than the record's UDP address ends the count for the
-    /// session before it, which then doesn't confirm the record however long ago it started: the
-    /// node talks to discovery from elsewhere now.
+    /// A new session ends the count for the session before it, which then doesn't confirm the
+    /// record however long ago it started: discovery reports a session when it starts, so the one
+    /// before may have ended, and the new one has to last on its own.
     #[test]
-    fn test_session_from_another_socket_ends_the_count() {
+    fn test_a_new_session_restarts_the_count() {
         let enr = enr_of_new_node();
         let socket = SocketAddr::V4(enr.udp4_socket().unwrap());
         let refresh = VERIFIED_REFRESH.as_secs();
         let mut store = BootStore::in_memory();
         store.add_enr(enr.clone());
-        store.session_started(enr.node_id(), socket, at(1_000), Duration::ZERO);
+        store.session_started(enr.node_id(), at(1_000), Duration::ZERO);
 
-        store.session_started(
-            enr.node_id(),
-            "1.1.1.1:9000".parse().unwrap(),
-            at(1_100),
-            Duration::ZERO,
-        );
+        store.session_started(enr.node_id(), at(1_100), Duration::ZERO);
         store.set_udp_verified(enr.node_id(), socket, at(1_000 + refresh));
 
         let entry = store.get(enr.node_id()).unwrap();
-        assert_eq!(entry.session_started_at(), None);
+        assert_eq!(entry.session_started_at(), Some(at(1_100)));
         assert_eq!(entry.udp_verified_at(), None);
     }
 
@@ -1303,7 +1285,7 @@ mod tests {
         let mut store = BootStore::in_memory().with_max_peers(2);
         store.add_enr(lasting.clone());
         let socket = SocketAddr::V4(lasting.udp4_socket().unwrap());
-        store.session_started(lasting.node_id(), socket, at(1_000), Duration::ZERO);
+        store.session_started(lasting.node_id(), at(1_000), Duration::ZERO);
         store.set_udp_verified(lasting.node_id(), socket, at(1_000 + refresh));
 
         // One more than fits beside the lasting candidate, so that one record must go.
@@ -1311,7 +1293,7 @@ mod tests {
             let fresh = enr_of_new_node();
             store.add_enr(fresh.clone());
             let udp = SocketAddr::V4(fresh.udp4_socket().unwrap());
-            store.session_started(fresh.node_id(), udp, at(1_000 + refresh + 10), Duration::ZERO);
+            store.session_started(fresh.node_id(), at(1_000 + refresh + 10), Duration::ZERO);
             store.set_udp_verified(fresh.node_id(), udp, at(1_000 + refresh + 10));
         }
 
@@ -1332,23 +1314,13 @@ mod tests {
         let older = enr_of_new_node();
         let mut store = BootStore::in_memory().with_max_peers(2);
         store.add_enr(older.clone());
-        store.session_started(
-            older.node_id(),
-            SocketAddr::V4(older.udp4_socket().unwrap()),
-            at(1_000),
-            Duration::ZERO,
-        );
+        store.session_started(older.node_id(), at(1_000), Duration::ZERO);
 
         let mut fresh = Vec::new();
         for secs in [1_100, 1_200] {
             let enr = enr_of_new_node();
             store.add_enr(enr.clone());
-            store.session_started(
-                enr.node_id(),
-                SocketAddr::V4(enr.udp4_socket().unwrap()),
-                at(secs),
-                Duration::ZERO,
-            );
+            store.session_started(enr.node_id(), at(secs), Duration::ZERO);
             fresh.push(enr);
         }
 
@@ -1386,12 +1358,7 @@ mod tests {
         let enr = enr_of_new_node();
         let mut store = BootStore::open(path.clone()).unwrap();
         store.add_enr(enr.clone());
-        store.session_started(
-            enr.node_id(),
-            SocketAddr::V4(enr.udp4_socket().unwrap()),
-            at(1_000),
-            Duration::ZERO,
-        );
+        store.session_started(enr.node_id(), at(1_000), Duration::ZERO);
         store.sync().unwrap();
 
         let opened = BootStore::open(path).unwrap();
@@ -1435,7 +1402,7 @@ mod tests {
         let socket = SocketAddr::V4(enr.udp4_socket().unwrap());
         let mut store = BootStore::in_memory().with_verified_refresh(Duration::MAX);
         store.add_enr(enr.clone());
-        store.session_started(enr.node_id(), socket, at(1_000), Duration::ZERO);
+        store.session_started(enr.node_id(), at(1_000), Duration::ZERO);
 
         store.set_udp_verified(enr.node_id(), socket, at(2_000));
 

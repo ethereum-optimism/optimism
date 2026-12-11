@@ -18,6 +18,7 @@ mod bootstore;
 mod dial;
 mod lifecycle;
 mod local_enr;
+mod requests;
 
 /// The filter of an IPv4 driver whose discv5 was built with `table_filter`, that uses records
 /// only in `allowed_subnets`, or in any subnet if it is empty.
@@ -148,6 +149,20 @@ async fn wait_until_started(handler: &Discv5Handler) {
         .await
         .expect("driver should finish startup")
         .expect("driver should not stop during startup");
+}
+
+/// Asks the running driver of `handler` for up to `want` records, as gossip does, with a filter
+/// that accepts them all, and returns its answer from `records`.
+async fn request_records(
+    handler: &Discv5Handler,
+    records: &mut tokio::sync::mpsc::Receiver<Enr>,
+    want: usize,
+) -> Vec<Enr> {
+    handler.request_peers(PeerRequest::new(want, |_, _| true));
+    // The driver answers requests in order, and sends a whole answer before it takes the next
+    // request, so the answer is in the channel once the next request is answered.
+    wait_until_started(handler).await;
+    std::iter::from_fn(|| records.try_recv().ok()).collect()
 }
 
 /// The time the tests of the driver's functions pass them as now, rather than read the clock.

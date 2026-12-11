@@ -23,7 +23,7 @@ use kona_providers_alloy::{AlloyChainProvider, AlloyChainProviderError, BlockLab
 use libp2p::{identity::Keypair, multiaddr::Protocol};
 use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    num::ParseIntError,
+    num::{NonZeroU64, ParseIntError},
     path::PathBuf,
     str::FromStr,
 };
@@ -242,14 +242,16 @@ pub struct P2PArgs {
     #[arg(long = "p2p.ban.duration", default_value = "60", env = "KONA_NODE_P2P_BAN_DURATION")]
     pub ban_duration: u64,
 
-    /// The interval in seconds to find peers using the discovery service.
-    /// Defaults to 5 seconds.
+    /// The interval in seconds to find peers using the discovery service: discovery looks up
+    /// random nodes, and the node asks discovery for peers to dial while it wants more (see
+    /// `p2p.peers.lo`), at this interval, or every minute if it is longer. Defaults to 5 seconds,
+    /// as often as op-node looks for peers while it has fewer than its low tide. At least 1.
     #[arg(
         long = "p2p.discovery.interval",
         default_value = "5",
         env = "KONA_NODE_P2P_DISCOVERY_INTERVAL"
     )]
-    pub discovery_interval: u64,
+    pub discovery_interval: NonZeroU64,
     /// How many peers must report the same external address before discovery advertises it in
     /// the ENR. At least 2. Ignored with `p2p.advertise.ip`, which turns these updates off.
     ///
@@ -672,7 +674,7 @@ impl P2PArgs {
 
         Ok(NetworkConfig {
             discovery_config,
-            discovery_interval: Duration::from_secs(self.discovery_interval),
+            discovery_interval: Duration::from_secs(self.discovery_interval.get()),
             discovery_address,
             discovery_randomize: self.discovery_randomize.map(Duration::from_secs),
             discovery_enabled: !self.no_discovery,
@@ -907,6 +909,21 @@ mod tests {
         assert_eq!(parse(&["--p2p.discovery.ip-votes", "30"]).unwrap(), 30);
         for invalid in ["0", "1", "-1", "two"] {
             assert!(parse(&["--p2p.discovery.ip-votes", invalid]).is_err(), "{invalid}");
+        }
+    }
+
+    /// The discovery interval defaults to 5 seconds. 0 is rejected, since a zero interval panics.
+    #[test]
+    fn test_p2p_args_discovery_interval() {
+        let parse = |args: &[&str]| {
+            MockCommand::try_parse_from(std::iter::once("test").chain(args.iter().copied()))
+                .map(|args| args.p2p.discovery_interval.get())
+        };
+
+        assert_eq!(parse(&[]).unwrap(), 5);
+        assert_eq!(parse(&["--p2p.discovery.interval", "1"]).unwrap(), 1);
+        for invalid in ["0", "-1"] {
+            assert!(parse(&["--p2p.discovery.interval", invalid]).is_err(), "{invalid}");
         }
     }
 

@@ -17,7 +17,7 @@ use libp2p::{
 use libp2p_identity::Keypair;
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -644,7 +644,7 @@ where
     /// have [`PeerLimits::lo`] unprotected peers, and half of that, rounded up, among unprotected
     /// peers it dialed, counting its dials in flight to unprotected peers toward both. Protected
     /// peers don't count. 0 when the node has enough peers. See [`PeerLimits`].
-    pub(crate) fn discovered_dials_wanted(&self) -> usize {
+    pub fn discovered_dials_wanted(&self) -> usize {
         let gate = &self.swarm.behaviour().gate;
         let (connected, dialed, dialing) = unprotected_counts(
             &self.connections,
@@ -654,6 +654,26 @@ where
         self.config.peer_limits.dials_wanted(connected, dialed, dialing)
     }
 
+    /// Returns a filter of the records discovery hands over when the driver asks for peers, which
+    /// discovery calls with the peer ID and TCP IP of each: it leaves out the peers the driver is
+    /// connected to or dialing, and those the gate would refuse: blocked or banned peers, blocked
+    /// IP addresses and subnets, those outside the allowed subnets, and new peers in a full
+    /// subnet, counting the ones it accepts toward their subnets. Without it, the connected peers,
+    /// which have the freshest evidence, would lead every answer, and so would a banned peer each
+    /// time its cooldown in discovery ends.
+    ///
+    /// Only the redial limit is left to the dial: it counts the dials to an address, which
+    /// discovery's records don't give. It bites only after many dials, so a record the gate then
+    /// refuses costs a place in one answer.
+    pub fn discovered_dial_filter(
+        &self,
+    ) -> impl FnMut(PeerId, CanonicalIp) -> bool + Send + 'static {
+        let skip: HashSet<PeerId> =
+            self.connections.keys().chain(self.connection_gate.current_dials()).copied().collect();
+        let mut gate_allows = self.swarm.behaviour().gate.dial_filter();
+        move |peer_id, ip| !skip.contains(&peer_id) && gate_allows(peer_id, ip)
+    }
+
     /// Dials a peer discovery handed over, unless it is connected or the driver has enough peers,
     /// see [`PeerLimits`].
     ///
@@ -661,7 +681,8 @@ where
     /// count.
     pub fn dial_discovered(&mut self, peer: PeerAddr) {
         let peer_id = peer.peer_id();
-        // Discovery hands over the records of connected peers again and again.
+        // Discovery's answer may come after the peer connected, as it left out only the peers
+        // connected when the driver asked.
         if self.is_connected(&peer_id) {
             return;
         }
@@ -670,7 +691,8 @@ where
             metrics::counter!(crate::Metrics::DISCOVERED_PEERS_NOT_DIALED).increment(1);
             return;
         }
-        // A refusal is logged in `dial_peer`, and discovery hands the record over again.
+        // A refusal is logged in `dial_peer`, and discovery hands the record out again a minute
+        // later, if the driver still asks for peers.
         let _ = self.dial_peer(peer_id, [peer.into()]);
     }
 

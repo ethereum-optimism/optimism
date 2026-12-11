@@ -2,6 +2,7 @@
 
 use discv5::{Enr, RequestError, kbucket::NodeStatus, metrics::Metrics};
 use enr::NodeId;
+use kona_peers::CanonicalIp;
 use libp2p::{Multiaddr, PeerId};
 use std::{collections::HashSet, net::SocketAddr, string::String, time::Duration};
 use tokio::sync::{
@@ -84,6 +85,47 @@ pub enum HandlerRequest {
         /// The address it reached the node at.
         addr: SocketAddr,
     },
+
+    /// Gossip wants records of peers to dial, which discovery hands over on the ENR channel, see
+    /// [`PeerRequest`].
+    RequestPeers(PeerRequest),
+}
+
+/// A request from gossip for the records of peers to dial, which it makes while it needs peers.
+///
+/// Discovery answers with up to `want` saved records, on the channel that
+/// [`Discv5Driver::start`](crate::Discv5Driver::start) returns. It doesn't hand out a record again
+/// for a minute, so a peer that doesn't answer isn't dialed at every request.
+///
+/// It hands out only the records that `would_dial` accepts, which gossip builds to leave out the
+/// peers it would refuse to dial. It needn't check everything the gate does: a record it lets
+/// through that the gate then refuses costs a place in the answer, and comes back a minute later.
+#[derive(derive_more::Debug)]
+pub struct PeerRequest {
+    /// How many records gossip wants.
+    pub(crate) want: usize,
+    /// Whether gossip would dial the peer at the IP of a record, see [`Self::new`].
+    #[debug(skip)]
+    pub(crate) would_dial: Box<dyn FnMut(PeerId, CanonicalIp) -> bool + Send>,
+}
+
+impl PeerRequest {
+    /// Returns a request for `want` records that `would_dial` accepts.
+    ///
+    /// Discovery calls `would_dial` with the peer ID and the TCP IP of each record that passes its
+    /// own checks, in the order of its answer, and only until it has `want` records: one it
+    /// accepts is handed out, so it may count it, as toward the peers of its subnet.
+    pub fn new(
+        want: usize,
+        would_dial: impl FnMut(PeerId, CanonicalIp) -> bool + Send + 'static,
+    ) -> Self {
+        Self { want, would_dial: Box::new(would_dial) }
+    }
+
+    /// Returns how many records gossip wants.
+    pub const fn want(&self) -> usize {
+        self.want
+    }
 }
 
 /// Handler to the spawned [`discv5::Discv5`] service.
@@ -155,6 +197,17 @@ impl Discv5Handler {
             self.sender.try_send(HandlerRequest::TcpVerified { node_id, addr })
         {
             debug!(target: "discovery", %addr, "Discovery's request channel is full, dropping a report that gossip reached a peer");
+        }
+    }
+
+    /// Asks discovery for the records of peers to dial, see [`PeerRequest`]. Doesn't wait for room
+    /// in the request channel: gossip asks again while it needs peers.
+    pub fn request_peers(&self, request: PeerRequest) {
+        // A closed channel means discovery stopped, and the node with it.
+        if let Err(TrySendError::Full(_)) =
+            self.sender.try_send(HandlerRequest::RequestPeers(request))
+        {
+            debug!(target: "discovery", "Discovery's request channel is full, dropping a request for peers");
         }
     }
 
