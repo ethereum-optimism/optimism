@@ -290,6 +290,14 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 		runtimeDepSet = depSet
 	}
 
+	// Light sequencers catch up to the supernode via EL sync, which needs a block from a peer. A
+	// supernode in EL-sync mode needs one too, so a test that picks the supernode's sync mode gets
+	// light sequencers in CL-sync mode, which can start the chain themselves.
+	vnSyncMode, lightSeqSyncMode := nodeSync.CLSync, nodeSync.ELSync
+	if cfg.SupernodeVerifierSyncMode != nil {
+		vnSyncMode, lightSeqSyncMode = *cfg.SupernodeVerifierSyncMode, nodeSync.CLSync
+	}
+
 	supernode, supernodeCLs := startSharedSupernode(
 		t,
 		l1Net,
@@ -302,6 +310,7 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 		cfg.InteropLogBackfillDepth,
 		jwtSecret,
 		supernodeSequencerEnabled || cfg.SupernodeVNSequencerForBootstrap,
+		vnSyncMode,
 	)
 
 	l2CLs := make([]L2CLNode, len(supernodeCLs))
@@ -326,7 +335,7 @@ func newMultiL2SupernodeRuntimeWithConfigAndSequencerMode(
 				L2FollowSource:   supernodeCLs[i].UserRPC(),
 				L2CLOptions:      cfg.GlobalL2CLOptions,
 				SequencerStopped: lightSeqStopped,
-				SyncMode:         nodeSync.ELSync,
+				SyncMode:         lightSeqSyncMode,
 			})
 			connectL2CLPeers(t, t.Logger(), l2CLs[i], supernodeCLs[i])
 			connectL2ELPeers(t, t.Logger(), supernodeELs[i].UserRPC(), sequencerELs[i].UserRPC())
@@ -506,6 +515,7 @@ func startSharedSupernode(
 	interopLogBackfillDepth time.Duration,
 	jwtSecret [32]byte,
 	sequencerEnabled bool,
+	vnSyncMode nodeSync.Mode,
 ) (*SuperNode, []*SuperNodeProxy) {
 	require := t.Require()
 	require.NotEmpty(l2Nets, "supernode needs at least one L2 chain")
@@ -541,16 +551,20 @@ func startSharedSupernode(
 				L2EngineAddr:      l2EL.EngineRPC(),
 				L2EngineJWTSecret: jwtSecret,
 			},
-			DependencySet:                   depSet,
-			Beacon:                          &opnodeconfig.L1BeaconEndpointConfig{BeaconAddr: l1CL.beaconHTTPAddr},
-			Driver:                          driver.Config{SequencerEnabled: sequencerEnabled, SequencerConfDepth: 2},
-			Rollup:                          *l2Net.rollupCfg,
-			P2PSigner:                       p2pSignerSetup,
-			RPC:                             oprpc.CLIConfig{ListenAddr: "127.0.0.1", ListenPort: 0, EnableAdmin: true},
-			P2P:                             p2pConfig,
-			L1EpochPollInterval:             2 * time.Second,
-			RuntimeConfigReloadInterval:     0,
-			Sync:                            nodeSync.Config{SyncMode: nodeSync.CLSync, SupportsPostFinalizationELSync: l2EngineKind.SupportsPostFinalizationELSync()},
+			DependencySet:               depSet,
+			Beacon:                      &opnodeconfig.L1BeaconEndpointConfig{BeaconAddr: l1CL.beaconHTTPAddr},
+			Driver:                      driver.Config{SequencerEnabled: sequencerEnabled, SequencerConfDepth: 2},
+			Rollup:                      *l2Net.rollupCfg,
+			P2PSigner:                   p2pSignerSetup,
+			RPC:                         oprpc.CLIConfig{ListenAddr: "127.0.0.1", ListenPort: 0, EnableAdmin: true},
+			P2P:                         p2pConfig,
+			L1EpochPollInterval:         2 * time.Second,
+			RuntimeConfigReloadInterval: 0,
+			Sync: nodeSync.Config{
+				SyncMode:                       vnSyncMode,
+				SupportsPostFinalizationELSync: l2EngineKind.SupportsPostFinalizationELSync(),
+				OffsetELSafe:                   12 * time.Hour, // The default of --syncmode.offset-el-safe.
+			},
 			ConfigPersistence:               opnodeconfig.DisabledConfigPersistence{},
 			Metrics:                         opmetrics.CLIConfig{},
 			Pprof:                           oppprof.CLIConfig{},
