@@ -114,6 +114,8 @@ After the upgrade, a chain's L1 ProxyAdmin owner can change each delay within th
 * On OP Mainnet and Unichain, the shared `AnchorStateRegistry` and `DelayedWETH` hold one finality delay and one bond withdrawal delay for both chains. Each chain's `OptimismPortal2` keeps its own proof maturity delay.
 * A shorter proof maturity delay does not make every withdrawal faster: a withdrawal also waits for its dispute game to resolve and for the finality delay.
 
+See [Fast withdrawals](/op-stack/features/per-chain-withdrawal-delays) for what the delays protect against and the risk of shortening them.
+
 ### Other contract changes
 
 * `L2ERC721Bridge` accepts all past `OptimismMintableERC721` interface IDs. Deposits into older L2 NFT tokens that failed before can now be replayed.

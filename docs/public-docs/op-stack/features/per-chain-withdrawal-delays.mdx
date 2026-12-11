@@ -27,7 +27,7 @@ Shortening a delay is a separate, deliberate action by the chain's L1 ProxyAdmin
 <Warning>
   The withdrawal delays are the time your chain has to catch and stop an invalid withdrawal before it finalizes.
   Shortening them can shrink that time to as little as 12 hours.
-  Chain Operators should not shorten a chain's delays without [OP Enterprise security monitoring](#op-enterprise-security-monitoring) in place.
+  Chain operators should not shorten a chain's delays without [OP Enterprise security monitoring](#op-enterprise-security-monitoring) in place.
 </Warning>
 
 The contracts are designed to reject every invalid withdrawal.
@@ -49,9 +49,7 @@ A chain that shortens its delays without it takes on that risk itself, and needs
 
 OP Labs has done extensive failure mode analysis and threat modeling of the contract changes, the monitoring, and the incident response process for shorter delays.
 That work is what gives OP Labs the confidence to offer shorter withdrawal delays through OP Enterprise.
-OP Enterprise customers who shorten their chain's delays get security monitoring as part of OP Enterprise.
-OP Enterprise security monitoring watches the contracts and accounts your chain depends on, including that every withdrawal proven on L1 was initiated on L2, and runs its critical monitors with redundancy.
-See [OP Enterprise security monitoring](/chain-operators/tools/chain-monitoring#op-enterprise-security-monitoring) for what it covers.
+OP Enterprise customers who shorten their chain's delays get [OP Enterprise security monitoring](/chain-operators/tools/chain-monitoring#op-enterprise-security-monitoring) as part of OP Enterprise.
 
 If you are considering shorter withdrawal delays for your chain, [contact Optimism](https://optimism.io/op-enterprise?utm_source=docs&utm_medium=docs&utm_campaign=op-enterprise) before you change anything.
 
