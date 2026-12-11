@@ -460,6 +460,8 @@ struct GameProgress {
     chunks: Vec<ChunkProgress>,
     aggregation_request: Mutex<RequestState>,
     log_stage: Mutex<Option<Arc<LogStage>>>,
+    /// The game's directory; `None` until [`GameProgress::log_tree_dir`] creates it.
+    dir: Mutex<Option<GameDir>>,
 }
 
 impl GameProgress {
@@ -470,7 +472,20 @@ impl GameProgress {
             chunks,
             aggregation_request: Mutex::new(RequestState::Missing),
             log_stage: Mutex::new(None),
+            dir: Mutex::new(None),
         }
+    }
+
+    /// The directory in which the game's witness collections share their log trees. The first
+    /// call creates the game's directory under `data_dir`. Dropping this progress removes it, so
+    /// an attempt that still runs after the cache cleared the game keeps its trees.
+    fn log_tree_dir(&self, data_dir: &Path, game_address: Address) -> Result<PathBuf> {
+        let mut slot = self.dir.lock();
+        let dir = match &mut *slot {
+            Some(dir) => dir,
+            None => slot.insert(GameDir::create(data_dir, game_address)?),
+        };
+        Ok(dir.path.join(LOG_TREE_DIR))
     }
 
     fn log_stage(&self) -> Option<Arc<LogStage>> {
@@ -1452,7 +1467,7 @@ async fn check_consolidation(
     configs: &ChainConfigs,
     batches: &[Arc<LogBatch>],
 ) -> Result<CheckedConsolidation> {
-    let GameAttempt { host_inputs, game, logs, settings, .. } = *attempt;
+    let GameAttempt { host_inputs, game, logs, settings, log_tree_dir, .. } = *attempt;
     let timestamps = synthesized.range_inputs.span;
     let dir = collection_dir(settings.data_dir.as_deref())?;
     let host = build_interop_host(
@@ -1463,10 +1478,9 @@ async fn check_consolidation(
         timestamps.end,
         preimage_store(dir.as_ref()).as_deref(),
     )?;
-    let log_trees = dir.as_ref().map(|dir| dir.path().join(LOG_TREE_DIR));
     let entries: Vec<Vec<u8>> = batches.iter().map(|batch| batch.expected.clone()).collect();
     let collected = synthesized
-        .collect_consolidation_witness(host, Some(configs), &entries, log_trees.as_deref())
+        .collect_consolidation_witness(host, Some(configs), &entries, log_tree_dir)
         .await;
     remove_collection_dir(dir).await;
     let collected = collected.with_context(|| {
@@ -1788,11 +1802,13 @@ type ProvenBatches = Arc<[ProvenBatch]>;
 const COLLECTION_DIR_PREFIX: &str = "collection-";
 /// The kona-host preimage store in a collection directory.
 const PREIMAGE_STORE_DIR: &str = "preimages";
-/// The native run's log trees in a collection directory.
+/// Entry prefix of a game's directory in the data directory.
+const GAME_DIR_PREFIX: &str = "game-";
+/// The log trees of a game's witness collections in its game directory.
 const LOG_TREE_DIR: &str = "log-trees";
 
 /// A fresh directory for one witness collection, removed when dropped. `None` without a data
-/// directory: the collection keeps its preimages and log trees in memory.
+/// directory: the collection keeps its preimages in memory.
 fn collection_dir(data_dir: Option<&Path>) -> Result<Option<TempDir>> {
     data_dir
         .map(|data_dir| {
@@ -1846,9 +1862,53 @@ async fn remove_collection_dir(dir: Option<TempDir>) {
     tracing::warn!(path = %path.display(), error, "Failed to remove a collection directory");
 }
 
-/// Creates `data_dir`, removes the `collection-*` entries an earlier process left, and checks that
-/// a collection directory can be created. A killed collection leaves its directory behind, and
-/// the directory survives a container restart.
+/// A game's directory in the data directory, removed when dropped. It holds the log trees that
+/// the game's witness collections share.
+struct GameDir {
+    path: PathBuf,
+}
+
+impl GameDir {
+    fn create(data_dir: &Path, game_address: Address) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{GAME_DIR_PREFIX}{game_address}-"))
+            .tempdir_in(data_dir)
+            .with_context(|| {
+                format!(
+                    "failed to create a directory for game {game_address} under {}",
+                    data_dir.display()
+                )
+            })?;
+        let log_trees = dir.path().join(LOG_TREE_DIR);
+        fs::create_dir(&log_trees)
+            .with_context(|| format!("failed to create {}", log_trees.display()))?;
+        Ok(Self { path: dir.keep() })
+    }
+}
+
+impl Drop for GameDir {
+    /// Removes the directory on a blocking thread when a runtime is present, since the directory
+    /// holds one file for each block that the game references. A failed removal is logged. The
+    /// next startup removes a directory that stays.
+    fn drop(&mut self) {
+        let path = std::mem::take(&mut self.path);
+        let remove = move || {
+            if let Err(error) = fs::remove_dir_all(&path) {
+                tracing::warn!(path = %path.display(), %error, "Failed to remove a game directory");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(remove);
+            }
+            Err(_) => remove(),
+        }
+    }
+}
+
+/// Creates `data_dir`, removes the `collection-*` and `game-*` entries an earlier process left,
+/// and checks that a collection directory can be created. A killed process leaves these
+/// directories behind, and they survive a container restart.
 pub(crate) fn prepare_data_dir(data_dir: &Path) -> Result<()> {
     fs::create_dir_all(data_dir)
         .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
@@ -1858,10 +1918,9 @@ pub(crate) fn prepare_data_dir(data_dir: &Path) -> Result<()> {
         let path = entry
             .with_context(|| format!("failed to read data directory {}", data_dir.display()))?
             .path();
-        let owned = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(COLLECTION_DIR_PREFIX));
+        let owned = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+            name.starts_with(COLLECTION_DIR_PREFIX) || name.starts_with(GAME_DIR_PREFIX)
+        });
         if owned {
             fs::remove_dir_all(&path)
                 .with_context(|| format!("failed to remove {}", path.display()))?;
@@ -1941,6 +2000,9 @@ struct GameAttempt<'a, 'b> {
     responses: &'a [SuperRootAtTimestampResponse],
     logs: &'b GameLogs<'a>,
     settings: &'a LogProofSettings,
+    /// The game's shared log-tree directory (see [`GameProgress::log_tree_dir`]); `None` without
+    /// a data directory.
+    log_tree_dir: Option<&'b Path>,
 }
 
 /// The game's log stage, from `progress` or from a new scan, with every batch request submitted
@@ -2191,7 +2253,7 @@ pub(crate) async fn prove_game_inner(
         ensure!(keys.is_some(), "SP1 proving requires prestate proving keys");
     }
     let (plans, progress) = plan_game_attempt(provider, keys, &request)?;
-    let ProveGameRequest { game, responses, max_concurrent, log, .. } = request;
+    let ProveGameRequest { game_address, game, responses, max_concurrent, log, .. } = request;
     let chunk_count = plans.len();
     tracing::info!(
         starting_ts = game.starting_ts,
@@ -2215,8 +2277,21 @@ pub(crate) async fn prove_game_inner(
     } else {
         start_game_logs(provider, keys, host_inputs, &request, &plans, &progress).await?
     };
-    let attempt =
-        GameAttempt { provider, keys, host_inputs, game, responses, logs: &logs, settings: log };
+    let log_tree_dir = log
+        .data_dir
+        .as_deref()
+        .map(|data_dir| progress.log_tree_dir(data_dir, game_address))
+        .transpose()?;
+    let attempt = GameAttempt {
+        provider,
+        keys,
+        host_inputs,
+        game,
+        responses,
+        logs: &logs,
+        settings: log,
+        log_tree_dir: log_tree_dir.as_deref(),
+    };
     let attempts = plans
         .into_iter()
         .map(|plan| {
@@ -2503,15 +2578,16 @@ mod tests {
         );
     }
 
-    /// Pins startup cleanup: leftover collection directories go, other entries stay, and a
-    /// missing data directory is created.
+    /// Pins startup cleanup: leftover collection and game directories go, other entries stay, and
+    /// a missing data directory is created.
     #[test]
-    fn prepare_data_dir_removes_only_collection_leftovers() {
+    fn prepare_data_dir_removes_only_its_leftovers() {
         let root = tempfile::tempdir().unwrap();
         let data_dir = root.path().join("data");
         let leftover = data_dir.join(format!("{COLLECTION_DIR_PREFIX}abc"));
         std::fs::create_dir_all(leftover.join(PREIMAGE_STORE_DIR)).unwrap();
         std::fs::write(leftover.join(PREIMAGE_STORE_DIR).join("CURRENT"), b"x").unwrap();
+        std::fs::create_dir(data_dir.join(format!("{GAME_DIR_PREFIX}abc"))).unwrap();
         std::fs::write(data_dir.join("notes.txt"), b"keep").unwrap();
         std::fs::create_dir(data_dir.join("other")).unwrap();
 
@@ -2526,6 +2602,24 @@ mod tests {
         let fresh = root.path().join("fresh/data");
         prepare_data_dir(&fresh).unwrap();
         assert!(fresh.is_dir());
+    }
+
+    /// Pins the life of a game's directory: attempts share it, an attempt that still runs after
+    /// the cache cleared the game keeps it, and the last drop of the progress removes it.
+    #[test]
+    fn game_directory_lives_as_long_as_its_progress() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let cache = InMemoryProofProgress::default();
+        let game = Address::repeat_byte(0x51);
+        let progress = cache.load_or_create(game, game_identity());
+        let trees = progress.log_tree_dir(data_dir.path(), game).unwrap();
+        assert_eq!(progress.log_tree_dir(data_dir.path(), game).unwrap(), trees);
+
+        cache.clear(game);
+        assert!(trees.is_dir());
+
+        drop(progress);
+        assert_eq!(std::fs::read_dir(data_dir.path()).unwrap().count(), 0);
     }
 
     /// Builds a self-consistent supernode response trusted by default.
