@@ -259,7 +259,8 @@ impl GossipDriverBuilder {
             config.validation_mode(),
             config.max_transmit_size()
         );
-        let mut gate = gate::Behaviour::restricted_to(allowed_subnets);
+        let mut gate = gate::Behaviour::restricted_to(allowed_subnets)
+            .with_max_inbound(driver_config.peer_limits.max_inbound());
         // Static peers are protected: outside the peer limits and exempt from the redial limit.
         for peer_id in static_peers.keys() {
             gate.protect_peer(*peer_id);

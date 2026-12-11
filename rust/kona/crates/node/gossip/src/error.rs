@@ -155,6 +155,26 @@ pub enum DialError {
         /// The IP address that is in none of the allowed subnets
         ip: CanonicalIp,
     },
+    /// As many inbound handshakes as the gate allows at once are already running.
+    #[error("{limit} inbound handshakes are already running")]
+    InboundHandshakeLimit {
+        /// The most inbound handshakes the gate allows at once.
+        limit: usize,
+    },
+    /// As many unprotected peers as the gate allows have an inbound connection open already.
+    #[error("{limit} unprotected peers have an inbound connection already")]
+    InboundPeerLimit {
+        /// The most unprotected peers with an inbound connection the gate allows.
+        limit: usize,
+    },
+    /// The peer has as many inbound connections open as the gate allows one peer.
+    #[error("Peer {peer_id} has {limit} inbound connections already")]
+    InboundConnectionsPerPeerLimit {
+        /// The peer that dialed.
+        peer_id: PeerId,
+        /// The most inbound connections the gate allows one peer.
+        limit: usize,
+    },
     /// No address is left to dial, though the gate refused none: none is for the peer, or a DNS
     /// name didn't resolve.
     #[error("No address to dial peer: {peer_id}")]
@@ -186,6 +206,9 @@ impl DialError {
             Self::AddressBlocked { .. } => "blocked_address",
             Self::SubnetBlocked { .. } => "blocked_subnet",
             Self::OutsideAllowedSubnets { .. } => "outside_allowed_subnets",
+            Self::InboundHandshakeLimit { .. } => "inbound_handshakes",
+            Self::InboundPeerLimit { .. } => "inbound_peers",
+            Self::InboundConnectionsPerPeerLimit { .. } => "inbound_connections_per_peer",
             Self::NoAddresses { .. } => "no_addresses",
             Self::SwarmRefused { .. } => "swarm_refused",
         }
