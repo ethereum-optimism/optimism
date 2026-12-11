@@ -75,9 +75,19 @@ retained body window instead — see the warning below.
 
 ### verifier.l1-confs
 
+The number of L1 blocks op-node stays behind the L1 head when deriving L2
+data. The default is `0`, which derives from each L1 block as soon as it
+arrives.
+
+We recommend setting `--verifier.l1-confs=4` (`OP_NODE_VERIFIER_L1_CONFS=4`)
+on every op-node, sequencers included. At `0`, a reorg of the L1 head resets
+the derivation pipeline, which rewinds the safe head and re-derives it. Four
+confirmations keep derivation off L1 blocks that a routine reorg can still
+replace. The cost is that the safe head trails L1 by about 48 seconds more.
+
 <Info>
   While `verifier.l1-confs` has no strict limit, it's recommended to keep this
-  value within 12-13 minutes (typically 10-20 blocks) for optimal performance.
+  value under about 12 minutes (60 blocks) for optimal performance.
   Exceeding this range may impact the verifier's data processing efficiency.
 </Info>
 
