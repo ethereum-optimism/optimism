@@ -11,10 +11,10 @@ to reproduce the same instruction onchain as offchain.
 
 This is an onchain implementation of big-endian 64-bit MIPS instruction execution.
 This covers the MIPS64 Release 1 (MIPS64r1) instruction set, as required by the mips64
-Go compiler/runtime target.
+Go and Rust compiler targets.
 
 The syscall instruction is implemented to simulate a minimal subset of the Linux kernel,
-just enough to serve the needs of a basic Go program:
+just enough to serve the needs of a basic Go or Rust program:
 allocate memory, read/write to certain file-descriptors, and exit.
 
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -154,6 +155,11 @@ type ProcessPreimageOracle struct {
 	waitErr   chan error
 	cancelIO  context.CancelCauseFunc
 	ioClosers ioutil.MultiCloser
+
+	// exited and exitCode are set by wait once the pre-image server process has exited.
+	// They are read concurrently by the step loop, so they are atomics.
+	exited   atomic.Bool
+	exitCode atomic.Int64
 }
 
 const clientPollTimeout = time.Second * 15
@@ -220,9 +226,19 @@ func (p *ProcessPreimageOracle) Start() error {
 	if p.cmd == nil {
 		return nil
 	}
-	err := p.cmd.Start()
+	if err := p.cmd.Start(); err != nil {
+		return err
+	}
 	go p.wait()
-	return err
+	return nil
+}
+
+// ExitStatus reports whether the pre-image server process has exited, and if so, its exit code.
+func (p *ProcessPreimageOracle) ExitStatus() (exited bool, exitCode int) {
+	if !p.exited.Load() {
+		return false, 0
+	}
+	return true, int(p.exitCode.Load())
 }
 
 func (p *ProcessPreimageOracle) Close() error {
@@ -272,27 +288,36 @@ func (p *ProcessPreimageOracle) Close() error {
 
 func (p *ProcessPreimageOracle) wait() {
 	err := p.cmd.Wait()
+	p.exitCode.Store(int64(p.cmd.ProcessState.ExitCode()))
+	p.exited.Store(true)
 	var waitErr error
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && !exitErr.Success() {
 		waitErr = err
 	}
-	p.cancelIO(fmt.Errorf("%w: pre-image server has exited", waitErr))
+	cause := errors.New("pre-image server has exited")
+	if waitErr != nil {
+		cause = fmt.Errorf("%w: %w", waitErr, cause)
+	}
+	p.cancelIO(cause)
 	p.waitErr <- waitErr
 	close(p.waitErr)
 }
 
 type StepFn func(proof bool) (*mipsevm.StepWitness, error)
 
-func Guard(proc *os.ProcessState, fn StepFn) StepFn {
+// Guard wraps fn so that an error or panic in a step is reported as an error, annotated with the
+// pre-image server's exit code if the server has exited. exitStatus is called after the step,
+// so it must be safe to call while the pre-image server is still running.
+func Guard(exitStatus func() (exited bool, exitCode int), fn StepFn) StepFn {
 	return func(proof bool) (wit *mipsevm.StepWitness, err error) {
 		defer func() {
 			if r := recover(); r != nil {
 				const size = 64 << 10
 				buf := make([]byte, size)
 				buf = buf[:runtime.Stack(buf, false)]
-				if proc.Exited() {
-					err = fmt.Errorf("pre-image server exited with code %d, resulting in panic %s", proc.ExitCode(), string(buf))
+				if exited, code := exitStatus(); exited {
+					err = fmt.Errorf("pre-image server exited with code %d, resulting in panic %s", code, string(buf))
 				} else {
 					err = fmt.Errorf("pre-image server resulted in panic %s", string(buf))
 				}
@@ -300,8 +325,8 @@ func Guard(proc *os.ProcessState, fn StepFn) StepFn {
 		}()
 		wit, err = fn(proof)
 		if err != nil {
-			if proc.Exited() {
-				return nil, fmt.Errorf("pre-image server exited with code %d, resulting in err %w", proc.ExitCode(), err)
+			if exited, code := exitStatus(); exited {
+				return nil, fmt.Errorf("pre-image server exited with code %d, resulting in err %w", code, err)
 			} else {
 				return nil, err
 			}
@@ -447,7 +472,7 @@ func Run(ctx *cli.Context) error {
 
 	stepFn := vm.Step
 	if po.cmd != nil {
-		stepFn = Guard(po.cmd.ProcessState, stepFn)
+		stepFn = Guard(po.ExitStatus, stepFn)
 	}
 
 	start := time.Now()
