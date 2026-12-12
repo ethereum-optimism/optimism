@@ -50,6 +50,10 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Gas clearAndCompleteBatch keeps for itself after each completion call.
     uint256 internal constant BATCH_RESERVE_GAS = 50_000;
 
+    /// @notice Gas clearAndCompleteBatch also keeps after each completion call for each later item,
+    ///         to skip it.
+    uint256 internal constant BATCH_ITEM_GAS = 5_000;
+
     /// @notice The module this policy screens for and records verdicts in.
     // nosemgrep: sol-safety-no-immutable-variables
     IComplianceModule internal immutable MODULE;
@@ -277,14 +281,23 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     function clearAndCompleteBatch(BridgeHookTypes.Item[] calldata _items, uint64[] calldata _expiresAt) external {
         if (_items.length != _expiresAt.length) revert VisionPolicyV1_LengthMismatch();
 
+        // Record the verdicts first.
+        bytes32[] memory ids = new bytes32[](_items.length);
+        for (uint256 i = 0; i < _items.length; i++) {
+            ids[i] = BridgeHookHashing.hashItem(_items[i]);
+            _recordVerdict(ids[i], _expiresAt[i]);
+        }
+
+        // Then try to complete each item with a gas cap.
         for (uint256 i = 0; i < _items.length; i++) {
             BridgeHookTypes.Item calldata item = _items[i];
-            bytes32 id = BridgeHookHashing.hashItem(item);
-            _recordVerdict(id, _expiresAt[i]);
-
+            bytes32 id = ids[i];
             uint256 gasCap = _completionGas(item);
             // Skip this item if the cap does not fit in the gas left.
-            if (gasleft() < gasCap * 64 / 63 + BATCH_RESERVE_GAS) {
+            // We still need to keep a reserve to skip later items.
+            uint256 itemsLeft = _items.length - i - 1;
+            uint256 reserve = BATCH_RESERVE_GAS + itemsLeft * BATCH_ITEM_GAS;
+            if (gasleft() < gasCap * 64 / 63 + reserve) {
                 emit CompletionFailed(id);
                 continue;
             }

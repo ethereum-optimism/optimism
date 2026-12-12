@@ -1065,6 +1065,84 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         items_[1] = _item(BridgeHookTypes.Direction.Withdrawal, 1);
     }
 
+    /// @notice Returns the smallest gas limit at which clearAndCompleteBatch calls the module to
+    ///         complete the first item, a deposit.
+    function _minGasToTryCompletion(
+        BridgeHookTypes.Item[] memory _batchItems,
+        uint64[] memory _expiresAt
+    )
+        internal
+        returns (uint256 gas_)
+    {
+        uint256 low;
+        gas_ = 10_000_000;
+        while (low + 1 < gas_) {
+            uint256 mid = (low + gas_) / 2;
+            if (_triesCompletion(_batchItems, _expiresAt, mid)) gas_ = mid;
+            else low = mid;
+        }
+    }
+
+    /// @notice Returns whether clearAndCompleteBatch, given `_gas`, calls the module to complete the
+    ///         first item, a deposit, even if the batch then reverts. Leaves no state behind.
+    function _triesCompletion(
+        BridgeHookTypes.Item[] memory _batchItems,
+        uint64[] memory _expiresAt,
+        uint256 _gas
+    )
+        internal
+        returns (bool tries_)
+    {
+        uint256 snapshot = vm.snapshotState();
+        vm.startStateDiffRecording();
+        vm.prank(verdictWriter);
+        try policy.clearAndCompleteBatch{ gas: _gas }(_batchItems, _expiresAt) { } catch { }
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        vm.revertToState(snapshot);
+
+        bytes32 completion = keccak256(abi.encodeCall(IComplianceModule.completeDeposit, (_batchItems[0])));
+        for (uint256 i; i < accesses.length; i++) {
+            if (
+                accesses[i].account == module && accesses[i].kind == VmSafe.AccountAccessKind.Call
+                    && keccak256(accesses[i].data) == completion
+            ) return true;
+        }
+    }
+
+    /// @notice Asserts that, at the smallest gas limit that tries to complete the first of
+    ///         `_count` held deposits, a completion that uses its whole cap leaves the batch
+    ///         enough gas to skip the later items, and every item keeps its verdict.
+    function _assertCompletionUsesAllGas(uint256 _count) internal {
+        vm.etch(module, address(new VisionPolicyV1_GasBurningModule_Harness()).code);
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](_count);
+        for (uint256 i; i < items.length; i++) {
+            items[i] = _item(BridgeHookTypes.Direction.Deposit, i);
+        }
+        uint64 expiresAt = uint64(block.timestamp + 1);
+        uint64[] memory expiries = _expiries(items.length, expiresAt);
+        uint256 gasLimit = _minGasToTryCompletion(items, expiries);
+
+        // The first item gets its whole cap and uses it.
+        vm.expectCall(
+            module, 0, uint64(DEPOSIT_COMPLETION_GAS), abi.encodeCall(IComplianceModule.completeDeposit, (items[0]))
+        );
+        for (uint256 i = 1; i < items.length; i++) {
+            // The later items should skip completion since there is not enough gas.
+            vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[i])), 0);
+        }
+        for (uint256 i; i < items.length; i++) {
+            vm.expectEmit(address(policy));
+            emit CompletionFailed(BridgeHookHashing.hashItem(items[i]));
+        }
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: gasLimit }(items, expiries);
+
+        for (uint256 i; i < items.length; i++) {
+            bytes32 id = BridgeHookHashing.hashItem(items[i]);
+            assertEq(VisionPolicyV1_GasBurningModule_Harness(module).verdicts(id), expiresAt, vm.toString(i));
+        }
+    }
+
     /// @notice Tests that clearAndCompleteBatch reverts for a caller other than the verdict
     ///         writer.
     function testFuzz_clearAndCompleteBatch_notVerdictWriter_reverts(address _caller) external {
@@ -1109,7 +1187,7 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         }
     }
 
-    /// @notice Tests that each item's verdict is recorded with its own expiry before the item is
+    /// @notice Tests that every item's verdict is recorded with its own expiry before any item is
     ///         completed, in item order, and that each item completes through the function for its
     ///         direction.
     function test_clearAndCompleteBatch_succeeds() external {
@@ -1119,8 +1197,8 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         expiries[1] = uint64(block.timestamp + 2);
         bytes[4] memory expected = [
             abi.encodeCall(IComplianceModule.recordVerdict, (BridgeHookHashing.hashItem(items[0]), expiries[0])),
-            abi.encodeCall(IComplianceModule.completeDeposit, (items[0])),
             abi.encodeCall(IComplianceModule.recordVerdict, (BridgeHookHashing.hashItem(items[1]), expiries[1])),
+            abi.encodeCall(IComplianceModule.completeDeposit, (items[0])),
             abi.encodeCall(IComplianceModule.completeWithdrawal, (items[1]))
         ];
 
@@ -1169,6 +1247,17 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         emit CompletionFailed(id);
         vm.prank(verdictWriter);
         policy.clearAndCompleteBatch{ gas: 100_000 }(items, _expiries(items.length, expiresAt));
+    }
+
+    /// @notice Tests that a completion that uses its whole gas cap does not revert the batch.
+    function test_clearAndCompleteBatch_completionUsesAllGas_succeeds() external {
+        _assertCompletionUsesAllGas(4);
+    }
+
+    /// @notice Tests that the reserve left after a completion that uses its whole gas cap covers
+    ///         skipping many later items.
+    function test_clearAndCompleteBatch_completionUsesAllGasManyItems_succeeds() external {
+        _assertCompletionUsesAllGas(40);
     }
 
     /// @notice Tests the gas each completion gets: a fixed amount and an allowance per byte of
@@ -1592,5 +1681,26 @@ contract VisionPolicyV1_Uncategorized_Test is VisionPolicyV1_TestInit {
         vm.prank(sender);
         (bool success,) = address(policy).call{ value: 1 }("");
         assertFalse(success);
+    }
+}
+
+/// @title VisionPolicyV1_GasBurningModule_Harness
+/// @notice Module that writes storage to record a verdict, as a real module does, and uses
+///         all the gas it gets to complete a deposit.
+contract VisionPolicyV1_GasBurningModule_Harness {
+    /// @notice The recorded verdict expiry of each item.
+    mapping(bytes32 => uint64) public verdicts;
+
+    /// @notice Records a verdict.
+    function recordVerdict(bytes32 _id, uint64 _expiresAt) external {
+        verdicts[_id] = _expiresAt;
+    }
+
+    /// @notice Uses all the gas the call gets.
+    function completeDeposit(BridgeHookTypes.Item calldata) external pure {
+        assembly {
+            // Consume all the gas.
+            invalid()
+        }
     }
 }
