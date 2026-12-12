@@ -31,8 +31,7 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice The highest value of maxVerdictValidity.
     uint64 internal constant MAX_VERDICT_VALIDITY_CAP = 5 days;
 
-    /// @notice The highest value of holdDelay. Must stay below the Portal's minimum proof maturity
-    ///         delay of 24 hours.
+    /// @notice The highest value of holdDelay.
     uint64 internal constant HOLD_DELAY_CAP = 12 hours;
 
     /// @notice Gas for completing a held deposit in clearAndCompleteBatch, before its data.
