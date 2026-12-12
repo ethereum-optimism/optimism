@@ -48,7 +48,7 @@ contract ComplianceLifecycle_Integration_Test is ComplianceIntegration_TestInit 
         assertFalse(module.disabled());
         assertEq(_moduleAdmin(), custodian);
 
-        assertEq(address(policy.module()), address(module));
+        assertEq(policy.module(), address(module));
         assertEq(policy.owner(), policyOwner);
         assertEq(policy.verdictWriter(), verdictWriter);
         assertEq(policy.maxVerdictValidity(), MAX_VERDICT_VALIDITY);

@@ -170,6 +170,81 @@
             "type": "uint256"
           }
         ],
+        "internalType": "struct BridgeHookTypes.Item[]",
+        "name": "_items",
+        "type": "tuple[]"
+      },
+      {
+        "internalType": "uint64[]",
+        "name": "_expiresAt",
+        "type": "uint64[]"
+      }
+    ],
+    "name": "clearAndCompleteBatch",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "enum BridgeHookTypes.Direction",
+            "name": "direction",
+            "type": "uint8"
+          },
+          {
+            "internalType": "enum BridgeHookTypes.Asset",
+            "name": "asset",
+            "type": "uint8"
+          },
+          {
+            "internalType": "address",
+            "name": "from",
+            "type": "address"
+          },
+          {
+            "internalType": "bool",
+            "name": "aliased",
+            "type": "bool"
+          },
+          {
+            "internalType": "address",
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "ethAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "l2Value",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "gasLimit",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "isCreation",
+            "type": "bool"
+          },
+          {
+            "internalType": "bytes",
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ],
         "internalType": "struct BridgeHookTypes.Item",
         "name": "_item",
         "type": "tuple"
@@ -310,7 +385,7 @@
     "name": "module",
     "outputs": [
       {
-        "internalType": "contract IComplianceModule",
+        "internalType": "address",
         "name": "module_",
         "type": "address"
       }
@@ -818,6 +893,19 @@
     "inputs": [
       {
         "indexed": true,
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      }
+    ],
+    "name": "CompletionFailed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
         "internalType": "address",
         "name": "account",
         "type": "address"
@@ -940,6 +1028,11 @@
   {
     "inputs": [],
     "name": "VisionPolicyV1_InvalidExpiry",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "VisionPolicyV1_LengthMismatch",
     "type": "error"
   },
   {

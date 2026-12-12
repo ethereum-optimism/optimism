@@ -13,6 +13,7 @@ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 // Libraries
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { AddressAliasHelper } from "src/vendor/AddressAliasHelper.sol";
+import { BridgeHookHashing } from "src/libraries/BridgeHookHashing.sol";
 import { BridgeHookTypes } from "src/libraries/BridgeHookTypes.sol";
 
 // Interfaces
@@ -234,6 +235,91 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _assertReleased(ids[0]);
         _assertHeldDeposit(ids[1]);
         assertEq(address(module).balance, AMOUNT);
+    }
+
+    /// @notice Tests that clearAndCompleteBatch completes a held deposit of each kind within its
+    ///         gas cap, including one with the largest calldata the Portal accepts.
+    function test_clearAndCompleteBatch_deposits_succeeds() external {
+        uint256 vault = _ethVault().balance;
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](4);
+        bytes32[] memory ids = new bytes32[](4);
+
+        _depositETH(alice, bob, AMOUNT);
+        (ids[0], items[0]) = _heldDeposit();
+        _depositERC20(alice, bob, AMOUNT);
+        (ids[1], items[1]) = _heldDeposit();
+        _depositMessage(alice, bob, new bytes(10_000));
+        (ids[2], items[2]) = _heldDeposit();
+        vm.getRecordedLogs();
+        vm.prank(alice, alice);
+        optimismPortal2.depositTransaction(bob, 0, 5_000_000, false, new bytes(120_000));
+        (ids[3], items[3]) = _heldDeposit();
+        vm.roll(block.number + 1);
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length));
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 4, "published");
+        assertEq(failed, 0, "failed");
+        for (uint256 i; i < ids.length; i++) {
+            _assertReleased(ids[i]);
+        }
+        assertEq(address(module).balance, 0);
+        assertEq(_ethVault().balance, vault + AMOUNT);
+        _assertTokenCustody({ _escrowed: AMOUNT, _held: 0 });
+    }
+
+    /// @notice Tests that clearAndCompleteBatch skips a deposit that someone else completed
+    ///         first, without a verdict or CompletionFailed for it, and completes the rest.
+    function test_clearAndCompleteBatch_frontRunCompletion_succeeds() external {
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](2);
+        bytes32[] memory ids = new bytes32[](2);
+        _depositETH(alice, bob, AMOUNT);
+        (ids[0], items[0]) = _heldDeposit();
+        _depositETH(alice, bob, AMOUNT);
+        (ids[1], items[1]) = _heldDeposit();
+        _clear(ids[0]);
+        _completeDeposit(items[0]);
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length));
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, 0, "failed");
+        _assertReleased(ids[0]);
+        _assertReleased(ids[1]);
+        assertEq(address(module).balance, 0);
+    }
+
+    /// @notice Tests that when the gas runs out partway, clearAndCompleteBatch completes the
+    ///         items whose caps fit, skips the rest with CompletionFailed, and keeps their verdicts.
+    function test_clearAndCompleteBatch_partialGas_succeeds() external {
+        (bytes32[] memory ids, BridgeHookTypes.Item[] memory items) = _heldETHDeposits(4);
+        uint64[] memory expiries = _expiries(items.length);
+
+        // At the smallest gas limit that completes the first deposit, the gas left after it does
+        // not fit the second deposit's cap.
+        uint256 gas = _minGasToCompleteFirst(items, expiries);
+        vm.getRecordedLogs();
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: gas }(items, expiries);
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, items.length - 1, "failed");
+        _assertReleased(ids[0]);
+        for (uint256 i = 1; i < ids.length; i++) {
+            _assertHeldDeposit(ids[i]);
+            assertEq(module.items(ids[i]).expiresAt, expiries[i]);
+        }
     }
 
     /// @notice Tests that the deny list beats both the allowlist and a clear verdict. A refused
@@ -462,5 +548,43 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(module) && logs[i].topics[0] == Held.selector) count_++;
         }
+    }
+
+    /// @notice Returns the smallest gas limit at which clearAndCompleteBatch completes the first
+    ///         item.
+    function _minGasToCompleteFirst(
+        BridgeHookTypes.Item[] memory _items,
+        uint64[] memory _expiresAt
+    )
+        internal
+        returns (uint256 gas_)
+    {
+        bytes32 first = BridgeHookHashing.hashItem(_items[0]);
+        uint256 low;
+        gas_ = 10_000_000;
+        while (low + 1 < gas_) {
+            uint256 mid = (low + gas_) / 2;
+            uint256 snapshot = vm.snapshotState();
+            vm.prank(verdictWriter);
+            try policy.clearAndCompleteBatch{ gas: mid }(_items, _expiresAt) { } catch { }
+            bool completed = module.items(first).heldAt == 0;
+            vm.revertToState(snapshot);
+            if (completed) gas_ = mid;
+            else low = mid;
+        }
+    }
+
+    /// @notice Holds the given number of ETH deposits from alice and returns their ids and items.
+    function _heldETHDeposits(uint256 _count)
+        internal
+        returns (bytes32[] memory ids_, BridgeHookTypes.Item[] memory items_)
+    {
+        ids_ = new bytes32[](_count);
+        items_ = new BridgeHookTypes.Item[](_count);
+        for (uint256 i; i < _count; i++) {
+            _depositETH(alice, bob, AMOUNT);
+            (ids_[i], items_[i]) = _heldDeposit();
+        }
+        vm.roll(block.number + 1);
     }
 }

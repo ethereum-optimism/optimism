@@ -63,7 +63,8 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
 
     /// @notice Address of the L2 account which initiated a withdrawal in this transaction.
     ///         If the value of this variable is the default L2 sender address, then we are NOT
-    ///         inside of a call to finalizeWithdrawalTransaction.
+    ///         calling a withdrawal's target in finalizeWithdrawalTransaction or
+    ///         completeWithdrawalTransaction.
     address public l2Sender;
 
     /// @notice A list of withdrawal hashes which have been successfully finalized.
@@ -334,9 +335,9 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     error OptimismPortal_InvalidProofMaturityDelay();
 
     /// @notice Semantic version.
-    /// @custom:semver 7.11.0
+    /// @custom:semver 7.11.1
     function version() public pure virtual returns (string memory) {
-        return "7.11.0";
+        return "7.11.1";
     }
 
     /// @param _minProofMaturityDelaySeconds The lowest proof maturity delay a chain may use.

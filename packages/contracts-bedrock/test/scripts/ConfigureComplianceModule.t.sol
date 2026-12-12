@@ -16,6 +16,7 @@ import { IOptimismPortal2 } from "interfaces/L1/IOptimismPortal2.sol";
 import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
 import { IVisionPolicyV1 } from "interfaces/compliance/IVisionPolicyV1.sol";
 import { IProxy } from "interfaces/universal/IProxy.sol";
+import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
 
 /// @title ConfigureComplianceModule_TestInit
 /// @notice Shared setup: a module proxy whose admin is this contract, which acts as the temporary
@@ -50,6 +51,14 @@ contract ConfigureComplianceModule_TestInit is CommonTest {
         return IProxy(payable(address(_module))).admin();
     }
 
+    /// @notice Deploys a ProxyAdmin owned by `_owner`.
+    function _deployProxyAdmin(address _owner) internal returns (address) {
+        return DeployUtils.create1({
+            _name: "ProxyAdmin",
+            _args: DeployUtils.encodeConstructor(abi.encodeCall(IProxyAdmin.__constructor__, (_owner)))
+        });
+    }
+
     /// @notice A valid input. Any contract passes the implementation's code check, and the input
     ///         tests revert before it is used.
     function _input() internal view returns (ConfigureComplianceModule.Input memory input_) {
@@ -61,7 +70,7 @@ contract ConfigureComplianceModule_TestInit is CommonTest {
         input_.policyOwner = policyOwner;
         input_.verdictWriter = verdictWriter;
         input_.maxVerdictValidity = 1 days;
-        // Within VisionPolicyV1's cap and below the test Portal's proof maturity delay.
+        // Within VisionPolicyV1's cap.
         input_.holdDelay = 1 hours;
         input_.allowlist = new address[](1);
         input_.allowlist[0] = allowed;
@@ -98,7 +107,7 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         assertEq(address(deployed.bridge()), address(l1StandardBridge), "module bridge");
         assertEq(address(deployed.policy()), address(policy), "module policy");
 
-        assertEq(address(policy.module()), address(deployed), "policy module");
+        assertEq(policy.module(), address(deployed), "policy module");
         assertEq(policy.owner(), policyOwner, "policy owner");
         assertEq(policy.verdictWriter(), verdictWriter, "policy verdict writer");
         assertEq(policy.maxVerdictValidity(), input.maxVerdictValidity, "policy max verdict validity");
@@ -160,6 +169,24 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         script.run(input);
     }
 
+    /// @notice Tests that the custody admin cannot be another ProxyAdmin owned by the chain's
+    ///         ProxyAdmin owner.
+    function test_run_custodyAdminOwnedByChainProxyAdminOwner_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.custodyAdmin = _deployProxyAdmin(optimismPortal2.proxyAdminOwner());
+        vm.expectRevert("ConfigureComplianceModule: custodyAdmin must not be owned by the chain ProxyAdmin owner");
+        script.run(input);
+    }
+
+    /// @notice Tests that the custody admin can be a separate ProxyAdmin with its own owner.
+    function test_run_custodyAdminIsSeparateProxyAdmin_succeeds() public {
+        custodyAdmin = _deployProxyAdmin(makeAddr("custodyOwner"));
+
+        (ConfigureComplianceModule.Input memory input,) = _deployAndConfigure();
+
+        assertEq(_adminOf(input.module), custodyAdmin, "module admin");
+    }
+
     /// @notice Tests that custody cannot stay with the temporary key.
     function test_run_custodyAdminIsBroadcaster_reverts() public {
         ConfigureComplianceModule.Input memory input = _input();
@@ -173,6 +200,51 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         ConfigureComplianceModule.Input memory input = _input();
         input.moduleOwner = address(this);
         vm.expectRevert("ConfigureComplianceModule: moduleOwner must not be the broadcaster");
+        script.run(input);
+    }
+
+    /// @notice Tests that the policy's roles cannot stay with the temporary key.
+    function test_run_broadcasterPolicyRole_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.policyOwner = address(this);
+        vm.expectRevert("ConfigureComplianceModule: policyOwner must not be the broadcaster");
+        script.run(input);
+
+        input = _input();
+        input.verdictWriter = address(this);
+        vm.expectRevert("ConfigureComplianceModule: verdictWriter must not be the broadcaster");
+        script.run(input);
+    }
+
+    /// @notice Tests that no role can be the Portal or the L1 messenger.
+    function test_run_l2ReachableRole_reverts() public {
+        address[2] memory reachable = [address(optimismPortal2), address(l1CrossDomainMessenger)];
+        string[4] memory roles = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 i; i < reachable.length; i++) {
+            for (uint256 j; j < roles.length; j++) {
+                ConfigureComplianceModule.Input memory input = _input();
+                if (j == 0) input.custodyAdmin = reachable[i];
+                else if (j == 1) input.moduleOwner = reachable[i];
+                else if (j == 2) input.policyOwner = reachable[i];
+                else input.verdictWriter = reachable[i];
+                vm.expectRevert(
+                    bytes(
+                        string.concat(
+                            "ConfigureComplianceModule: role held by the Portal or the L1 messenger: ", roles[j]
+                        )
+                    )
+                );
+                script.run(input);
+            }
+        }
+    }
+
+    /// @notice Tests that a zero maxVerdictValidity, which an unset input holds and which makes
+    ///         every verdict write revert, is rejected.
+    function test_run_zeroMaxVerdictValidity_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.maxVerdictValidity = 0;
+        vm.expectRevert("ConfigureComplianceModule: maxVerdictValidity not set");
         script.run(input);
     }
 
@@ -196,18 +268,6 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         input = _input();
         input.verdictWriter = address(0);
         vm.expectRevert("ConfigureComplianceModule: verdictWriter not set");
-        script.run(input);
-    }
-
-    /// @notice Tests that a hold delay at or above the Portal's proof maturity delay is rejected.
-    function test_run_holdDelayNotBelowProofMaturity_reverts() public {
-        ConfigureComplianceModule.Input memory input = _input();
-        vm.mockCall(
-            address(optimismPortal2),
-            abi.encodeCall(IOptimismPortal2.proofMaturityDelaySeconds, ()),
-            abi.encode(uint256(input.holdDelay))
-        );
-        vm.expectRevert("ConfigureComplianceModule: holdDelay must be below the Portal's proof maturity delay");
         script.run(input);
     }
 
