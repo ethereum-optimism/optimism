@@ -273,7 +273,7 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
     }
 
     /// @notice Tests that clearAndCompleteBatch skips a deposit that someone else completed
-    ///         first, emits CompletionFailed for it, and completes the rest of the batch.
+    ///         first, without a verdict or CompletionFailed for it, and completes the rest.
     function test_clearAndCompleteBatch_frontRunCompletion_succeeds() external {
         BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](2);
         bytes32[] memory ids = new bytes32[](2);
@@ -284,12 +284,15 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         _clear(ids[0]);
         _completeDeposit(items[0]);
 
-        vm.expectEmit(address(policy));
-        emit CompletionFailed(ids[0]);
         vm.prank(verdictWriter);
         policy.clearAndCompleteBatch(items, _expiries(items.length));
 
-        assertEq(_publishedDepositCount(), 1);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, 0, "failed");
+        _assertReleased(ids[0]);
         _assertReleased(ids[1]);
         assertEq(address(module).balance, 0);
     }

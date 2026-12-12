@@ -1021,6 +1021,16 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
     uint256 internal constant COMPLETION_GAS_PER_BYTE = 32;
     uint256 internal constant NEW_ACCOUNT_STATE_GAS = 183_600;
 
+    function setUp() public override {
+        super.setUp();
+        // Reports every item as held.
+        vm.mockCall(
+            module,
+            abi.encodePacked(IComplianceModule.items.selector),
+            abi.encode(IComplianceModule.Record({ heldAt: 1, expiresAt: 0 }))
+        );
+    }
+
     /// @notice Returns a held ETH item in the given direction.
     function _item(
         BridgeHookTypes.Direction _direction,
@@ -1215,6 +1225,28 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
             calls++;
         }
         assertEq(calls, expected.length, "calls");
+    }
+
+    /// @notice Tests that an item that is not held gets is skipped and the next item completes.
+    function test_clearAndCompleteBatch_notHeld_succeeds() external {
+        BridgeHookTypes.Item[] memory items = _items();
+        bytes32[2] memory ids = [BridgeHookHashing.hashItem(items[0]), BridgeHookHashing.hashItem(items[1])];
+        uint64 expiresAt = uint64(block.timestamp + 1);
+        vm.mockCall(
+            module,
+            abi.encodeCall(IComplianceModule.items, (ids[0])),
+            abi.encode(IComplianceModule.Record({ heldAt: 0, expiresAt: 0 }))
+        );
+
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.recordVerdict, (ids[0], expiresAt)), 0);
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[0])), 0);
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.recordVerdict, (ids[1], expiresAt)));
+        vm.expectCall(module, abi.encodeCall(IComplianceModule.completeWithdrawal, (items[1])));
+        vm.recordLogs();
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length, expiresAt));
+
+        assertEq(vm.getRecordedLogs().length, 0, "CompletionFailed emitted");
     }
 
     /// @notice Tests that a completion that reverts emits CompletionFailed, keeps its verdict

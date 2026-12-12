@@ -278,19 +278,23 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @param _items     The items as the module emitted them in Held.
     /// @param _expiresAt The expiry timestamp, in seconds, of each item's verdict.
     function clearAndCompleteBatch(BridgeHookTypes.Item[] calldata _items, uint64[] calldata _expiresAt) external {
+        _assertOnlyVerdictWriter();
         if (_items.length != _expiresAt.length) revert VisionPolicyV1_LengthMismatch();
 
         // Record the verdicts first.
         bytes32[] memory ids = new bytes32[](_items.length);
         for (uint256 i = 0; i < _items.length; i++) {
-            ids[i] = BridgeHookHashing.hashItem(_items[i]);
-            _recordVerdict(ids[i], _expiresAt[i]);
+            bytes32 id = BridgeHookHashing.hashItem(_items[i]);
+            if (MODULE.items(id).heldAt == 0) continue;
+            ids[i] = id;
+            _recordVerdict(id, _expiresAt[i]);
         }
 
         // Then try to complete each item with a gas cap.
         for (uint256 i = 0; i < _items.length; i++) {
-            BridgeHookTypes.Item calldata item = _items[i];
             bytes32 id = ids[i];
+            if (id == bytes32(0)) continue;
+            BridgeHookTypes.Item calldata item = _items[i];
             uint256 gasCap = _completionGas(item);
             // Skip this item if the cap does not fit in the gas left.
             // We still need to keep a reserve to skip later items.
