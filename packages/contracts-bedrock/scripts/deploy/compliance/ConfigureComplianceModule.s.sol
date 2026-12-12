@@ -17,6 +17,7 @@ import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
 import { IPolicy } from "interfaces/compliance/IPolicy.sol";
 import { IVisionPolicyV1 } from "interfaces/compliance/IVisionPolicyV1.sol";
 import { IProxy } from "interfaces/universal/IProxy.sol";
+import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
 
 /// @title ConfigureComplianceModule
 /// @notice Run by the temporary admin from DeployComplianceModule once the chain's Portal exists.
@@ -140,14 +141,20 @@ contract ConfigureComplianceModule is Script {
         }
 
         // The custody admin can take all held value, so it must be neither the chain's upgrade
-        // authority, directly or through its ProxyAdmin, nor the temporary key.
+        // authority, directly, through its ProxyAdmin or through another ProxyAdmin it owns, nor
+        // the temporary key.
+        address chainProxyAdminOwner = _input.portal.proxyAdminOwner();
         require(
-            _input.custodyAdmin != _input.portal.proxyAdminOwner(),
+            _input.custodyAdmin != chainProxyAdminOwner,
             "ConfigureComplianceModule: custodyAdmin must not be the chain ProxyAdmin owner"
         );
         require(
             _input.custodyAdmin != address(_input.portal.proxyAdmin()),
             "ConfigureComplianceModule: custodyAdmin must not be the chain ProxyAdmin"
+        );
+        require(
+            _ownerOf(_input.custodyAdmin) != chainProxyAdminOwner,
+            "ConfigureComplianceModule: custodyAdmin must not be owned by the chain ProxyAdmin owner"
         );
         require(
             _input.custodyAdmin != msg.sender, "ConfigureComplianceModule: custodyAdmin must not be the broadcaster"
@@ -209,5 +216,13 @@ contract ConfigureComplianceModule is Script {
             "ConfigureComplianceModule: policy maxVerdictValidity mismatch"
         );
         require(_policy.holdDelay() == _input.holdDelay, "ConfigureComplianceModule: policy holdDelay mismatch");
+    }
+
+    /// @notice Returns the owner of an account with an owner() getter or zero for any other account.
+    /// @param _account The account.
+    /// @return owner_ The account's owner, or zero.
+    function _ownerOf(address _account) internal view returns (address owner_) {
+        (bool success, bytes memory data) = _account.staticcall(abi.encodeCall(IProxyAdmin.owner, ()));
+        if (success && data.length == 32) owner_ = abi.decode(data, (address));
     }
 }

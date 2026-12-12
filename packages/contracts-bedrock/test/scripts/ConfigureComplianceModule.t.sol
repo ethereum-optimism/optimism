@@ -16,6 +16,7 @@ import { IOptimismPortal2 } from "interfaces/L1/IOptimismPortal2.sol";
 import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
 import { IVisionPolicyV1 } from "interfaces/compliance/IVisionPolicyV1.sol";
 import { IProxy } from "interfaces/universal/IProxy.sol";
+import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
 
 /// @title ConfigureComplianceModule_TestInit
 /// @notice Shared setup: a module proxy whose admin is this contract, which acts as the temporary
@@ -48,6 +49,14 @@ contract ConfigureComplianceModule_TestInit is CommonTest {
     function _adminOf(IComplianceModule _module) internal returns (address) {
         vm.prank(address(0));
         return IProxy(payable(address(_module))).admin();
+    }
+
+    /// @notice Deploys a ProxyAdmin owned by `_owner`.
+    function _deployProxyAdmin(address _owner) internal returns (address) {
+        return DeployUtils.create1({
+            _name: "ProxyAdmin",
+            _args: DeployUtils.encodeConstructor(abi.encodeCall(IProxyAdmin.__constructor__, (_owner)))
+        });
     }
 
     /// @notice A valid input. Any contract passes the implementation's code check, and the input
@@ -158,6 +167,24 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
         input.custodyAdmin = address(optimismPortal2.proxyAdmin());
         vm.expectRevert("ConfigureComplianceModule: custodyAdmin must not be the chain ProxyAdmin");
         script.run(input);
+    }
+
+    /// @notice Tests that the custody admin cannot be another ProxyAdmin owned by the chain's
+    ///         ProxyAdmin owner.
+    function test_run_custodyAdminOwnedByChainProxyAdminOwner_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.custodyAdmin = _deployProxyAdmin(optimismPortal2.proxyAdminOwner());
+        vm.expectRevert("ConfigureComplianceModule: custodyAdmin must not be owned by the chain ProxyAdmin owner");
+        script.run(input);
+    }
+
+    /// @notice Tests that the custody admin can be a separate ProxyAdmin with its own owner.
+    function test_run_custodyAdminIsSeparateProxyAdmin_succeeds() public {
+        custodyAdmin = _deployProxyAdmin(makeAddr("custodyOwner"));
+
+        (ConfigureComplianceModule.Input memory input,) = _deployAndConfigure();
+
+        assertEq(_adminOf(input.module), custodyAdmin, "module admin");
     }
 
     /// @notice Tests that custody cannot stay with the temporary key.
