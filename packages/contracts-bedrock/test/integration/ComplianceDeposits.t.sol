@@ -13,6 +13,7 @@ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 // Libraries
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { AddressAliasHelper } from "src/vendor/AddressAliasHelper.sol";
+import { BridgeHookHashing } from "src/libraries/BridgeHookHashing.sol";
 import { BridgeHookTypes } from "src/libraries/BridgeHookTypes.sol";
 
 // Interfaces
@@ -299,9 +300,10 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         (bytes32[] memory ids, BridgeHookTypes.Item[] memory items) = _heldETHDeposits(4);
         uint64[] memory expiries = _expiries(items.length);
 
-        // Room for the first deposit's cap, the 50_000 reserve and its verdict, but not for the
-        // second cap once the first deposit has completed.
-        uint256 gas = uint256(750_000) * 64 / 63 + 50_000 + 50_000;
+        // At the smallest gas limit that completes the first deposit, the gas left after it does
+        // not fit the second deposit's cap.
+        uint256 gas = _minGasToCompleteFirst(items, expiries);
+        vm.getRecordedLogs();
         vm.prank(verdictWriter);
         policy.clearAndCompleteBatch{ gas: gas }(items, expiries);
 
@@ -542,6 +544,30 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(module) && logs[i].topics[0] == Held.selector) count_++;
+        }
+    }
+
+    /// @notice Returns the smallest gas limit at which clearAndCompleteBatch completes the first
+    ///         item.
+    function _minGasToCompleteFirst(
+        BridgeHookTypes.Item[] memory _items,
+        uint64[] memory _expiresAt
+    )
+        internal
+        returns (uint256 gas_)
+    {
+        bytes32 first = BridgeHookHashing.hashItem(_items[0]);
+        uint256 low;
+        gas_ = 10_000_000;
+        while (low + 1 < gas_) {
+            uint256 mid = (low + gas_) / 2;
+            uint256 snapshot = vm.snapshotState();
+            vm.prank(verdictWriter);
+            try policy.clearAndCompleteBatch{ gas: mid }(_items, _expiresAt) { } catch { }
+            bool completed = module.items(first).heldAt == 0;
+            vm.revertToState(snapshot);
+            if (completed) gas_ = mid;
+            else low = mid;
         }
     }
 
