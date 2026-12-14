@@ -110,7 +110,9 @@ contract ConfigureComplianceModule is Script {
     }
 
     /// @notice Asserts that the broadcaster controls the unconfigured module, that custody stays
-    ///         separate from the chain's upgrade authority, and that no role can be used from L2.
+    ///         separate from the chain's upgrade authority, and that no role stays with the
+    ///         temporary key or can be used from L2. Only direct ownership through owner() is
+    ///         checked, so a role behind a Safe that one of these accounts controls still passes.
     /// @param _input The input parameters.
     function assertValidInput(Input memory _input) public {
         require(address(_input.module) != address(0), "ConfigureComplianceModule: module not set");
@@ -128,15 +130,22 @@ contract ConfigureComplianceModule is Script {
             "ConfigureComplianceModule: broadcaster is not the module admin"
         );
 
-        // Make sure neither the portal or L1CrossDomainMessenger hold any of the module's role.
-        // Both contracts call targets with calldata chosen in L2.
+        // No role can be, or be owned by, the Portal, the L1CrossDomainMessenger or the broadcaster.
         address messenger = _input.portal.systemConfig().l1CrossDomainMessenger();
         address[4] memory roles = [_input.custodyAdmin, _input.moduleOwner, _input.policyOwner, _input.verdictWriter];
         string[4] memory names = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
         for (uint256 i; i < roles.length; i++) {
+            address roleOwner = _ownerOf(roles[i]);
             require(
-                roles[i] != address(_input.portal) && roles[i] != messenger,
-                string.concat("ConfigureComplianceModule: role held by the Portal or the L1 messenger: ", names[i])
+                roles[i] != address(_input.portal) && roles[i] != messenger && roleOwner != address(_input.portal)
+                    && roleOwner != messenger,
+                string.concat(
+                    "ConfigureComplianceModule: role is, or is owned by, the Portal or the L1 messenger: ", names[i]
+                )
+            );
+            require(
+                roles[i] != msg.sender && roleOwner != msg.sender,
+                string.concat("ConfigureComplianceModule: role is, or is owned by, the broadcaster: ", names[i])
             );
         }
 
@@ -155,14 +164,6 @@ contract ConfigureComplianceModule is Script {
         require(
             _ownerOf(_input.custodyAdmin) != chainProxyAdminOwner,
             "ConfigureComplianceModule: custodyAdmin must not be owned by the chain ProxyAdmin owner"
-        );
-        require(
-            _input.custodyAdmin != msg.sender, "ConfigureComplianceModule: custodyAdmin must not be the broadcaster"
-        );
-        require(_input.moduleOwner != msg.sender, "ConfigureComplianceModule: moduleOwner must not be the broadcaster");
-        require(_input.policyOwner != msg.sender, "ConfigureComplianceModule: policyOwner must not be the broadcaster");
-        require(
-            _input.verdictWriter != msg.sender, "ConfigureComplianceModule: verdictWriter must not be the broadcaster"
         );
     }
 
@@ -219,10 +220,11 @@ contract ConfigureComplianceModule is Script {
     }
 
     /// @notice Returns the owner of an account with an owner() getter or zero for any other account.
+    ///         Reverts if owner() returns a first word that is not an address.
     /// @param _account The account.
     /// @return owner_ The account's owner, or zero.
     function _ownerOf(address _account) internal view returns (address owner_) {
         (bool success, bytes memory data) = _account.staticcall(abi.encodeCall(IProxyAdmin.owner, ()));
-        if (success && data.length == 32) owner_ = abi.decode(data, (address));
+        if (success && data.length >= 32) owner_ = abi.decode(data, (address));
     }
 }

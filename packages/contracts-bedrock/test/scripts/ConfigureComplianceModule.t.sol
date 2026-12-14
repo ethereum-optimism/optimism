@@ -18,6 +18,20 @@ import { IVisionPolicyV1 } from "interfaces/compliance/IVisionPolicyV1.sol";
 import { IProxy } from "interfaces/universal/IProxy.sol";
 import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
 
+/// @title ConfigureComplianceModule_LongOwner
+/// @notice An account whose owner() returns its owner followed by a second word.
+contract ConfigureComplianceModule_LongOwner {
+    address internal immutable OWNER;
+
+    constructor(address _owner) {
+        OWNER = _owner;
+    }
+
+    function owner() external view returns (address, uint256) {
+        return (OWNER, 1);
+    }
+}
+
 /// @title ConfigureComplianceModule_TestInit
 /// @notice Shared setup: a module proxy whose admin is this contract, which acts as the temporary
 ///         admin.
@@ -76,6 +90,23 @@ contract ConfigureComplianceModule_TestInit is CommonTest {
         input_.allowlist[0] = allowed;
         input_.denylist = new address[](1);
         input_.denylist[0] = denied;
+    }
+
+    /// @notice A valid input with one role, by its index in the script's role list, set to
+    ///         `_account`.
+    function _inputWithRole(
+        uint256 _role,
+        address _account
+    )
+        internal
+        view
+        returns (ConfigureComplianceModule.Input memory input_)
+    {
+        input_ = _input();
+        if (_role == 0) input_.custodyAdmin = _account;
+        else if (_role == 1) input_.moduleOwner = _account;
+        else if (_role == 2) input_.policyOwner = _account;
+        else input_.verdictWriter = _account;
     }
 
     /// @notice Deploys the module with DeployComplianceModule and configures it.
@@ -191,7 +222,7 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
     function test_run_custodyAdminIsBroadcaster_reverts() public {
         ConfigureComplianceModule.Input memory input = _input();
         input.custodyAdmin = address(this);
-        vm.expectRevert("ConfigureComplianceModule: custodyAdmin must not be the broadcaster");
+        vm.expectRevert("ConfigureComplianceModule: role is, or is owned by, the broadcaster: custodyAdmin");
         script.run(input);
     }
 
@@ -199,7 +230,7 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
     function test_run_moduleOwnerIsBroadcaster_reverts() public {
         ConfigureComplianceModule.Input memory input = _input();
         input.moduleOwner = address(this);
-        vm.expectRevert("ConfigureComplianceModule: moduleOwner must not be the broadcaster");
+        vm.expectRevert("ConfigureComplianceModule: role is, or is owned by, the broadcaster: moduleOwner");
         script.run(input);
     }
 
@@ -207,12 +238,12 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
     function test_run_broadcasterPolicyRole_reverts() public {
         ConfigureComplianceModule.Input memory input = _input();
         input.policyOwner = address(this);
-        vm.expectRevert("ConfigureComplianceModule: policyOwner must not be the broadcaster");
+        vm.expectRevert("ConfigureComplianceModule: role is, or is owned by, the broadcaster: policyOwner");
         script.run(input);
 
         input = _input();
         input.verdictWriter = address(this);
-        vm.expectRevert("ConfigureComplianceModule: verdictWriter must not be the broadcaster");
+        vm.expectRevert("ConfigureComplianceModule: role is, or is owned by, the broadcaster: verdictWriter");
         script.run(input);
     }
 
@@ -230,13 +261,55 @@ contract ConfigureComplianceModule_Run_Test is ConfigureComplianceModule_TestIni
                 vm.expectRevert(
                     bytes(
                         string.concat(
-                            "ConfigureComplianceModule: role held by the Portal or the L1 messenger: ", roles[j]
+                            "ConfigureComplianceModule: role is, or is owned by, the Portal or the L1 messenger: ",
+                            roles[j]
                         )
                     )
                 );
                 script.run(input);
             }
         }
+    }
+
+    /// @notice Tests that no role can be owned by the Portal or the L1 messenger, which could then
+    ///         act through it from L2.
+    function test_run_roleOwnedByL2ReachableAccount_reverts() public {
+        address[2] memory reachable = [address(optimismPortal2), address(l1CrossDomainMessenger)];
+        string[4] memory roles = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 i; i < reachable.length; i++) {
+            address owned = _deployProxyAdmin(reachable[i]);
+            for (uint256 j; j < roles.length; j++) {
+                vm.expectRevert(
+                    bytes(
+                        string.concat(
+                            "ConfigureComplianceModule: role is, or is owned by, the Portal or the L1 messenger: ",
+                            roles[j]
+                        )
+                    )
+                );
+                script.run(_inputWithRole(j, owned));
+            }
+        }
+    }
+
+    /// @notice Tests that no role can be owned by the temporary key.
+    function test_run_roleOwnedByBroadcaster_reverts() public {
+        address owned = _deployProxyAdmin(address(this));
+        string[4] memory roles = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 j; j < roles.length; j++) {
+            vm.expectRevert(
+                bytes(string.concat("ConfigureComplianceModule: role is, or is owned by, the broadcaster: ", roles[j]))
+            );
+            script.run(_inputWithRole(j, owned));
+        }
+    }
+
+    /// @notice Tests that an owner() return longer than one word is still checked.
+    function test_run_custodyAdminLongOwnerReturn_reverts() public {
+        ConfigureComplianceModule.Input memory input = _input();
+        input.custodyAdmin = address(new ConfigureComplianceModule_LongOwner(address(this)));
+        vm.expectRevert("ConfigureComplianceModule: role is, or is owned by, the broadcaster: custodyAdmin");
+        script.run(input);
     }
 
     /// @notice Tests that a zero maxVerdictValidity, which an unset input holds and which makes
