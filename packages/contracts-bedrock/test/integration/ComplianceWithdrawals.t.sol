@@ -2,6 +2,7 @@
 pragma solidity 0.8.15;
 
 // Testing
+import { Vm } from "forge-std/Vm.sol";
 import { ComplianceIntegration_TestInit } from "test/setup/ComplianceIntegrationTestInit.sol";
 
 // Libraries
@@ -39,6 +40,22 @@ contract ComplianceWithdrawals_CallRecorder {
     function _record() internal {
         lastCall = keccak256(abi.encode(msg.sender, PORTAL.l2Sender(), msg.value, msg.data));
         calls++;
+    }
+}
+
+/// @title ComplianceWithdrawals_DepositCompleter
+/// @notice A withdrawal target that completes a held deposit through the module when called.
+contract ComplianceWithdrawals_DepositCompleter {
+    IComplianceModule internal immutable MODULE;
+    BridgeHookTypes.Item internal deposit;
+
+    constructor(IComplianceModule _module, BridgeHookTypes.Item memory _deposit) {
+        MODULE = _module;
+        deposit = _deposit;
+    }
+
+    fallback() external payable {
+        MODULE.completeDeposit(deposit);
     }
 }
 
@@ -352,6 +369,33 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
 
         _assertReleased(id);
         assertEq(fresh.balance, AMOUNT);
+    }
+
+    /// @notice Tests that a deposit that a withdrawal's target completes during the batch, after
+    ///         its verdict is recorded, does not emit CompletionFailed when the batch reaches it.
+    function test_clearAndCompleteBatch_completedDuringBatch_succeeds() external {
+        _depositETH(alice, bob, AMOUNT);
+        (bytes32 depositId, BridgeHookTypes.Item memory deposit) = _heldDeposit();
+        ComplianceWithdrawals_DepositCompleter completer = new ComplianceWithdrawals_DepositCompleter(module, deposit);
+        Types.WithdrawalTransaction memory withdrawal = _withdrawal(0, alice, address(completer), 0);
+        withdrawal.gasLimit = 1_000_000;
+        _proveAndWarpToHoldable(withdrawal);
+
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](2);
+        bytes32 withdrawalId;
+        (withdrawalId, items[0]) = _holdWithdrawal(withdrawal);
+        items[1] = deposit;
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: 2 ** 24 }(items, _expiries(items.length));
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, 0, "failed");
+        _assertReleased(withdrawalId);
+        _assertReleased(depositId);
     }
 
     /// @notice Tests the path of a clean user: finalizing without a verdict before the hold delay

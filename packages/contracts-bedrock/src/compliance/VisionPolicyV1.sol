@@ -307,17 +307,20 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
                 continue;
             }
 
+            // Only emit CompletionFailed if the module still holds the item.
+            // An item that is no longer held has been completed already by this batch or
+            // a by a call during this batch.
             if (item.direction == BridgeHookTypes.Direction.Deposit) {
                 // eip150-safe: an out-of-gas only skips this item, which keeps its verdict.
                 try MODULE.completeDeposit{ gas: gasCap }(item) { }
                 catch {
-                    emit CompletionFailed(id);
+                    if (MODULE.items(id).heldAt != 0) emit CompletionFailed(id);
                 }
             } else {
                 // eip150-safe: an out-of-gas only skips this item, which keeps its verdict.
                 try MODULE.completeWithdrawal{ gas: gasCap }(item) { }
                 catch {
-                    emit CompletionFailed(id);
+                    if (MODULE.items(id).heldAt != 0) emit CompletionFailed(id);
                 }
             }
         }

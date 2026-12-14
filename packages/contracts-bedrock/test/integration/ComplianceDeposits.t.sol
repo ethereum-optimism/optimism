@@ -297,6 +297,25 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         assertEq(address(module).balance, 0);
     }
 
+    /// @notice Tests that a deposit listed twice in a batch completes once, and that its second
+    ///         copy does not emit CompletionFailed.
+    function test_clearAndCompleteBatch_duplicateItem_succeeds() external {
+        (bytes32[] memory ids, BridgeHookTypes.Item[] memory held) = _heldETHDeposits(1);
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](2);
+        items[0] = held[0];
+        items[1] = held[0];
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch(items, _expiries(items.length));
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 published,) = _find(logs, address(optimismPortal2), TRANSACTION_DEPOSITED);
+        (uint256 failed,) = _find(logs, address(policy), CompletionFailed.selector);
+        assertEq(published, 1, "published");
+        assertEq(failed, 0, "failed");
+        _assertReleased(ids[0]);
+    }
+
     /// @notice Tests that when the gas runs out partway, clearAndCompleteBatch completes the
     ///         items whose caps fit, skips the rest with CompletionFailed, and keeps their verdicts.
     function test_clearAndCompleteBatch_partialGas_succeeds() external {
