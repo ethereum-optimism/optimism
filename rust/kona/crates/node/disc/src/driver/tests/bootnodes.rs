@@ -259,7 +259,9 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
     let testnet = BootNodes::testnet();
     let expected: Vec<_> = testnet
         .iter()
-        .map(|node| NodeContact::try_from_multiaddr(node.to_multiaddr().unwrap()).unwrap().public_key())
+        .map(|node| {
+            NodeContact::try_from_multiaddr(node.to_multiaddr().unwrap()).unwrap().public_key()
+        })
         .collect();
     assert_eq!(expected.len(), 3);
 
@@ -269,10 +271,14 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
         .zip(expected)
         .filter_map(|(node, public_key)| {
             (!disc_enrs.iter().any(|enr| enr.public_key() == public_key))
-                .then(|| format!("{node:?}"))
+                .then_some(format!("{node:?}"))
         })
         .collect();
-    assert!(missing.is_empty(), "Unresponsive Sepolia bootnodes: {}", missing.join(", "));
+    assert!(
+        missing.is_empty(),
+        "Unresponsive Sepolia bootnodes: {}",
+        missing.join(", ")
+    );
 }
 
 #[tokio::test]
@@ -326,5 +332,9 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
                 .then_some(address.clone())
         })
         .collect();
-    assert!(missing.is_empty(), "Unresponsive mainnet bootnodes: {}", missing.join(", "));
+    assert!(
+        missing.is_empty(),
+        "Unresponsive mainnet bootnodes: {}",
+        missing.join(", ")
+    );
 }
