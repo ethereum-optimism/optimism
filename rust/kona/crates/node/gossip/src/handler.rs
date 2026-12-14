@@ -9,7 +9,10 @@ use alloy_primitives::{Address, B256, Signature};
 use kona_genesis::RollupConfig;
 use libp2p::gossipsub::{IdentTopic, Message, MessageAcceptance, TopicHash};
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::watch::Receiver;
 
 /// This trait defines the functionality required to process incoming messages
@@ -100,7 +103,13 @@ impl Handler for BlockHandler {
         };
 
         match self.block_valid(&envelope) {
-            Ok(()) => (MessageAcceptance::Accept, Some(envelope)),
+            Ok(()) => {
+                if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                    metrics::histogram!(crate::Metrics::BLOCK_ARRIVAL_DELAY_SECONDS)
+                        .record(now.as_secs_f64() - envelope.timestamp() as f64);
+                }
+                (MessageAcceptance::Accept, Some(envelope))
+            },
             Err(err) => {
                 // Already metered by BLOCK_VALIDATION_FAILED; debug-log for investigation without
                 // letting invalid remote blocks spam warnings.
@@ -406,12 +415,54 @@ mod tests {
         0
     }
 
+    fn arrival_delay_observation_count(snapshot: metrics_util::debugging::Snapshot) -> usize {
+        use metrics_util::debugging::DebugValue;
+        snapshot
+            .into_vec()
+            .into_iter()
+            .filter(|(key, _, _, value)| {
+                key.key().name() == crate::Metrics::BLOCK_ARRIVAL_DELAY_SECONDS &&
+                    matches!(value, DebugValue::Histogram(_))
+            })
+            .map(|(_, _, _, value)| match value {
+                DebugValue::Histogram(values) => values.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     fn zero_signer_handler() -> BlockHandler {
         let (_, unsafe_signer) = tokio::sync::watch::channel(Address::ZERO);
         BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::optimism_mainnet(), ..Default::default() },
             unsafe_signer,
         )
+    }
+
+    #[test]
+    fn handle_records_arrival_delay_only_for_accepted_blocks() {
+        use metrics_util::debugging::DebuggingRecorder;
+
+        let mut handler = zero_signer_handler();
+        let topic = handler.blocks_v2_topic.clone();
+        let (encoded, signer) =
+            encode_with_test_signature(&handler, topic.clone(), v2_envelope());
+        handler.signer_recv = tokio::sync::watch::channel(signer).1;
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let (acceptance, _) = handler.handle(message(topic.clone(), encoded.clone()));
+            assert!(matches!(acceptance, MessageAcceptance::Accept));
+
+            let (acceptance, _) = handler.handle(message(topic.clone(), encoded));
+            assert!(matches!(acceptance, MessageAcceptance::Ignore));
+
+            let (acceptance, _) = handler.handle(message(topic, vec![0xff]));
+            assert!(matches!(acceptance, MessageAcceptance::Reject));
+        });
+
+        assert_eq!(arrival_delay_observation_count(snapshotter.snapshot()), 1);
     }
 
     #[test]
