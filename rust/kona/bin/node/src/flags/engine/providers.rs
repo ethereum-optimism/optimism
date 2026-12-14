@@ -1,13 +1,14 @@
+use super::super::duration::{parse_duration, parse_duration_seconds, DurationUnit};
 use alloy_rpc_types_engine::JwtSecret;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use url::Url;
 
 /// op-node's `--l2.engine-rpc-timeout` default.
-const DEFAULT_L2_ENGINE_TIMEOUT: u64 = 10_000;
+const DEFAULT_L2_ENGINE_TIMEOUT: Duration = Duration::from_millis(10_000);
 const DEFAULT_L1_TRUST_RPC: bool = false;
 /// One L1 epoch (32 slots of 12 seconds), op-node's default. Mainnet finality advances once per
 /// epoch, so polling more often barely shortens the L2 finality lag.
-const DEFAULT_L1_EPOCH_POLL_INTERVAL: u64 = 384;
+const DEFAULT_L1_EPOCH_POLL_INTERVAL: Duration = Duration::from_secs(384);
 
 /// L1 client arguments.
 #[derive(Clone, Debug, clap::Args)]
@@ -31,7 +32,8 @@ pub struct L1ClientArgs {
     /// URL of the L1 beacon API.
     #[arg(long, visible_alias = "l1.beacon", env = "KONA_NODE_L1_BEACON")]
     pub l1_beacon: Url,
-    /// Duration in seconds of an L1 slot.
+    /// Duration of an L1 slot. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Values must resolve to a whole number of seconds.
     ///
     /// This is an optional argument that can be used to use a fixed slot duration for l1 blocks
     /// and bypass the initial beacon spec fetch. This is useful for testing purposes when the
@@ -39,10 +41,11 @@ pub struct L1ClientArgs {
     #[arg(
         long,
         visible_alias = "l1.slot-duration-override",
-        env = "KONA_NODE_L1_SLOT_DURATION_OVERRIDE"
+        env = "KONA_NODE_L1_SLOT_DURATION_OVERRIDE",
+        value_parser = |arg: &str| parse_duration_seconds(arg, DurationUnit::Seconds)
     )]
     pub l1_slot_duration_override: Option<u64>,
-    /// Interval in seconds between polls of the L1 safe and finalized blocks.
+    /// Interval between polls of the L1 safe and finalized blocks. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
     ///
     /// It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be. A new
     /// finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can also trail L1
@@ -51,10 +54,16 @@ pub struct L1ClientArgs {
         long,
         visible_alias = "l1.epoch-poll-interval",
         env = "KONA_NODE_L1_EPOCH_POLL_INTERVAL",
-        default_value_t = DEFAULT_L1_EPOCH_POLL_INTERVAL,
-        value_parser = clap::value_parser!(u64).range(1..)
+        default_value = "384s",
+        value_parser = |arg: &str| {
+            let duration = parse_duration(arg, DurationUnit::Seconds)?;
+            if duration.is_zero() {
+                return Err("duration must be greater than zero".to_string());
+            }
+            Ok(duration)
+        }
     )]
-    pub l1_epoch_poll_interval: u64,
+    pub l1_epoch_poll_interval: Duration,
 }
 
 impl Default for L1ClientArgs {
@@ -83,16 +92,22 @@ pub struct L2ClientArgs {
     /// This MUST be a valid hex-encoded JWT secret of 64 digits.
     #[arg(long, visible_alias = "l2.jwt-secret-encoded", env = "KONA_NODE_L2_ENGINE_AUTH_ENCODED")]
     pub l2_engine_jwt_encoded: Option<JwtSecret>,
-    /// Deadline in milliseconds for each request to the L2 execution client: Engine API calls and
-    /// the node's L2 reads.
+    /// Deadline for each request to the L2 execution client: Engine API calls and the node's L2 reads.
+    /// Bare numbers are milliseconds; suffixes are `ms`, `s`, `m`, or `h`.
     #[arg(
         long,
         visible_alias = "l2.timeout",
         env = "KONA_NODE_L2_ENGINE_TIMEOUT",
-        default_value_t = DEFAULT_L2_ENGINE_TIMEOUT,
-        value_parser = clap::value_parser!(u64).range(1..)
+        default_value = "10000ms",
+        value_parser = |arg: &str| {
+            let duration = parse_duration(arg, DurationUnit::Milliseconds)?;
+            if duration.is_zero() {
+                return Err("duration must be greater than zero".to_string());
+            }
+            Ok(duration)
+        }
     )]
-    pub l2_engine_timeout: u64,
+    pub l2_engine_timeout: Duration,
 }
 
 impl Default for L2ClientArgs {
@@ -204,9 +219,10 @@ mod tests {
 
     #[rstest]
     #[case::default(&[], DEFAULT_L1_EPOCH_POLL_INTERVAL)]
-    #[case::flag(&["--l1-epoch-poll-interval=2"], 2)]
-    #[case::alias(&["--l1.epoch-poll-interval", "2"], 2)]
-    fn test_parse_l1_epoch_poll_interval(#[case] flags: &[&str], #[case] seconds: u64) {
+    #[case::flag(&["--l1-epoch-poll-interval=2"], Duration::from_secs(2))]
+    #[case::alias(&["--l1.epoch-poll-interval", "2"], Duration::from_secs(2))]
+    #[case::suffix(&["--l1.epoch-poll-interval=5m"], Duration::from_secs(300))]
+    fn test_parse_l1_epoch_poll_interval(#[case] flags: &[&str], #[case] seconds: Duration) {
         let command =
             ClientArgs::command().mut_arg("l1_epoch_poll_interval", |arg| arg.env(None::<&str>));
         let matches = command.try_get_matches_from([CLIENT_ARGS, flags].concat()).unwrap();
@@ -220,7 +236,27 @@ mod tests {
         let command =
             ClientArgs::command().mut_arg("l1_epoch_poll_interval", |arg| arg.env(None::<&str>));
         let err = command
-            .try_get_matches_from(CLIENT_ARGS.iter().copied().chain(["--l1.epoch-poll-interval=0"]))
+            .try_get_matches_from(CLIENT_ARGS.iter().copied().chain(["--l1.epoch-poll-interval=0s"]))
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn test_parse_l1_slot_duration_override() {
+        let command =
+            ClientArgs::command().mut_arg("l1_slot_duration_override", |arg| arg.env(None::<&str>));
+        let matches = command
+            .try_get_matches_from(
+                CLIENT_ARGS.iter().copied().chain(["--l1.slot-duration-override=2m"]),
+            )
+            .unwrap();
+        let parsed = ClientArgs::from_arg_matches(&matches).unwrap();
+        assert_eq!(parsed.l1.l1_slot_duration_override, Some(120));
+
+        let err = command
+            .try_get_matches_from(
+                CLIENT_ARGS.iter().copied().chain(["--l1.slot-duration-override=500ms"]),
+            )
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }
@@ -235,10 +271,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::default(&[], 10_000)]
-    #[case::flag(&["--l2-engine-timeout=2000"], 2000)]
-    #[case::alias(&["--l2.timeout", "2000"], 2000)]
-    fn test_parse_l2_engine_timeout(#[case] flags: &[&str], #[case] millis: u64) {
+    #[case::default(&[], DEFAULT_L2_ENGINE_TIMEOUT)]
+    #[case::flag(&["--l2-engine-timeout=2000"], Duration::from_millis(2000))]
+    #[case::alias(&["--l2.timeout", "2000"], Duration::from_millis(2000))]
+    #[case::suffix(&["--l2.timeout=2s"], Duration::from_secs(2))]
+    fn test_parse_l2_engine_timeout(#[case] flags: &[&str], #[case] millis: Duration) {
         let command =
             ClientArgs::command().mut_arg("l2_engine_timeout", |arg| arg.env(None::<&str>));
         let matches = command.try_get_matches_from([CLIENT_ARGS, flags].concat()).unwrap();
@@ -252,7 +289,7 @@ mod tests {
         let command =
             ClientArgs::command().mut_arg("l2_engine_timeout", |arg| arg.env(None::<&str>));
         let err = command
-            .try_get_matches_from(CLIENT_ARGS.iter().copied().chain(["--l2.timeout=0"]))
+            .try_get_matches_from(CLIENT_ARGS.iter().copied().chain(["--l2.timeout=0ms"]))
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }

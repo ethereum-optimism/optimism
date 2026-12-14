@@ -25,10 +25,11 @@ For more details on each flag, see the inline help (`kona-node node --help`) or 
 | `--l1-eth-rpc <URL>` | `KONA_NODE_L1_ETH_RPC` | URL of the L1 execution client RPC API | Yes | - |
 | `--l1-trust-rpc=<true/false>` | `KONA_NODE_L1_TRUST_RPC` | Whether to trust the L1 RPC without verification | No | `false` |
 | `--l1-beacon <URL>` | `KONA_NODE_L1_BEACON` | URL of the L1 beacon API | Yes | - |
-| `--l1-epoch-poll-interval <SECONDS>` | `KONA_NODE_L1_EPOCH_POLL_INTERVAL` | Interval in seconds between polls of the L1 safe and finalized blocks. It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be, and the L2 finalized head can trail L1 finality by up to this interval. Alias: `--l1.epoch-poll-interval` | No | `384` |
+| `--l1-slot-duration-override <DURATION>` | `KONA_NODE_L1_SLOT_DURATION_OVERRIDE` | Override the L1 slot duration. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds. Values must resolve to a whole number of seconds | No | - |
+| `--l1-epoch-poll-interval <DURATION>` | `KONA_NODE_L1_EPOCH_POLL_INTERVAL` | Interval between polls of the L1 safe and finalized blocks. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds. Alias: `--l1.epoch-poll-interval` | No | `384s` |
 | `--l2-engine-rpc <URL>` | `KONA_NODE_L2_ENGINE_RPC` | URL of the engine API endpoint of an L2 execution client | Yes | - |
 | `--l2-engine-jwt-secret <PATH>` | `KONA_NODE_L2_ENGINE_AUTH` | Path to file containing the hex-encoded JWT secret for the execution client | No | - |
-| `--l2-engine-timeout <MILLISECONDS>` | `KONA_NODE_L2_ENGINE_TIMEOUT` | Deadline in milliseconds for each request to the L2 execution client: Engine API calls and the node's L2 reads. Alias: `--l2.timeout` | No | `10000` |
+| `--l2-engine-timeout <DURATION>` | `KONA_NODE_L2_ENGINE_TIMEOUT` | Deadline for each request to the L2 execution client. Accepts `ms`, `s`, `m`, or `h`; bare numbers are milliseconds. Alias: `--l2.timeout` | No | `10000ms` |
 | `--l2-config-file <PATH>` | `KONA_NODE_ROLLUP_CONFIG` | Path to a custom L2 rollup configuration file | No | - |
 
 ## Global Arguments
@@ -76,7 +77,7 @@ Supported chain names include all those recognized by `alloy_chains` (e.g., `opt
 | `--p2p.listen.udp <PORT>` | `KONA_NODE_P2P_LISTEN_UDP_PORT` | UDP port to bind Discv5 to | `9223` |
 | `--p2p.peers.lo <N>` | `KONA_NODE_P2P_PEERS_LO` | Low-tide peer count | `20` |
 | `--p2p.peers.hi <N>` | `KONA_NODE_P2P_PEERS_HI` | High-tide peer count | `30` |
-| `--p2p.peers.grace <SECONDS>` | `KONA_NODE_P2P_PEERS_GRACE` | Grace period for new peers | `30` |
+| `--p2p.peers.grace <DURATION>` | `KONA_NODE_P2P_PEERS_GRACE` | Grace period for new peers. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds | `30s` |
 | `--p2p.gossip.mesh.d <N>` | `KONA_NODE_P2P_GOSSIP_MESH_D` | GossipSub mesh target count | `8` |
 | `--p2p.gossip.mesh.lo <N>` | `KONA_NODE_P2P_GOSSIP_MESH_DLO` | GossipSub mesh low watermark | `6` |
 | `--p2p.gossip.mesh.dhi <N>` | `KONA_NODE_P2P_GOSSIP_MESH_DHI` | GossipSub mesh high watermark | `12` |
@@ -85,19 +86,19 @@ Supported chain names include all those recognized by `alloy_chains` (e.g., `opt
 | `--p2p.scoring <none or light>` | `KONA_NODE_P2P_SCORING` | Peer scoring strategy | `light` |
 | `--p2p.ban.peers` | `KONA_NODE_P2P_BAN_PEERS` | Enable peer banning | `false` |
 | `--p2p.ban.threshold <N>` | `KONA_NODE_P2P_BAN_THRESHOLD` | Ban threshold | `-100` |
-| `--p2p.ban.duration <MINUTES>` | `KONA_NODE_P2P_BAN_DURATION` | Ban duration: a banned peer is disconnected, and its connections are refused in both directions until the ban expires or [`opp2p_unblockPeer`](/node-operators/kona-node/rpc/p2p#opp2p_unblockpeer) lifts it. Bans don't survive a restart | `60` |
-| `--p2p.discovery.interval <SECONDS>` | `KONA_NODE_P2P_DISCOVERY_INTERVAL` | Peer discovery interval | `5` |
+| `--p2p.ban.duration <DURATION>` | `KONA_NODE_P2P_BAN_DURATION` | Ban duration. Accepts `ms`, `s`, `m`, or `h`; bare numbers are minutes. Bans don't survive a restart | `1h` |
+| `--p2p.discovery.interval <DURATION>` | `KONA_NODE_P2P_DISCOVERY_INTERVAL` | Peer discovery interval. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds | `5s` |
 | `--p2p.discovery.ip-votes <N>` | `KONA_NODE_P2P_DISCOVERY_IP_VOTES` | How many peers must report the same external address before the node advertises it, at least `2`. Ignored with `--p2p.advertise.ip`. Fewer votes let fewer peers decide the address, so keep the default on public networks. op-node has no such flag: its threshold is fixed at `10`. See [advertised address](#advertised-address) | `10` |
 | `--p2p.discovery.private` | `KONA_NODE_P2P_DISCOVERY_PRIVATE` | Let discovery use non-public addresses, such as loopback and LAN ones, in other nodes' records and bootnodes, as on a devnet. See [discovered addresses](#discovered-addresses) | `false` |
 | `--p2p.bootstore <PATH>` | `KONA_NODE_P2P_BOOTSTORE` | The bootstore file, which saves peers' records so that the node can find them again after a restart. It forgets a peer whose address it hasn't confirmed for a week, and a new one whose address it can't confirm within an hour or two, counting only while the node hears from the network. The records that kona-node v1.11.0 or earlier saved count as new: those it doesn't confirm in that time are forgotten, whether it tried them or not, which in a full bootstore is most of them. If it is missing, the node creates it, and its directory, and doesn't start if it can't. Nor does it start if the file can't be read, isn't a bootstore, or is in a format a newer version wrote: fix the file, upgrade, or delete it | `~/.kona/<chain_id>/bootstore.json` |
 | `--p2p.no-bootstore` | `KONA_NODE_P2P_NO_BOOTSTORE` | Disable the bootstore: the node neither saves peers' records nor reads saved ones | `false` |
 | `--p2p.redial <N>` | `KONA_NODE_P2P_REDIAL` | Peer redialing threshold | `500` |
-| `--p2p.redial.period <MINUTES>` | `KONA_NODE_P2P_REDIAL_PERIOD` | Peer dial period | `60` |
+| `--p2p.redial.period <DURATION>` | `KONA_NODE_P2P_REDIAL_PERIOD` | Peer dial period. Accepts `ms`, `s`, `m`, or `h`; bare numbers are minutes | `1h` |
 | `--p2p.bootnodes <ENR,...>` | `KONA_NODE_P2P_BOOTNODES` | List of bootnode ENRs or enode URLs, in place of the chain's built-in bootnodes. A bootnode at a non-public address needs `--p2p.discovery.private`, see [discovered addresses](#discovered-addresses) | - |
 | `--p2p.static-peers <MULTIADDR,...>` | `KONA_NODE_P2P_STATIC_PEERS` | Peers to dial at startup and keep connected, see [static peers](#static-peers). Alias: `--p2p.static` | - |
 | `--p2p.netrestrict <CIDR,...>` | `KONA_NODE_P2P_NETRESTRICT` | Subnets the node connects with, in either direction, and finds peers in, see [allowed subnets](#allowed-subnets) | - |
 | `--p2p.topic-scoring` | `KONA_NODE_P2P_TOPIC_SCORING` | Enable topic scoring | `false` |
-| `--p2p.discovery.randomize <SECONDS>` | `KONA_NODE_P2P_DISCOVERY_RANDOMIZE` | Remove random peers from discovery | - |
+| `--p2p.discovery.randomize <DURATION>` | `KONA_NODE_P2P_DISCOVERY_RANDOMIZE` | Remove random peers from discovery. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds | - |
 | `--p2p.sequencer.key <HEX>` | `KONA_NODE_P2P_SEQUENCER_KEY` | Hex-encoded private key that signs gossiped blocks. A sequencer needs this, `--p2p.sequencer.key.path`, or a remote signer | - |
 | `--p2p.sequencer.key.path <PATH>` | `KONA_NODE_P2P_SEQUENCER_KEY_PATH` | Path to a file with the hex-encoded private key that signs gossiped blocks | - |
 | `--p2p.signer.endpoint <URL>` | `KONA_NODE_P2P_SIGNER_ENDPOINT` | Remote op-signer that signs gossiped blocks. Requires `--p2p.signer.address` | - |
@@ -266,7 +267,7 @@ The [admin API](/node-operators/kona-node/rpc/admin) is always served on the RPC
 | `--sequencer.l1-confs <N>` | `KONA_NODE_SEQUENCER_L1_CONFS` | L1 block confirmations for sequencer | `4` |
 | `--sequencer.recover` | `KONA_NODE_SEQUENCER_RECOVER` | Strictly prepare next L1 origin and create empty L2 blocks | `false` |
 | `--conductor.rpc <URL>` | `KONA_NODE_CONDUCTOR_RPC` | RPC endpoint URL of an external conductor service. Supplying it enables the conductor integration in sequencer mode; it has no effect in validator mode. | - |
-| `--conductor.rpc.timeout <SECONDS>` | `KONA_NODE_CONDUCTOR_RPC_TIMEOUT` | Conductor service RPC timeout | `1` |
+| `--conductor.rpc.timeout <DURATION>` | `KONA_NODE_CONDUCTOR_RPC_TIMEOUT` | Conductor service RPC timeout. Accepts `ms`, `s`, `m`, or `h`; bare numbers are seconds | `1s` |
 
 Unless `--sequencer.start` is set, the sequencer boots stopped, after every restart. Start it with [`admin_startSequencer`](/node-operators/kona-node/rpc/admin#admin_startsequencer); with a conductor, op-conductor starts the leader. See [starting the sequencer](/node-operators/kona-node/run/sequencer#starting-the-sequencer).
 
