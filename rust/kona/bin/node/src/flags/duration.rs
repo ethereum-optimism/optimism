@@ -15,7 +15,8 @@ pub(super) fn parse_duration(value: &str, bare_unit: DurationUnit) -> Result<Dur
 
     if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(format!(
-            "invalid duration '{value}': expected an unsigned integer with an optional ms, s, m, or h suffix"
+            "invalid duration '{value}': expected an unsigned integer with an optional \
+             ms, s, m, or h suffix"
         ));
     }
 

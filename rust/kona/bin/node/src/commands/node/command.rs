@@ -206,7 +206,10 @@ impl NodeCommand {
                     self.p2p_flags.peer_redial.unwrap_or(0).to_string()
                 ),
                 (CliMetrics::P2P_FLOOD_PUBLISH, self.p2p_flags.gossip_flood_publish.to_string()),
-                (CliMetrics::P2P_DISCOVERY_INTERVAL, format!("{:?}", self.p2p_flags.discovery_interval)),
+                (
+                    CliMetrics::P2P_DISCOVERY_INTERVAL,
+                    format!("{:?}", self.p2p_flags.discovery_interval),
+                ),
                 (
                     CliMetrics::P2P_ADVERTISE_IP,
                     self.p2p_flags

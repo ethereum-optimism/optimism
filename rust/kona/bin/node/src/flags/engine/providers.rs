@@ -237,7 +237,9 @@ mod tests {
         let command =
             ClientArgs::command().mut_arg("l1_epoch_poll_interval", |arg| arg.env(None::<&str>));
         let err = command
-            .try_get_matches_from(CLIENT_ARGS.iter().copied().chain(["--l1.epoch-poll-interval=0s"]))
+            .try_get_matches_from(
+                CLIENT_ARGS.iter().copied().chain(["--l1.epoch-poll-interval=0s"]),
+            )
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }
