@@ -165,7 +165,8 @@ pub struct P2PArgs {
     /// number.
     #[arg(long = "p2p.peers.hi", default_value = "30", env = "KONA_NODE_P2P_PEERS_HI")]
     pub peers_hi: u32,
-    /// Grace period to keep a newly connected peer around, if it is not misbehaving. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Grace period to keep a newly connected peer around, if it is not misbehaving.
+    /// Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
     #[arg(
         long = "p2p.peers.grace",
         default_value = "30s",
@@ -240,7 +241,8 @@ pub struct P2PArgs {
     )]
     pub ban_duration: Duration,
 
-    /// Interval to find peers using discovery. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Interval to find peers using discovery. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
     /// Defaults to 5 seconds.
     #[arg(
         long = "p2p.discovery.interval",
@@ -377,7 +379,8 @@ pub struct P2PArgs {
     /// service. By default, peers are not removed from the discovery service.
     ///
     /// This is useful for discovering a wider set of peers.
-    /// Interval between random peer removals. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Interval between random peer removals. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
     #[arg(
         long = "p2p.discovery.randomize",
         env = "KONA_NODE_P2P_DISCOVERY_RANDOMIZE",
@@ -879,11 +882,16 @@ mod tests {
     fn test_p2p_duration_flags_accept_units() {
         let args = MockCommand::try_parse_from([
             "test",
-            "--p2p.peers.grace", "500ms",
-            "--p2p.ban.duration", "1h",
-            "--p2p.discovery.interval", "5m",
-            "--p2p.discovery.randomize", "30s",
-            "--p2p.redial.period", "2h",
+            "--p2p.peers.grace",
+            "500ms",
+            "--p2p.ban.duration",
+            "1h",
+            "--p2p.discovery.interval",
+            "5m",
+            "--p2p.discovery.randomize",
+            "30s",
+            "--p2p.redial.period",
+            "2h",
         ])
         .unwrap();
 
@@ -895,11 +903,16 @@ mod tests {
 
         let legacy = MockCommand::try_parse_from([
             "test",
-            "--p2p.peers.grace", "30",
-            "--p2p.ban.duration", "60",
-            "--p2p.discovery.interval", "5",
-            "--p2p.discovery.randomize", "10",
-            "--p2p.redial.period", "60",
+            "--p2p.peers.grace",
+            "30",
+            "--p2p.ban.duration",
+            "60",
+            "--p2p.discovery.interval",
+            "5",
+            "--p2p.discovery.randomize",
+            "10",
+            "--p2p.redial.period",
+            "60",
         ])
         .unwrap();
 

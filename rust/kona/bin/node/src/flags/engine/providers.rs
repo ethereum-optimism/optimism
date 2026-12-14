@@ -45,7 +45,8 @@ pub struct L1ClientArgs {
         value_parser = |arg: &str| parse_duration_seconds(arg, DurationUnit::Seconds)
     )]
     pub l1_slot_duration_override: Option<u64>,
-    /// Interval between polls of the L1 safe and finalized blocks. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Interval between polls of the L1 safe and finalized blocks. Bare numbers are seconds;
+    /// suffixes are `ms`, `s`, `m`, or `h`.
     ///
     /// It bounds how old `safe_l1` and `finalized_l1` in `optimism_syncStatus` can be. A new
     /// finalized L1 block is what finalizes L2 blocks, so the L2 finalized head can also trail L1
@@ -92,8 +93,8 @@ pub struct L2ClientArgs {
     /// This MUST be a valid hex-encoded JWT secret of 64 digits.
     #[arg(long, visible_alias = "l2.jwt-secret-encoded", env = "KONA_NODE_L2_ENGINE_AUTH_ENCODED")]
     pub l2_engine_jwt_encoded: Option<JwtSecret>,
-    /// Deadline for each request to the L2 execution client: Engine API calls and the node's L2 reads.
-    /// Bare numbers are milliseconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Deadline for each request to the L2 execution client: Engine API calls and the node's L2
+    /// reads. Bare numbers are milliseconds; suffixes are `ms`, `s`, `m`, or `h`.
     #[arg(
         long,
         visible_alias = "l2.timeout",
@@ -253,7 +254,8 @@ mod tests {
         let parsed = ClientArgs::from_arg_matches(&matches).unwrap();
         assert_eq!(parsed.l1.l1_slot_duration_override, Some(120));
 
-        let err = command
+        let err = ClientArgs::command()
+            .mut_arg("l1_slot_duration_override", |arg| arg.env(None::<&str>))
             .try_get_matches_from(
                 CLIENT_ARGS.iter().copied().chain(["--l1.slot-duration-override=500ms"]),
             )

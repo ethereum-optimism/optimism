@@ -65,17 +65,35 @@ mod tests {
 
     #[test]
     fn parses_bare_values_in_the_legacy_unit() {
-        assert_eq!(parse_duration("7", DurationUnit::Milliseconds), Ok(Duration::from_millis(7)));
+        assert_eq!(
+            parse_duration("7", DurationUnit::Milliseconds),
+            Ok(Duration::from_millis(7))
+        );
         assert_eq!(parse_duration("7", DurationUnit::Seconds), Ok(Duration::from_secs(7)));
-        assert_eq!(parse_duration("7", DurationUnit::Minutes), Ok(Duration::from_secs(420)));
+        assert_eq!(
+            parse_duration("7", DurationUnit::Minutes),
+            Ok(Duration::from_secs(420))
+        );
     }
 
     #[test]
     fn parses_explicit_units() {
-        assert_eq!(parse_duration("500ms", DurationUnit::Seconds), Ok(Duration::from_millis(500)));
-        assert_eq!(parse_duration("30s", DurationUnit::Minutes), Ok(Duration::from_secs(30)));
-        assert_eq!(parse_duration("5m", DurationUnit::Seconds), Ok(Duration::from_secs(300)));
-        assert_eq!(parse_duration("1h", DurationUnit::Milliseconds), Ok(Duration::from_secs(3_600)));
+        assert_eq!(
+            parse_duration("500ms", DurationUnit::Seconds),
+            Ok(Duration::from_millis(500))
+        );
+        assert_eq!(
+            parse_duration("30s", DurationUnit::Minutes),
+            Ok(Duration::from_secs(30))
+        );
+        assert_eq!(
+            parse_duration("5m", DurationUnit::Seconds),
+            Ok(Duration::from_secs(300))
+        );
+        assert_eq!(
+            parse_duration("1h", DurationUnit::Milliseconds),
+            Ok(Duration::from_secs(3_600))
+        );
     }
 
     #[test]

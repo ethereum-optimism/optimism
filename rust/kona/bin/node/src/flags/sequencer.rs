@@ -4,9 +4,9 @@
 //!
 //! [op-node]: https://github.com/ethereum-optimism/optimism/blob/develop/op-node/flags/flags.go#L233-L265
 
+use super::duration::{parse_duration, DurationUnit};
 use clap::Parser;
 use kona_node_service::SequencerConfig;
-use super::duration::{parse_duration, DurationUnit};
 use std::time::Duration;
 use url::Url;
 
@@ -41,7 +41,8 @@ pub struct SequencerArgs {
     #[arg(long = "conductor.rpc", env = "KONA_NODE_CONDUCTOR_RPC")]
     pub conductor_rpc: Option<Url>,
 
-    /// Conductor service RPC timeout. Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
+    /// Conductor service RPC timeout. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
     #[arg(
         long = "conductor.rpc.timeout",
         default_value = "1s",
