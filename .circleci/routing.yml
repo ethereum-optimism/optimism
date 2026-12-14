@@ -22,6 +22,7 @@ schedules:
     - scheduled_heavy_fuzz_tests
     - scheduled_daily_tests
     - scheduled_shipped_binaries
+  - scheduled_kona_online_tests
     - scheduled_sp1_elf_smoke
     - scheduled_rust_advisories
     - scheduled_kona_online_tests
