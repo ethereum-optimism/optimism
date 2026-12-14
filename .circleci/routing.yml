@@ -67,6 +67,7 @@ public_repo_only:
   - develop_rust_cache
   - circleci_schedule_trigger_check
   - scheduled_shipped_binaries
+  - scheduled_kona_online_tests
 
 # Change-detection patterns. Each value is a POSIX Extended Regular Expression
 # (ERE, like grep -E) matched line-by-line against the changed file list
