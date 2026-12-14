@@ -1229,7 +1229,7 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         assertEq(calls, expected.length, "calls");
     }
 
-    /// @notice Tests that an item that is not held gets is skipped and the next item completes.
+    /// @notice Tests that an item that is not held is skipped and the next item completes.
     function test_clearAndCompleteBatch_notHeld_succeeds() external {
         BridgeHookTypes.Item[] memory items = _items();
         bytes32[2] memory ids = [BridgeHookHashing.hashItem(items[0]), BridgeHookHashing.hashItem(items[1])];
