@@ -316,6 +316,44 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
         assertEq(greedy.balance, 2 * AMOUNT);
     }
 
+    /// @notice Tests that a token withdrawal with a large gas limit completes in a batch that fits
+    ///         in one transaction.
+    function test_clearAndCompleteBatch_largeGasLimitToken_succeeds() external {
+        _escrow(AMOUNT);
+        Types.WithdrawalTransaction memory withdrawal = _erc20Withdrawal(0, alice, bob, AMOUNT);
+        withdrawal.gasLimit = 13_000_000;
+        _proveAndWarpToHoldable(withdrawal);
+
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](1);
+        bytes32 id;
+        (id, items[0]) = _holdWithdrawal(withdrawal);
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: 2 ** 24 }(items, _expiries(items.length));
+
+        _assertReleased(id);
+        assertEq(L1Token.balanceOf(bob), AMOUNT);
+    }
+
+    /// @notice Tests that an ETH payment to a new account with a large gas limit completes in a
+    ///         batch that fits in one transaction.
+    function test_clearAndCompleteBatch_largeGasLimitEth_succeeds() external {
+        address fresh = makeAddr("fresh");
+        Types.WithdrawalTransaction memory withdrawal = _withdrawal(0, alice, fresh, AMOUNT);
+        withdrawal.gasLimit = 14_000_000;
+        _proveAndWarpToHoldable(withdrawal);
+
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](1);
+        bytes32 id;
+        (id, items[0]) = _holdWithdrawal(withdrawal);
+
+        vm.prank(verdictWriter);
+        policy.clearAndCompleteBatch{ gas: 2 ** 24 }(items, _expiries(items.length));
+
+        _assertReleased(id);
+        assertEq(fresh.balance, AMOUNT);
+    }
+
     /// @notice Tests the path of a clean user: finalizing without a verdict before the hold delay
     ///         has passed reverts and consumes nothing, and the same withdrawal is paid once it
     ///         has a verdict.

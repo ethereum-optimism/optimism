@@ -395,9 +395,10 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     }
 
     /// @notice Returns the gas clearAndCompleteBatch gives an item's completion. A withdrawal's
-    ///         target needs its gas limit at the Portal, two calls below this policy, so the limit
-    ///         is scaled by 64/63 for the module's and the Portal's EIP-150 cut. The policy's own
-    ///         cut is covered by the gasleft check in clearAndCompleteBatch.
+    ///         gas limit is scaled by 64/63 for each call that forwards it: from the module's
+    ///         proxy, the module, the Portal's proxy and the Portal. The new-account cost is only
+    ///         needed at the Portal, so it is scaled for the first three. The policy's own cut is
+    ///         covered by the gasleft check in clearAndCompleteBatch.
     /// @param _item The deposit or withdrawal item.
     /// @return gas_ The gas cap.
     function _completionGas(BridgeHookTypes.Item calldata _item) internal pure returns (uint256 gas_) {
@@ -407,8 +408,8 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
         // Scaling a gas limit this large could overflow. No transaction can give a target this much
         // gas, so the cap only has to skip the item.
         if (_item.gasLimit > type(uint64).max) return type(uint64).max;
-        gas_ += _item.gasLimit * 64 * 64 / (63 * 63) + WITHDRAWAL_COMPLETION_GAS;
-        if (_item.ethAmount != 0) gas_ += SafeCall.NEW_ACCOUNT_STATE_GAS * 64 / 63;
+        gas_ += _item.gasLimit * 64 ** 4 / 63 ** 4 + WITHDRAWAL_COMPLETION_GAS;
+        if (_item.ethAmount != 0) gas_ += SafeCall.NEW_ACCOUNT_STATE_GAS * 64 ** 3 / 63 ** 3;
     }
 
     /// @notice Records a clear verdict in the module. Reverts unless the caller is the verdict

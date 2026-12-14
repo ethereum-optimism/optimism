@@ -1057,7 +1057,7 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
 
     /// @notice Returns the gas a withdrawal needs above the Portal to give its target the gas limit.
     function _scaled(uint256 _gasLimit) internal pure returns (uint256) {
-        return _gasLimit * 64 * 64 / (63 * 63);
+        return _gasLimit * 64 ** 4 / 63 ** 4;
     }
 
     /// @notice Returns one expiry per item, all the same.
@@ -1293,8 +1293,8 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
     }
 
     /// @notice Tests the gas each completion gets: a fixed amount and an allowance per byte of
-    ///         data, plus, for a withdrawal, its gas limit across two calls and the cost of paying
-    ///         a new account when it carries ETH.
+    ///         data, plus, for a withdrawal, its gas limit across the four calls that forward it and
+    ///         the cost of paying a new account when it carries ETH.
     function test_clearAndCompleteBatch_gasCap_succeeds() external {
         BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](3);
         items[0] = _item(BridgeHookTypes.Direction.Deposit, 0);
@@ -1305,9 +1305,10 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         items[2] = _item(BridgeHookTypes.Direction.Withdrawal, 2);
         items[2].ethAmount = 0;
         uint256 dataGas = 100 * COMPLETION_GAS_PER_BYTE;
+        uint256 newAccountGas = NEW_ACCOUNT_STATE_GAS * 64 ** 3 / 63 ** 3;
         uint64[3] memory caps = [
             uint64(DEPOSIT_COMPLETION_GAS + dataGas),
-            uint64(_scaled(items[1].gasLimit) + WITHDRAWAL_COMPLETION_GAS + dataGas + NEW_ACCOUNT_STATE_GAS * 64 / 63),
+            uint64(_scaled(items[1].gasLimit) + WITHDRAWAL_COMPLETION_GAS + dataGas + newAccountGas),
             uint64(_scaled(items[2].gasLimit) + WITHDRAWAL_COMPLETION_GAS)
         ];
 
