@@ -48,7 +48,17 @@ impl ExecutableEngineTask for InsertTask {
 
     type Error = InsertTaskError;
 
+    /// An unsafe payload at or below the local-safe head is skipped, as op-node also drops it: the
+    /// derived chain already settled that height. Importing it would move the unsafe head below
+    /// the safe heads, a forkchoice the execution layer rejects as invalid, which resets the
+    /// engine. Such a payload arrives when gossip of a block reaches the engine after derivation
+    /// built that block, as after an execution layer outage.
     async fn execute(&self, state: &mut EngineState) -> Result<L2BlockInfo, InsertTaskError> {
+        let local_safe_head = state.sync_state.local_safe_head().block_info.number;
+        let number = self.payload.block_number();
+        if !self.is_payload_safe && number <= local_safe_head {
+            return Err(InsertTaskError::BelowLocalSafeHead { number, local_safe_head });
+        }
         insert_payload(
             self.client.as_ref(),
             &self.rollup_config,
@@ -145,4 +155,57 @@ pub(in crate::task_queue) async fn insert_payload(
     );
 
     Ok(new_unsafe_ref)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EngineTaskError, EngineTaskErrorSeverity, NoopBlockSink,
+        test_utils::{TestEngineStateBuilder, test_block_info, test_engine_client, test_l2_block},
+    };
+    use alloy_rpc_types_engine::ExecutionPayloadV1;
+
+    /// Gossip of a block can reach the engine after derivation built it, as after an execution
+    /// layer outage. Importing it would move the unsafe head below the safe heads, a forkchoice the
+    /// execution layer rejects as invalid, so the task is skipped without an engine API call. The
+    /// local-safe head is the bound: a safe head that lags it, as with interop, does not admit a
+    /// payload between the two.
+    #[rstest::rstest]
+    #[case::below_local_safe(7, 8)]
+    #[case::at_local_safe(8, 8)]
+    #[case::between_safe_and_local_safe(6, 5)]
+    #[tokio::test]
+    async fn unsafe_payload_at_or_below_the_local_safe_head_is_skipped(
+        #[case] number: u64,
+        #[case] safe_head: u64,
+    ) {
+        let cfg = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        let mut state = TestEngineStateBuilder::new()
+            .with_unsafe_head(test_block_info(8))
+            .with_local_safe_head(test_block_info(8))
+            .with_safe_head(test_block_info(safe_head))
+            .build();
+        let before = state;
+        let block = test_l2_block(number, Default::default(), 0);
+        let task = InsertTask::new(
+            Arc::new(client),
+            cfg,
+            OpExecutionPayloadEnvelope::V1(ExecutionPayloadV1::from_block_slow(&block)),
+            false,
+            Arc::new(NoopBlockSink),
+        );
+
+        let err = task.execute(&mut state).await.unwrap_err();
+
+        assert!(
+            matches!(err, InsertTaskError::BelowLocalSafeHead { number: n, local_safe_head: 8 } if n == number),
+            "got {err:?}"
+        );
+        assert_eq!(err.severity(), EngineTaskErrorSeverity::Skip);
+        assert_eq!(state, before);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
 }
