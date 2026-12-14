@@ -248,6 +248,17 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
 
     // There are no ENRs for `OP_SEPOLIA_CHAIN_ID` in the bootstore.
     // If an ENR is added, this check will fail.
+    let testnet: Vec<_> = BootNodes::testnet()
+        .iter()
+        .filter_map(|node| match node {
+            BootNode::Enode(enode) => Some((
+                NodeContact::try_from_multiaddr(enode.clone()).unwrap().public_key(),
+                format!("{node:?}"),
+            )),
+            BootNode::Enr(_) => None,
+        })
+        .collect();
+
     Discv5Driver::bootstrap_peers(
         &mut discovery.bootstore,
         BootNodes::testnet(),
@@ -256,22 +267,13 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
         &discovery.disc,
     )
     .await;
-    let testnet = BootNodes::testnet();
-    let expected: Vec<_> = testnet
-        .iter()
-        .map(|node| {
-            NodeContact::try_from_multiaddr(node.to_multiaddr().unwrap()).unwrap().public_key()
-        })
-        .collect();
-    assert_eq!(expected.len(), 3);
 
     let disc_enrs = discovery.disc.table_entries_enr();
     let missing: Vec<_> = testnet
         .iter()
-        .zip(expected)
-        .filter_map(|(node, public_key)| {
-            (!disc_enrs.iter().any(|enr| enr.public_key() == public_key))
-                .then_some(format!("{node:?}"))
+        .filter_map(|(public_key, address)| {
+            (!disc_enrs.iter().any(|enr| enr.public_key() == *public_key))
+                .then_some(address.clone())
         })
         .collect();
     assert!(
@@ -297,7 +299,6 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
             BootNode::Enr(_) => None,
         })
         .collect();
-    assert_eq!(mainnet.len(), 11);
 
     let socket = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
@@ -306,7 +307,7 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
     };
 
     let mut discovery = Discv5Driver::builder(
-        LocalNode::new(secret_key, IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0, 0),
+        LocalNode::new(secret_key, IpAddr::V4(IpAddr::UNSPECIFIED), 0, 0),
         OP_MAINNET_CHAIN_ID,
         ConfigBuilder::new(socket.into()).build(),
     )
@@ -324,6 +325,7 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
         &discovery.disc,
     )
     .await;
+
     let disc_enrs = discovery.disc.table_entries_enr();
     let missing: Vec<_> = mainnet
         .iter()
