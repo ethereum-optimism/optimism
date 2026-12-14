@@ -310,7 +310,7 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
 
             // Only emit CompletionFailed if the module still holds the item.
             // An item that is no longer held has been completed already by this batch or
-            // a by a call during this batch.
+            // by a call during this batch.
             if (item.direction == BridgeHookTypes.Direction.Deposit) {
                 // eip150-safe: an out-of-gas only skips this item, which keeps its verdict.
                 try MODULE.completeDeposit{ gas: gasCap }(item) { }

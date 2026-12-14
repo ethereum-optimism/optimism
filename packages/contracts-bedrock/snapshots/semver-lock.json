@@ -160,8 +160,8 @@
     "sourceCodeHash": "0xac05d3fe3a0c744bf74c2e45f0fbcd33f8f692efa862dfa7cb1452a2c9dac726"
   },
   "src/compliance/VisionPolicyV1.sol:VisionPolicyV1": {
-    "initCodeHash": "0x379d7d7e044a660d34cef6e48aaa77892d5281ed3216d4bcc53d2f9edc0c743e",
-    "sourceCodeHash": "0x74f653603dfd2302393aba5d430e423bf46cb3507656100490a36bedac250ac7"
+    "initCodeHash": "0xcf339cfd44f5e8a2f0fe680fc3ad0518e966cc494c0be3778bd8da167def18dc",
+    "sourceCodeHash": "0xf2c2db962c9f263b2e4aee4255b71fe46c52d58d51a6db749ce0f4e05a57bc0b"
   },
   "src/dispute/AnchorStateRegistry.sol:AnchorStateRegistry": {
     "initCodeHash": "0x18d8dfc7dde36b3778514aa0e7b93148d0a89a461621d6aede07e8cf2d540166",
