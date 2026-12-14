@@ -275,6 +275,8 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Records a clear verdict for each held item, then tries to complete it with a gas
     ///         cap. Only the verdict writer can call. An item that fails, or whose cap does not
     ///         fit in the gas left, emits CompletionFailed and keeps its verdict.
+    ///         Set the gas limit to a gas estimate plus batchGas(_items), since an estimate alone
+    ///         completes few items or none.
     /// @param _items     The items as the module emitted them in Held.
     /// @param _expiresAt The expiry timestamp, in seconds, of each item's verdict.
     function clearAndCompleteBatch(BridgeHookTypes.Item[] calldata _items, uint64[] calldata _expiresAt) external {
@@ -318,6 +320,17 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
                     emit CompletionFailed(id);
                 }
             }
+        }
+    }
+
+    /// @notice Returns the gas clearAndCompleteBatch needs, on top of recording the verdicts, to
+    ///         try every item's completion with its whole cap.
+    /// @param _items The items as the module emitted them in Held.
+    /// @return gas_ The gas.
+    function batchGas(BridgeHookTypes.Item[] calldata _items) external pure returns (uint256 gas_) {
+        gas_ = BATCH_RESERVE_GAS + _items.length * BATCH_ITEM_GAS;
+        for (uint256 i = 0; i < _items.length; i++) {
+            gas_ += _completionGas(_items[i]) * 64 / 63;
         }
     }
 

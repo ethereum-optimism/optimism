@@ -322,6 +322,36 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
         }
     }
 
+    /// @notice Tests that a gas estimate plus batchGas completes all the items.
+    ///         This test binds the gas estimate for each batch with clearAndCompleteBatch.
+    function test_clearAndCompleteBatch_estimatePlusBatchGas_succeeds() external {
+        uint256[3] memory counts = [uint256(1), 2, 5];
+        for (uint256 c; c < counts.length; c++) {
+            uint256 snapshot = vm.snapshotState();
+            (bytes32[] memory ids, BridgeHookTypes.Item[] memory items) = _heldETHDeposits(counts[c]);
+            uint64[] memory expiries = _expiries(items.length);
+            uint256 estimate = _estimateGas(items, expiries);
+
+            uint256 beforeRun = vm.snapshotState();
+            vm.prank(verdictWriter);
+            policy.clearAndCompleteBatch{ gas: estimate }(items, expiries);
+            uint256 held;
+            for (uint256 i; i < ids.length; i++) {
+                if (module.items(ids[i]).heldAt != 0) held++;
+            }
+            assertGt(held, 0, "no item skipped at the estimate");
+            vm.revertToState(beforeRun);
+
+            uint256 gasLimit = estimate + policy.batchGas(items);
+            vm.prank(verdictWriter);
+            policy.clearAndCompleteBatch{ gas: gasLimit }(items, expiries);
+            for (uint256 i; i < ids.length; i++) {
+                _assertReleased(ids[i]);
+            }
+            vm.revertToState(snapshot);
+        }
+    }
+
     /// @notice Tests that the deny list beats both the allowlist and a clear verdict. A refused
     ///         completion changes nothing, and the deposit completes once the entry is removed.
     function test_completeDeposit_afterRecipientUndenied_succeeds() external {
@@ -570,6 +600,30 @@ contract ComplianceDeposits_Integration_Test is ComplianceIntegration_TestInit {
             bool completed = module.items(first).heldAt == 0;
             vm.revertToState(snapshot);
             if (completed) gas_ = mid;
+            else low = mid;
+        }
+    }
+
+    /// @notice Returns the smallest gas limit at which clearAndCompleteBatch does not revert.
+    function _estimateGas(
+        BridgeHookTypes.Item[] memory _items,
+        uint64[] memory _expiresAt
+    )
+        internal
+        returns (uint256 gas_)
+    {
+        uint256 low;
+        gas_ = 10_000_000;
+        while (low + 1 < gas_) {
+            uint256 mid = (low + gas_) / 2;
+            uint256 snapshot = vm.snapshotState();
+            bool success;
+            vm.prank(verdictWriter);
+            try policy.clearAndCompleteBatch{ gas: mid }(_items, _expiresAt) {
+                success = true;
+            } catch { }
+            vm.revertToState(snapshot);
+            if (success) gas_ = mid;
             else low = mid;
         }
     }

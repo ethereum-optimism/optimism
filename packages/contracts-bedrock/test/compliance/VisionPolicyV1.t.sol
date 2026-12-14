@@ -34,6 +34,14 @@ abstract contract VisionPolicyV1_TestInit is Test {
     uint64 internal constant MAX_VERDICT_VALIDITY_CAP = 5 days;
     uint64 internal constant HOLD_DELAY_CAP = 12 hours;
 
+    /// @notice Fixed expected gas caps. These tests must detect changes to them.
+    uint256 internal constant DEPOSIT_COMPLETION_GAS = 750_000;
+    uint256 internal constant WITHDRAWAL_COMPLETION_GAS = 750_000;
+    uint256 internal constant COMPLETION_GAS_PER_BYTE = 32;
+    uint256 internal constant NEW_ACCOUNT_STATE_GAS = 183_600;
+    uint256 internal constant BATCH_RESERVE_GAS = 50_000;
+    uint256 internal constant BATCH_ITEM_GAS = 5_000;
+
     address internal module = makeAddr("module");
     address internal owner = makeAddr("owner");
     address internal verdictWriter = makeAddr("verdictWriter");
@@ -64,6 +72,35 @@ abstract contract VisionPolicyV1_TestInit is Test {
                 )
             })
         );
+    }
+
+    /// @notice Returns a held ETH item in the given direction.
+    function _item(
+        BridgeHookTypes.Direction _direction,
+        uint256 _nonce
+    )
+        internal
+        view
+        returns (BridgeHookTypes.Item memory)
+    {
+        return BridgeHookTypes.Item({
+            direction: _direction,
+            asset: BridgeHookTypes.Asset.ETH,
+            from: sender,
+            aliased: false,
+            to: recipient,
+            ethAmount: 1 ether,
+            l2Value: 0,
+            gasLimit: 100_000,
+            isCreation: false,
+            data: hex"",
+            nonce: _nonce
+        });
+    }
+
+    /// @notice Returns the gas a withdrawal needs above the Portal to give its target the gas limit.
+    function _scaled(uint256 _gasLimit) internal pure returns (uint256) {
+        return _gasLimit * 64 ** 4 / 63 ** 4;
     }
 }
 
@@ -1015,12 +1052,6 @@ contract VisionPolicyV1_ClearAndCompleteWithdrawal_Test is VisionPolicyV1_TestIn
 /// @title VisionPolicyV1_ClearAndCompleteBatch_Test
 /// @notice Tests the `clearAndCompleteBatch` function of the `VisionPolicyV1` contract.
 contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
-    /// @notice Fixed expected gas caps. These tests must detect changes to them.
-    uint256 internal constant DEPOSIT_COMPLETION_GAS = 750_000;
-    uint256 internal constant WITHDRAWAL_COMPLETION_GAS = 750_000;
-    uint256 internal constant COMPLETION_GAS_PER_BYTE = 32;
-    uint256 internal constant NEW_ACCOUNT_STATE_GAS = 183_600;
-
     function setUp() public override {
         super.setUp();
         // Reports every item as held.
@@ -1029,35 +1060,6 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
             abi.encodePacked(IComplianceModule.items.selector),
             abi.encode(IComplianceModule.Record({ heldAt: 1, expiresAt: 0 }))
         );
-    }
-
-    /// @notice Returns a held ETH item in the given direction.
-    function _item(
-        BridgeHookTypes.Direction _direction,
-        uint256 _nonce
-    )
-        internal
-        view
-        returns (BridgeHookTypes.Item memory)
-    {
-        return BridgeHookTypes.Item({
-            direction: _direction,
-            asset: BridgeHookTypes.Asset.ETH,
-            from: sender,
-            aliased: false,
-            to: recipient,
-            ethAmount: 1 ether,
-            l2Value: 0,
-            gasLimit: 100_000,
-            isCreation: false,
-            data: hex"",
-            nonce: _nonce
-        });
-    }
-
-    /// @notice Returns the gas a withdrawal needs above the Portal to give its target the gas limit.
-    function _scaled(uint256 _gasLimit) internal pure returns (uint256) {
-        return _gasLimit * 64 ** 4 / 63 ** 4;
     }
 
     /// @notice Returns one expiry per item, all the same.
@@ -1348,6 +1350,37 @@ contract VisionPolicyV1_ClearAndCompleteBatch_Test is VisionPolicyV1_TestInit {
         vm.expectCall(module, abi.encodeCall(IComplianceModule.completeDeposit, (items[1])));
         vm.prank(verdictWriter);
         policy.clearAndCompleteBatch(items, _expiries(items.length, uint64(block.timestamp + 1)));
+    }
+}
+
+/// @title VisionPolicyV1_BatchGas_Test
+/// @notice Tests the `batchGas` function of the `VisionPolicyV1` contract.
+contract VisionPolicyV1_BatchGas_Test is VisionPolicyV1_TestInit {
+    /// @notice Tests that batchGas adds up each item's gas cap, scaled for the policy's own call,
+    ///         and the gas the batch keeps for itself and for each item.
+    function test_batchGas_succeeds() external view {
+        BridgeHookTypes.Item[] memory items = new BridgeHookTypes.Item[](3);
+        items[0] = _item(BridgeHookTypes.Direction.Deposit, 0);
+        items[0].data = new bytes(100);
+        items[1] = _item(BridgeHookTypes.Direction.Withdrawal, 1);
+        items[1].gasLimit = 10_000_000;
+        items[1].data = new bytes(100);
+        items[2] = _item(BridgeHookTypes.Direction.Withdrawal, 2);
+        items[2].ethAmount = 0;
+        uint256 dataGas = 100 * COMPLETION_GAS_PER_BYTE;
+        uint256 newAccountGas = NEW_ACCOUNT_STATE_GAS * 64 ** 3 / 63 ** 3;
+        uint256[3] memory caps = [
+            DEPOSIT_COMPLETION_GAS + dataGas,
+            _scaled(items[1].gasLimit) + WITHDRAWAL_COMPLETION_GAS + dataGas + newAccountGas,
+            _scaled(items[2].gasLimit) + WITHDRAWAL_COMPLETION_GAS
+        ];
+        uint256 expected = BATCH_RESERVE_GAS + items.length * BATCH_ITEM_GAS;
+        for (uint256 i; i < caps.length; i++) {
+            expected += caps[i] * 64 / 63;
+        }
+
+        assertEq(policy.batchGas(items), expected, "batch");
+        assertEq(policy.batchGas(new BridgeHookTypes.Item[](0)), BATCH_RESERVE_GAS, "empty batch");
     }
 }
 

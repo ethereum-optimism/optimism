@@ -70,6 +70,7 @@ interface IVisionPolicyV1 is IPolicy {
         uint64[] calldata _expiresAt
     )
         external;
+    function batchGas(BridgeHookTypes.Item[] calldata _items) external pure returns (uint256 gas_);
 
     function multicall(bytes[] calldata _data) external returns (bytes[] memory results_);
 
