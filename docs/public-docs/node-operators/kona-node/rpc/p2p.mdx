@@ -39,7 +39,7 @@ Returns the count of connected peers for both discovery and gossip networks. A n
 
 ### `opp2p_peers`
 
-Returns information about peers. If `connected` parameter is true, only returns connected peers. A node running [without discovery](/node-operators/kona-node/configuration#running-without-discovery) returns no `ENR` and a `chainID` of `0` for its peers.
+Returns information about peers. If `connected` parameter is true, only returns connected peers. Peers blocked by the operator or currently banned for their score have a `connectedness` of `3` (`CannotConnect`) when returned. A node running [without discovery](/node-operators/kona-node/configuration#running-without-discovery) returns no `ENR` and a `chainID` of `0` for its peers.
 
 | Client | Method invocation                                     |
 | ------ | ----------------------------------------------------- |
@@ -55,6 +55,8 @@ Returns information about peers. If `connected` parameter is true, only returns 
 // > {"jsonrpc":"2.0","id":1,"method":"opp2p_peers","params":[true]}
 {"jsonrpc":"2.0","id":1,"result":{"totalConnected":2,"peers":{"16Uiu2HAmKVVub7edwZ3RKDnqMpZVsusYW9TKRgbwpH54nvDWLE4x":{"peerID":"16Uiu2HAmKVVub7edwZ3RKDnqMpZVsusYW9TKRgbwpH54nvDWLE4x","nodeID":"0x311d8222ffc44e9c86f403d57f454bd823e7dc9d3c8e97171ddd862910352f31","userAgent":"kona","protocolVersion":"","addresses":["/ip4/127.0.0.1/tcp/9190"],"protocols":["/ipfs/ping/1.0.0","/meshsub/1.1.0"],"connectedness":1,"direction":2,"protected":false,"chainID":11155420,"latency":50000000,"gossipBlocks":true,"scores":{"gossip":{"total":1.5,"blocks":{"timeInMesh":100.0,"firstMessageDeliveries":10.0,"meshMessageDeliveries":5.0,"invalidMessageDeliveries":0.0},"IPColocationFactor":0.0,"behavioralPenalty":0.0},"reqResp":{"validResponses":25.0,"errorResponses":1.0,"rejectedPayloads":0.0}}}},"bannedPeers":[],"bannedIPS":[],"bannedSubnets":[]}}
 ```
+
+The response's `bannedPeers`, `bannedIPS`, and `bannedSubnets` fields retain op-node's JSON names for compatibility, but list **operator blocks**, not score bans. Likewise, `opp2p_peerStats.banned` counts peers blocked by the operator. Score-banned peers are instead shown with `connectedness: 3` in `opp2p_peers`.
 
 ### `opp2p_peerStats`
 
@@ -322,6 +324,10 @@ A blocked peer:
 // > {"jsonrpc":"2.0","id":1,"method":"opp2p_connectPeer","params":["/ip4/127.0.0.1/tcp/9190/p2p/16Uiu2HAmKVVub7edwZ3RKDnqMpZVsusYW9TKRgbwpH54nvDWLE4x"]}
 {"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Peer is blocked: 16Uiu2HAmKVVub7edwZ3RKDnqMpZVsusYW9TKRgbwpH54nvDWLE4x"}}
 ```
+
+### Troubleshooting peer connections
+
+To find out why a peer cannot connect, call [`opp2p_connectPeer`](#opp2p_connectpeer) with its multiaddress. The RPC reports whether the peer is blocked, banned for its score, or refused for another dial reason. Calling [`opp2p_unblockPeer`](#opp2p_unblockpeer) removes an operator block and lifts a score ban for that peer.
 
 ### `opp2p_disconnectPeer`
 
