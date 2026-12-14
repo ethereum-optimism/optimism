@@ -51,7 +51,9 @@ pub struct GossipState {
     pub topic_peer_counts: HashMap<TopicHash, usize>,
     /// The four block topic hashes.
     pub block_topics: [TopicHash; 4],
-    /// Blocked peers.
+    /// Peers currently banned for their score.
+    pub score_banned_peers: Vec<PeerId>,
+    /// Peers blocked by the operator.
     pub blocked_peers: Vec<PeerId>,
     /// Blocked IP addresses.
     pub blocked_addresses: Vec<CanonicalIp>,
@@ -129,6 +131,12 @@ impl<G: ConnectionGate> GossipDriver<G> {
             gossip_peers,
             topic_peer_counts,
             block_topics,
+            score_banned_peers: self
+                .peerstore
+                .keys()
+                .filter(|peer| self.swarm.behaviour().gate.is_banned_peer(peer))
+                .copied()
+                .collect(),
             blocked_peers: self.list_blocked_peers(),
             blocked_addresses: self.list_blocked_addrs(),
             blocked_subnets: self.list_blocked_subnets(),
