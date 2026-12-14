@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn test_validate_bootnode_lens() {
         assert_eq!(OP_RAW_BOOTNODES.len(), 21);
-        assert_eq!(OP_RAW_TESTNET_BOOTNODES.len(), 3);
+        assert_eq!(OP_RAW_TESTNET_BOOTNODES.len(), 8);
     }
 
     #[test]
@@ -142,10 +142,10 @@ mod tests {
         assert_eq!(mainnet.len(), 21);
 
         let mainnet = BootNodes::from_chain_id(130 /* Unichain Mainnet */);
-        assert_eq!(mainnet.len(), 24);
+        assert_eq!(mainnet.len(), 21);
 
         let testnet = BootNodes::from_chain_id(OP_SEPOLIA_CHAIN_ID);
-        assert_eq!(testnet.len(), 3);
+        assert_eq!(testnet.len(), 8);
 
         let testnet = BootNodes::from_chain_id(1301 /* Unichain Sepolia */);
         assert_eq!(testnet.len(), 8);
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(bootnodes.len(), 21);
 
         let bootnodes = BootNodes::testnet();
-        assert_eq!(bootnodes.len(), 3);
+        assert_eq!(bootnodes.len(), 8);
     }
 
     #[test]
