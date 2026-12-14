@@ -50,7 +50,8 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     uint256 internal constant BATCH_RESERVE_GAS = 50_000;
 
     /// @notice Gas clearAndCompleteBatch also keeps after each completion call for each later item,
-    ///         to skip it.
+    ///         to skip it. Assumes that copying an item to memory for its call is cheap, which holds
+    ///         for batches that fit in a 128KB transaction.
     uint256 internal constant BATCH_ITEM_GAS = 5_000;
 
     /// @notice The module this policy screens for and records verdicts in.
