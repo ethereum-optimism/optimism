@@ -180,13 +180,15 @@ pub struct PeerDump {
     pub total_connected: u32,
     /// A map from peer id to peer info
     pub peers: HashMap<String, PeerInfo>,
-    /// A list of banned peers.
-    pub banned_peers: Vec<String>,
-    /// A list of banned ip addresses.
+    /// Peers blocked by the operator. The JSON name is kept for op-node compatibility.
+    #[serde(rename = "bannedPeers")]
+    pub blocked_peers: Vec<String>,
+    /// IP addresses blocked by the operator. The JSON name is kept for op-node compatibility.
     #[serde(rename = "bannedIPS")]
-    pub banned_ips: Vec<IpAddr>,
-    /// The banned subnets
-    pub banned_subnets: Vec<ipnet::IpNet>,
+    pub blocked_ips: Vec<IpAddr>,
+    /// Subnets blocked by the operator. The JSON name is kept for op-node compatibility.
+    #[serde(rename = "bannedSubnets")]
+    pub blocked_subnets: Vec<ipnet::IpNet>,
 }
 
 /// Peer stats.
@@ -211,8 +213,9 @@ pub struct PeerStats {
     /// The blocks v4 topic.
     #[serde(rename = "blocksTopicV4")]
     pub blocks_topic_v4: u32,
-    /// The banned count.
-    pub banned: u32,
+    /// The number of peers blocked by the operator. The JSON name is kept for op-node compatibility.
+    #[serde(rename = "banned")]
+    pub blocked: u32,
     /// The known count.
     pub known: u32,
 }
@@ -363,6 +366,22 @@ mod tests {
             Direction::Outbound,
             "Deserialization mismatch for Direction::Outbound"
         );
+    }
+
+    #[test]
+    fn test_peer_dump_keeps_op_node_block_field_names() {
+        let value = serde_json::to_value(PeerDump::default()).unwrap();
+        assert!(value.get("bannedPeers").is_some());
+        assert!(value.get("bannedIPS").is_some());
+        assert!(value.get("bannedSubnets").is_some());
+        assert!(value.get("blockedPeers").is_none());
+    }
+
+    #[test]
+    fn test_peer_stats_keeps_op_node_block_field_name() {
+        let value = serde_json::to_value(PeerStats::default()).unwrap();
+        assert_eq!(value.get("banned"), Some(&serde_json::json!(0)));
+        assert!(value.get("blocked").is_none());
     }
 
     #[test]
