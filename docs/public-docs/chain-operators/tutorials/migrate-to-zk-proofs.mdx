@@ -35,6 +35,15 @@ cast call <ASR> 'respectedGameType()(uint32)' --rpc-url $L1_RPC
 # Expect: 9 (SUPER_CANNON_KONA) or 5 (SUPER_PERMISSIONED)
 ```
 
+**Anchor state.** Confirm the chain's anchor root is not the placeholder `0xdead000000000000000000000000000000000000000000000000000000000000` that a chain deployed with only permissioned games starts from:
+
+```bash
+cast call <ASR> 'getAnchorRoot()(bytes32,uint256)' --rpc-url $L1_RPC
+# Expect: a root other than 0xdead000000000000000000000000000000000000000000000000000000000000
+```
+
+Wait for a game of the current type to advance the anchor past the placeholder before migrating. If you migrate before then, `op-zk-proposer` waits at startup and creates no games. A proposer who builds a game directly on the placeholder cannot prove it and risks losing the bond if challenged.
+
 **ZK game parameters.**
 
 | Item | Source |
@@ -90,9 +99,9 @@ Add an `overrides.cfg.startingRespectedGameType` extra instruction with the data
 *   a disabled entry, or the `SUPER_PERMISSIONED` entry, has a non-zero init bond, or
 *   the respected game type after the upgrade is not enabled.
 
-The anchor state does not change. The current game type already commits to super roots, so the existing anchor is a valid starting point for the first ZK game.
+The upgrade preserves the [anchor state](#gather-the-required-inputs), which the first ZK game uses as its starting point.
 
-Simulate the upgrade against an L1 fork with your team's standard `superchain-ops` workflow, and resolve every validation error it reports before you sign. The standard validator checks that the ZK game uses the release's implementation and verifier and the expected prestate, that its durations, challenger bond, and init bond are not zero, and that `SUPER_PERMISSIONED` is still registered.
+Simulate the upgrade against an L1 fork with your team's standard `superchain-ops` workflow, and resolve every validation error it reports before you sign. The standard validator checks that the ZK game uses the release's implementation and verifier and the expected prestate, that its durations, challenger bond, and init bond are not zero, that the anchor root is neither zero nor the placeholder, and that `SUPER_PERMISSIONED` is still registered.
 
 ## Execute the upgrade
 

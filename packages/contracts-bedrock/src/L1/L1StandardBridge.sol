@@ -113,8 +113,8 @@ contract L1StandardBridge is StandardBridge, ProxyAdminOwnedBase, Reinitializabl
     event ERC20Restored(bytes32 indexed id, address indexed l1Token, address indexed l2Token, uint256 amount);
 
     /// @notice Semantic version.
-    /// @custom:semver 3.0.0
-    string public constant version = "3.0.0";
+    /// @custom:semver 3.0.1
+    string public constant version = "3.0.1";
 
     /// @custom:legacy
     /// @custom:spacer superchainConfig
@@ -292,6 +292,8 @@ contract L1StandardBridge is StandardBridge, ProxyAdminOwnedBase, Reinitializabl
     }
 
     /// @notice Moves escrowed tokens to the Portal's bridge hook. Only callable by the Portal.
+    ///         Records the token kind for `restoreERC20`. Tokens that change their mintable
+    ///         status through ERC-165 are unsupported.
     /// @param _id Identifier of the held item.
     /// @param _direction Transfer direction, which identifies the L1 and L2 tokens in the message.
     /// @param _message Encoded finalizeBridgeERC20 call.
@@ -315,13 +317,15 @@ contract L1StandardBridge is StandardBridge, ProxyAdminOwnedBase, Reinitializabl
     }
 
     /// @notice Pulls tokens from the Portal's bridge hook back into escrow. Only callable by the Portal.
+    ///         Uses the token kind recorded by `holdERC20`. Tokens that change their mintable
+    ///         status are unsupported because transfer initiation and finalization independently
+    ///         check the token's current interfaces.
     /// @param _id Identifier of the held item.
     /// @param _direction Transfer direction, which identifies the L1 and L2 tokens in the message.
     /// @param _message Encoded finalizeBridgeERC20 call.
     function restoreERC20(bytes32 _id, BridgeHookTypes.Direction _direction, bytes calldata _message) external {
         (address hook, address l1Token, address l2Token, uint256 amount) = _checkPortalAndDecode(_direction, _message);
 
-        // Use the kind recorded by `holdERC20` because the token can change its `supportsInterface` result.
         BridgeHookTypes.TokenKind kind = heldTokenKinds[_id];
         if (kind == BridgeHookTypes.TokenKind.None) revert L1StandardBridge_TransferNotHeld();
         delete heldTokenKinds[_id];

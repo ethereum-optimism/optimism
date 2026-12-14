@@ -26,7 +26,8 @@ import { ISystemConfig } from "interfaces/L1/ISystemConfig.sol";
 import { IProxyAdminOwnedBase } from "interfaces/universal/IProxyAdminOwnedBase.sol";
 
 /// @title L1StandardBridge_ReentrantERC20_Harness
-/// @notice ERC20 that records the bridge's deposits for its pair when it moves tokens.
+/// @notice ERC20 that records the bridge's deposits for its pair, and the recorded kind of one held
+///         item, when it moves tokens.
 contract L1StandardBridge_ReentrantERC20_Harness is ERC20 {
     IL1StandardBridge internal immutable BRIDGE;
     address internal immutable L2_TOKEN;
@@ -34,19 +35,35 @@ contract L1StandardBridge_ReentrantERC20_Harness is ERC20 {
     /// @notice The pair's deposits seen during the last transfer.
     uint256 public depositsSeen;
 
+    /// @notice The held item whose recorded token kind transfers read.
+    bytes32 public watchedId;
+
+    /// @notice The recorded token kind of the watched item seen during the last transfer.
+    BridgeHookTypes.TokenKind public kindSeen;
+
     constructor(IL1StandardBridge _bridge, address _l2Token) ERC20("Reentrant", "RE") {
         BRIDGE = _bridge;
         L2_TOKEN = _l2Token;
     }
 
+    /// @notice Sets the held item whose recorded token kind transfers read.
+    function setWatchedId(bytes32 _id) external {
+        watchedId = _id;
+    }
+
     function transfer(address _to, uint256 _amount) public override returns (bool) {
-        depositsSeen = BRIDGE.deposits(address(this), L2_TOKEN);
+        _record();
         return super.transfer(_to, _amount);
     }
 
     function transferFrom(address _from, address _to, uint256 _amount) public override returns (bool) {
-        depositsSeen = BRIDGE.deposits(address(this), L2_TOKEN);
+        _record();
         return super.transferFrom(_from, _to, _amount);
+    }
+
+    function _record() internal {
+        depositsSeen = BRIDGE.deposits(address(this), L2_TOKEN);
+        kindSeen = BRIDGE.heldTokenKinds(watchedId);
     }
 }
 
@@ -1077,6 +1094,18 @@ contract L1StandardBridge_HoldERC20_Test is L1StandardBridge_BridgeHook_TestInit
     }
 }
 
+/// @title L1StandardBridge_HeldTokenKinds_Test
+/// @notice Tests the `heldTokenKinds` mapping of the `L1StandardBridge` contract.
+contract L1StandardBridge_HeldTokenKinds_Test is CommonTest {
+    /// @notice Tests that each token kind keeps its stored value. Items held across an upgrade are
+    ///         read with these values, so a later version must not renumber them.
+    function test_heldTokenKinds_storedValues_succeeds() external pure {
+        assertEq(uint256(BridgeHookTypes.TokenKind.None), 0);
+        assertEq(uint256(BridgeHookTypes.TokenKind.Escrowed), 1);
+        assertEq(uint256(BridgeHookTypes.TokenKind.Mintable), 2);
+    }
+}
+
 /// @title L1StandardBridge_RestoreERC20_Test
 /// @notice Tests the `restoreERC20` function of the `L1StandardBridge` contract.
 contract L1StandardBridge_RestoreERC20_Test is L1StandardBridge_BridgeHook_TestInit {
@@ -1224,11 +1253,12 @@ contract L1StandardBridge_RestoreERC20_Test is L1StandardBridge_BridgeHook_TestI
     }
 
     /// @notice Tests that a token re-entering during the pull sees the pair's deposits not yet
-    ///         raised.
+    ///         raised and the item's recorded kind already deleted.
     function test_restoreERC20_reentrantToken_succeeds() external {
         L1StandardBridge_ReentrantERC20_Harness token =
             new L1StandardBridge_ReentrantERC20_Harness(l1StandardBridge, address(L2Token));
         _escrow(token, address(L2Token), 40);
+        token.setWatchedId(ID);
         stdstore.target(address(l1StandardBridge))
             .sig(l1StandardBridge.heldTokenKinds.selector)
             .with_key(ID)
@@ -1247,6 +1277,7 @@ contract L1StandardBridge_RestoreERC20_Test is L1StandardBridge_BridgeHook_TestI
         );
 
         assertEq(token.depositsSeen(), 40);
+        assertEq(uint256(token.kindSeen()), uint256(BridgeHookTypes.TokenKind.None));
         assertEq(l1StandardBridge.deposits(address(token), address(L2Token)), 100);
     }
 

@@ -44,6 +44,10 @@ abstract contract VisionPolicyV1_TestInit is Test {
     IVisionPolicyV1 internal policy;
 
     function setUp() public virtual {
+        // Move the block number away from the timestamp so tests catch one used in place of the
+        // other. The timestamp stays at 1, so `block.timestamp - 1` still tests a zero expiry.
+        vm.roll(1_000_000);
+
         // Lets void module calls succeed without a mock.
         vm.etch(module, hex"00");
 

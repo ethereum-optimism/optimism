@@ -376,6 +376,32 @@ contract BridgeHookDecoder_ExtractTokenMessage_Test is BridgeHookDecoder_TestIni
         assertFalse(valid);
     }
 
+    /// @notice Tests that an offset one byte past the last word is not extracted.
+    function test_extractTokenMessage_offsetOneBytePastLastWord_fails() external pure {
+        BridgeHookTypes.Item memory item;
+        item.asset = BridgeHookTypes.Asset.ERC20;
+        item.data = bytes.concat(
+            ICrossDomainMessenger.relayMessage.selector, abi.encode(0, address(0), address(0), 0, 0, 0xc1, 0)
+        );
+
+        (bool valid,) = BridgeHookDecoder.extractTokenMessage(item);
+        assertFalse(valid);
+    }
+
+    /// @notice Tests that a relayMessage call exactly as long as the head is extracted. Its offset
+    ///         points at the zero value word, so the message is empty.
+    function test_extractTokenMessage_exactHead_succeeds() external pure {
+        BridgeHookTypes.Item memory item;
+        item.asset = BridgeHookTypes.Asset.ERC20;
+        item.data = bytes.concat(
+            ICrossDomainMessenger.relayMessage.selector, abi.encode(0, address(0), address(0), 0, 0, 0x60)
+        );
+
+        (bool valid, bytes memory message) = BridgeHookDecoder.extractTokenMessage(item);
+        assertTrue(valid);
+        assertEq(message, "");
+    }
+
     /// @notice Tests that the largest length is not extracted.
     function test_extractTokenMessage_maxLength_fails() external pure {
         BridgeHookTypes.Item memory item;
@@ -555,6 +581,21 @@ contract BridgeHookDecoder_DecodeTokenTransfer_Test is BridgeHookDecoder_TestIni
         assertFalse(valid);
     }
 
+    /// @notice Tests that a finalizeBridgeERC20 call exactly as long as the head is decoded.
+    function test_decodeTokenTransfer_exactHead_succeeds() external pure {
+        (bool valid, address l1Token, address l2Token, uint256 amount) = BridgeHookDecoder.decodeTokenTransfer(
+            BridgeHookTypes.Direction.Deposit,
+            bytes.concat(
+                IStandardBridge.finalizeBridgeERC20.selector,
+                abi.encode(address(1), address(2), address(3), address(4), 5, 0xc0)
+            )
+        );
+        assertTrue(valid);
+        assertEq(l1Token, address(2), "l1Token");
+        assertEq(l2Token, address(1), "l2Token");
+        assertEq(amount, 5, "amount");
+    }
+
     /// @notice Tests that the tokens and amount match abi.decode on every call it accepts.
     function testFuzz_decodeTokenTransfer_matchesAbiDecode_succeeds(
         BridgeHookTypes.Direction _direction,
@@ -701,6 +742,32 @@ contract BridgeHookDecoder_ResolveParties_Test is BridgeHookDecoder_TestInit {
         (address initiator, address recipient) = BridgeHookDecoder.resolveParties(item, L1_MESSENGER, L1_BRIDGE);
         assertEq(initiator, _from, "initiator");
         assertEq(recipient, _to, "recipient");
+    }
+
+    /// @notice Tests that a finalizeBridgeETH call exactly as long as the head resolves to its sender
+    ///         and recipient.
+    function test_resolveParties_finalizeBridgeETHExactHead_succeeds() external pure {
+        BridgeHookTypes.Item memory item = _bridgeItem(
+            BridgeHookTypes.Direction.Deposit,
+            bytes.concat(IStandardBridge.finalizeBridgeETH.selector, abi.encode(address(1), address(2), 3, 0x80))
+        );
+
+        (address initiator, address recipient) = BridgeHookDecoder.resolveParties(item, L1_MESSENGER, L1_BRIDGE);
+        assertEq(initiator, address(1), "initiator");
+        assertEq(recipient, address(2), "recipient");
+    }
+
+    /// @notice Tests that a finalizeBridgeETH call one byte shorter than the head resolves to the
+    ///         two bridges.
+    function test_resolveParties_finalizeBridgeETHShortHead_succeeds() external pure {
+        BridgeHookTypes.Item memory item = _bridgeItem(
+            BridgeHookTypes.Direction.Deposit,
+            bytes.concat(IStandardBridge.finalizeBridgeETH.selector, abi.encode(address(1), address(2), 3), bytes31(0))
+        );
+
+        (address initiator, address recipient) = BridgeHookDecoder.resolveParties(item, L1_MESSENGER, L1_BRIDGE);
+        assertEq(initiator, L1_BRIDGE, "initiator");
+        assertEq(recipient, Predeploys.L2_STANDARD_BRIDGE, "recipient");
     }
 
     /// @notice Tests that a bridge call that does not decode resolves to the two bridges.

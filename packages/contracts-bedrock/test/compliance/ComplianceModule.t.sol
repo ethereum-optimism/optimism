@@ -80,6 +80,9 @@ abstract contract ComplianceModule_TestInit is CommonTest {
             bytes32(ForgeArtifacts.getSlot("OptimismPortal2", "bridgeHook").slot),
             bytes32(uint256(uint160(address(module))))
         );
+
+        // Move the timestamp away from the block number so tests catch one used in place of the other.
+        vm.warp(block.timestamp + 1 days);
     }
 
     /// @notice Creates a proxy with the module implementation installed, but leaves module state
@@ -1885,7 +1888,35 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
     /// @notice Tests that the token's transferFrom cannot complete the same deposit again.
     function test_completeDeposit_reentryFromToken_reverts() external {
         ComplianceModule_ReentrantERC20_Harness token = new ComplianceModule_ReentrantERC20_Harness();
-        BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
+        BridgeHookTypes.Item memory item = _storeClearedTokenDeposit(token);
+        token.setReentry(address(module), abi.encodeCall(IComplianceModule.completeDeposit, (item)));
+
+        module.completeDeposit(item);
+
+        assertEq(token.reentryReturnData(), bytes.concat(IComplianceModule.ComplianceModule_ItemNotHeld.selector));
+    }
+
+    /// @notice Tests that the token's approve still sees the released amount in heldTokensTotal,
+    ///         which drops only after the approval.
+    function test_completeDeposit_tokenApproveSeesHeldTotal_succeeds() external {
+        ComplianceModule_ReentrantERC20_Harness token = new ComplianceModule_ReentrantERC20_Harness();
+        BridgeHookTypes.Item memory item = _storeClearedTokenDeposit(token);
+        token.setWatchedModule(module);
+
+        module.completeDeposit(item);
+
+        assertEq(token.heldTotalSeenOnApprove(), 100);
+        assertEq(module.heldTokensTotal(address(token)), 0);
+    }
+
+    /// @notice Stores a cleared, held deposit of 100 tokens that the module escrows.
+    /// @param _token The L1 token of the deposit.
+    /// @return item_ The held deposit.
+    function _storeClearedTokenDeposit(ComplianceModule_ReentrantERC20_Harness _token)
+        internal
+        returns (BridgeHookTypes.Item memory item_)
+    {
+        item_ = BridgeHookTypes.Item({
             direction: BridgeHookTypes.Direction.Deposit,
             asset: BridgeHookTypes.Asset.ERC20,
             from: AddressAliasHelper.applyL1ToL2Alias(address(l1CrossDomainMessenger)),
@@ -1904,13 +1935,13 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
                     0,
                     100_000,
                     abi.encodeCall(
-                        IStandardBridge.finalizeBridgeERC20, (address(L2Token), address(token), alice, bob, 100, hex"")
+                        IStandardBridge.finalizeBridgeERC20, (address(L2Token), address(_token), alice, bob, 100, hex"")
                     )
                 )
             ),
             nonce: 1
         });
-        bytes32 id = BridgeHookHashing.hashItem(item);
+        bytes32 id = BridgeHookHashing.hashItem(item_);
         _storeRecord(id, uint64(block.timestamp), uint64(block.timestamp + 1 days));
         stdstore.target(address(optimismPortal2))
             .sig(IOptimismPortal2.heldDeposits.selector)
@@ -1920,14 +1951,9 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
             .sig(IL1StandardBridge.heldTokenKinds.selector)
             .with_key(id)
             .checked_write(uint256(BridgeHookTypes.TokenKind.Escrowed));
-        _storeHeldTokensTotal(address(token), 100);
-        deal(address(token), address(module), 100);
+        _storeHeldTokensTotal(address(_token), 100);
+        deal(address(_token), address(module), 100);
         vm.mockCall(address(policy), abi.encodePacked(IPolicy.screenRelease.selector), abi.encode(true));
-        token.setReentry(address(module), abi.encodeCall(IComplianceModule.completeDeposit, (item)));
-
-        module.completeDeposit(item);
-
-        assertEq(token.reentryReturnData(), bytes.concat(IComplianceModule.ComplianceModule_ItemNotHeld.selector));
     }
 }
 
@@ -2539,12 +2565,31 @@ contract ComplianceModule_ReentrantERC20_Harness is ERC20 {
     /// @notice Return data of the call.
     bytes public reentryReturnData;
 
+    /// @notice Module whose heldTokensTotal for this token approve reads. Zero means no read.
+    IComplianceModule internal watchedModule;
+
+    /// @notice The module's heldTokensTotal for this token seen during the last approve.
+    uint256 public heldTotalSeenOnApprove;
+
     constructor() ERC20("Reentrant Token", "RT") { }
 
     /// @notice Sets the call that the next transferFrom makes.
     function setReentry(address _target, bytes calldata _data) external {
         reentryTarget = _target;
         reentry = _data;
+    }
+
+    /// @notice Sets the module whose heldTokensTotal for this token approve reads.
+    function setWatchedModule(IComplianceModule _module) external {
+        watchedModule = _module;
+    }
+
+    /// @notice Records the watched module's heldTokensTotal before approving.
+    function approve(address _spender, uint256 _amount) public override returns (bool) {
+        if (address(watchedModule) != address(0)) {
+            heldTotalSeenOnApprove = watchedModule.heldTokensTotal(address(this));
+        }
+        return super.approve(_spender, _amount);
     }
 
     /// @notice Executes any configured callback once before transferring tokens.

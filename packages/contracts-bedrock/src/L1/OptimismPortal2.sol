@@ -334,9 +334,9 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
     error OptimismPortal_InvalidProofMaturityDelay();
 
     /// @notice Semantic version.
-    /// @custom:semver 7.11.0
+    /// @custom:semver 7.12.0
     function version() public pure virtual returns (string memory) {
-        return "7.11.0";
+        return "7.12.0";
     }
 
     /// @param _minProofMaturityDelaySeconds The lowest proof maturity delay a chain may use.
@@ -1020,25 +1020,26 @@ contract OptimismPortal2 is Initializable, ResourceMetering, ReinitializableBase
 
         _releaseHeld(_item, heldWithdrawals);
 
+        // Hash before the call, as finalization does, so the gas left after the call does not
+        // have to pay for hashing the data.
+        bytes32 withdrawalHash = Hashing.hashWithdrawal(
+            Types.WithdrawalTransaction({
+                nonce: _item.nonce,
+                sender: _item.from,
+                target: _item.to,
+                value: _item.ethAmount,
+                gasLimit: _item.gasLimit,
+                data: _item.data
+            })
+        );
+
         l2Sender = _item.from;
         bool success = SafeCall.callWithMinGas(_item.to, _item.gasLimit, _item.ethAmount, _item.data);
         l2Sender = Constants.DEFAULT_L2_SENDER;
 
         if (!success) revert OptimismPortal_TargetCallFailed();
 
-        emit WithdrawalFinalized(
-            Hashing.hashWithdrawal(
-                Types.WithdrawalTransaction({
-                    nonce: _item.nonce,
-                    sender: _item.from,
-                    target: _item.to,
-                    value: _item.ethAmount,
-                    gasLimit: _item.gasLimit,
-                    data: _item.data
-                })
-            ),
-            true
-        );
+        emit WithdrawalFinalized(withdrawalHash, true);
     }
 
     /// @notice Locks ETH in the ETHLockbox.
