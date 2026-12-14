@@ -202,7 +202,9 @@ impl OpP2PApiServer for P2pRpc {
                     .unwrap_or_default();
                 let connectedness = if gossip.connected_peers.contains(peer_id) {
                     Connectedness::Connected
-                } else if gossip.blocked_peers.contains(peer_id) {
+                } else if gossip.blocked_peers.contains(peer_id)
+                    || gossip.score_banned_peers.contains(peer_id)
+                {
                     Connectedness::CannotConnect
                 } else {
                     Connectedness::NotConnected
@@ -253,9 +255,9 @@ impl OpP2PApiServer for P2pRpc {
         Ok(PeerDump {
             total_connected,
             peers,
-            banned_peers: gossip.blocked_peers.iter().map(ToString::to_string).collect(),
-            banned_ips: gossip.blocked_addresses.iter().copied().map(IpAddr::from).collect(),
-            banned_subnets: gossip.blocked_subnets.iter().copied().map(IpNet::from).collect(),
+            blocked_peers: gossip.blocked_peers.iter().map(ToString::to_string).collect(),
+            blocked_ips: gossip.blocked_addresses.iter().copied().map(IpAddr::from).collect(),
+            blocked_subnets: gossip.blocked_subnets.iter().copied().map(IpNet::from).collect(),
         })
     }
 
@@ -281,7 +283,7 @@ impl OpP2PApiServer for P2pRpc {
             blocks_topic_v2: block_topics[1],
             blocks_topic_v3: block_topics[2],
             blocks_topic_v4: block_topics[3],
-            banned: to_u32(gossip.blocked_peers.len())?,
+            blocked: to_u32(gossip.blocked_peers.len())?,
             known: to_u32(gossip.peerstore.len())?,
         })
     }
@@ -554,10 +556,12 @@ mod tests {
         let mut fixture = fixture(true).await;
         let connected_key = Keypair::generate_secp256k1();
         let disconnected_key = Keypair::generate_secp256k1();
+        let score_banned_key = Keypair::generate_secp256k1();
         let connected = connected_key.public().to_peer_id();
         let disconnected = disconnected_key.public().to_peer_id();
+        let score_banned = score_banned_key.public().to_peer_id();
         let mut state = fixture.driver.snapshot();
-        for key in [&connected_key, &disconnected_key] {
+        for key in [&connected_key, &disconnected_key, &score_banned_key] {
             state.peerstore.insert(
                 key.public().to_peer_id(),
                 Info {
@@ -573,6 +577,7 @@ mod tests {
         }
         state.connected_peers.insert(connected);
         state.blocked_peers.push(disconnected);
+        state.score_banned_peers.push(score_banned);
         state.protected_peers.push(connected);
         state.gossip_peers.insert(connected);
         state.peer_scores.insert(connected, 3.5);
@@ -591,7 +596,7 @@ mod tests {
             });
             let dump = dump.unwrap();
             assert_eq!(dump.total_connected, 1);
-            assert_eq!(dump.peers.len(), if connected_only { 1 } else { 2 });
+            assert_eq!(dump.peers.len(), if connected_only { 1 } else { 3 });
             let info = &dump.peers[&connected.to_string()];
             assert_eq!(info.connectedness, Connectedness::Connected);
             assert!(info.protected && info.gossip_blocks);
@@ -609,11 +614,15 @@ mod tests {
                     dump.peers[&disconnected.to_string()].connectedness,
                     Connectedness::CannotConnect
                 );
+                assert_eq!(
+                    dump.peers[&score_banned.to_string()].connectedness,
+                    Connectedness::CannotConnect
+                );
             }
-            assert_eq!(dump.banned_peers, vec![disconnected.to_string()]);
-            assert_eq!(dump.banned_ips, fixture.rpc.opp2p_list_blocked_addrs().await.unwrap());
+            assert_eq!(dump.blocked_peers, vec![disconnected.to_string()]);
+            assert_eq!(dump.blocked_ips, fixture.rpc.opp2p_list_blocked_addrs().await.unwrap());
             assert_eq!(
-                dump.banned_subnets,
+                dump.blocked_subnets,
                 fixture.rpc.opp2p_list_blocked_subnets().await.unwrap()
             );
         }
