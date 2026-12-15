@@ -2,7 +2,6 @@ package ws
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -231,17 +230,14 @@ func (h *Handler) readPump(client *Client) {
 		case <-client.ctx.Done():
 			return
 		default:
-			// Always read to process control frames (ping/pong/close)
-			readCtx, cancel := context.WithTimeout(client.ctx, 30*time.Second)
-			_, message, err := client.conn.Read(readCtx)
-			cancel()
+			// Always read to process control frames (ping/pong/close).
+			// Don't put a timeout on the read: coder/websocket closes the
+			// connection when the read context expires, which would drop
+			// clients that never send data messages. writePump's ping
+			// detects dead clients and cancels client.ctx.
+			_, message, err := client.conn.Read(client.ctx)
 
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					// Timeout is expected when no messages - continue reading
-					h.log.Debug("Read timeout occurred, continuing to process control frames")
-					continue
-				}
 				if websocket.CloseStatus(err) != -1 {
 					h.log.Debug("Client closed connection", "code", websocket.CloseStatus(err))
 					return
@@ -259,8 +255,11 @@ func (h *Handler) readPump(client *Client) {
 // writePump pumps messages from the hub to the WebSocket connection
 func (h *Handler) writePump(client *Client) {
 	defer func() {
-		// Don't unregister here - let readPump handle it
-		// Just log that the write pump is exiting
+		// Don't unregister here - let readPump handle it.
+		// coder/websocket does not always close the connection when a ping
+		// gets no pong or a write fails, so cancel the client to make
+		// readPump exit.
+		client.cancel()
 		h.log.Debug("WebSocket write pump exited")
 	}()
 
