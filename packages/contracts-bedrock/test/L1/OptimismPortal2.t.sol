@@ -852,8 +852,7 @@ contract OptimismPortal2_migrateToSharedDisputeGame_Test is OptimismPortal2_Test
     function _deployLockbox(bool _authorizePortal) internal returns (IETHLockbox lockbox_) {
         address proxyAdminAddr = address(proxyAdmin);
 
-        vm.prank(proxyAdminAddr);
-        address impl = Proxy(payable(address(ethLockbox))).implementation();
+        address impl = EIP1967Helper.getImplementation(address(ethLockbox));
 
         address newProxy = address(new Proxy(proxyAdminAddr));
         IOptimismPortal[] memory portals = new IOptimismPortal[](_authorizePortal ? 1 : 0);
@@ -872,8 +871,7 @@ contract OptimismPortal2_migrateToSharedDisputeGame_Test is OptimismPortal2_Test
     function _deployAnchorStateRegistry(IETHLockbox _ethLockbox) internal returns (IAnchorStateRegistry registry_) {
         address proxyAdminAddr = address(proxyAdmin);
 
-        vm.prank(proxyAdminAddr);
-        address impl = Proxy(payable(address(anchorStateRegistry))).implementation();
+        address impl = EIP1967Helper.getImplementation(address(anchorStateRegistry));
 
         address newProxy = address(new Proxy(proxyAdminAddr));
         Proposal memory startingAnchorRoot =

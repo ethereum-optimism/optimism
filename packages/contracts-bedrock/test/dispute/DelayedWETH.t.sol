@@ -680,6 +680,11 @@ contract DelayedWETH_Withdraw_Test is DelayedWETH_TestInit {
 /// @title DelayedWETH_Recover_Test
 /// @notice Tests the `recover` function of the `DelayedWETH` contract.
 contract DelayedWETH_Recover_Test is DelayedWETH_TestInit {
+    /// @notice Mocks the owner of the ProxyAdmin that administers `delayedWeth`.
+    function _mockOwner(address _owner) internal {
+        vm.mockCall(address(delayedWeth.proxyAdmin()), abi.encodeCall(IProxyAdmin.owner, ()), abi.encode(_owner));
+    }
+
     /// @notice Tests that recovering WETH succeeds. Makes sure that doing so succeeds with any
     ///         amount of ETH in the contract and any amount of gas used in the fallback function
     ///         up to a maximum of 20,000,000 gas. Owner contract should never be using that much
@@ -693,8 +698,7 @@ contract DelayedWETH_Recover_Test is DelayedWETH_TestInit {
         // Set up the gas burner.
         DelayedWETH_FallbackGasUser_Harness gasUser = new DelayedWETH_FallbackGasUser_Harness(_fallbackGasUsage);
 
-        // Mock owner to return the gas user.
-        vm.mockCall(address(proxyAdmin), abi.encodeCall(IProxyAdmin.owner, ()), abi.encode(address(gasUser)));
+        _mockOwner(address(gasUser));
 
         // Give the contract some WETH to recover.
         vm.deal(address(delayedWeth), _amount);
@@ -731,8 +735,7 @@ contract DelayedWETH_Recover_Test is DelayedWETH_TestInit {
         _extra = bound(_extra, 1, type(uint128).max);
         uint256 wad = _balance + _extra;
 
-        // Mock owner to return alice.
-        vm.mockCall(address(proxyAdmin), abi.encodeCall(IProxyAdmin.owner, ()), abi.encode(alice));
+        _mockOwner(alice);
 
         // Give the contract some ETH to recover.
         vm.deal(address(delayedWeth), _balance);
@@ -757,8 +760,7 @@ contract DelayedWETH_Recover_Test is DelayedWETH_TestInit {
         _balance = bound(_balance, 1, type(uint128).max);
         _wad = bound(_wad, 0, _balance - 1);
 
-        // Mock owner to return alice.
-        vm.mockCall(address(proxyAdmin), abi.encodeCall(IProxyAdmin.owner, ()), abi.encode(alice));
+        _mockOwner(alice);
 
         // Give the contract some ETH to recover.
         vm.deal(address(delayedWeth), _balance);
@@ -780,8 +782,7 @@ contract DelayedWETH_Recover_Test is DelayedWETH_TestInit {
         // Set up the reverter.
         DelayedWETH_FallbackReverter_Harness reverter = new DelayedWETH_FallbackReverter_Harness();
 
-        // Mock owner to return the reverter.
-        vm.mockCall(address(proxyAdmin), abi.encodeCall(IProxyAdmin.owner, ()), abi.encode(address(reverter)));
+        _mockOwner(address(reverter));
 
         // Give the contract some WETH to recover.
         vm.deal(address(delayedWeth), 1 ether);

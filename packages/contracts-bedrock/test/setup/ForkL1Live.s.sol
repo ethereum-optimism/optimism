@@ -166,9 +166,14 @@ contract ForkL1Live is Deployer, StdAssertions, FeatureFlags {
         saveProxyAndImpl("L1StandardBridge", opToml, ".addresses.L1StandardBridgeProxy");
         saveProxyAndImplFromJson("L1ERC721Bridge", addressesJson, chainId, "L1ERC721BridgeProxy");
 
-        // Fault proof proxied contracts
-        saveProxyAndImplFromJson("AnchorStateRegistry", addressesJson, chainId, "AnchorStateRegistryProxy");
-        saveProxyAndImpl("DisputeGameFactory", opToml, ".addresses.DisputeGameFactoryProxy");
+        // Fault proof proxied contracts. OPCM.migrate moves a chain to the shared contracts of its
+        // interop set, which the registry may not list, so read them from the chain as the OPCM does.
+        saveProxyAndImpl(
+            "AnchorStateRegistry", address(IOptimismPortal2(payable(optimismPortal)).anchorStateRegistry())
+        );
+        saveProxyAndImpl(
+            "DisputeGameFactory", ISystemConfig(artifacts.mustGetAddress("SystemConfigProxy")).disputeGameFactory()
+        );
 
         // Fault proof non-proxied contracts
         artifacts.save(
@@ -445,17 +450,12 @@ contract ForkL1Live is Deployer, StdAssertions, FeatureFlags {
         artifacts.save("DelayedWETHImpl", EIP1967Helper.getImplementation(address(newDelayedWeth)));
     }
 
-    /// @notice Saves the proxy and implementation addresses for a contract name
+    /// @notice Saves the proxy and implementation addresses from a superchain config file.
     /// @param _contractName The name of the contract to save
     /// @param _tomlPath The path to the superchain config file
     /// @param _tomlKey The key in the superchain config file to get the proxy address
     function saveProxyAndImpl(string memory _contractName, string memory _tomlPath, string memory _tomlKey) internal {
-        address proxy = vm.parseTomlAddress(_tomlPath, _tomlKey);
-        artifacts.save(string.concat(_contractName, "Proxy"), proxy);
-
-        address impl = EIP1967Helper.getImplementation(proxy);
-        require(impl != address(0), "Upgrade: Implementation address is zero");
-        artifacts.save(string.concat(_contractName, "Impl"), impl);
+        saveProxyAndImpl(_contractName, vm.parseTomlAddress(_tomlPath, _tomlKey));
     }
 
     /// @notice Saves the proxy and implementation addresses from the extra addresses JSON file.
@@ -471,10 +471,16 @@ contract ForkL1Live is Deployer, StdAssertions, FeatureFlags {
     )
         internal
     {
-        address proxy = vm.parseJsonAddress(_json, string.concat("$.", _chainId, ".", _jsonKey));
-        artifacts.save(string.concat(_contractName, "Proxy"), proxy);
+        saveProxyAndImpl(_contractName, vm.parseJsonAddress(_json, string.concat("$.", _chainId, ".", _jsonKey)));
+    }
 
-        address impl = EIP1967Helper.getImplementation(proxy);
+    /// @notice Saves the proxy and implementation addresses for a contract name
+    /// @param _contractName The name of the contract to save
+    /// @param _proxy The proxy address
+    function saveProxyAndImpl(string memory _contractName, address _proxy) internal {
+        artifacts.save(string.concat(_contractName, "Proxy"), _proxy);
+
+        address impl = EIP1967Helper.getImplementation(_proxy);
         require(impl != address(0), "Upgrade: Implementation address is zero");
         artifacts.save(string.concat(_contractName, "Impl"), impl);
     }

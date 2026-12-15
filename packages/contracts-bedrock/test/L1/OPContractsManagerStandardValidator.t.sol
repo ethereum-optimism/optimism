@@ -2080,7 +2080,8 @@ contract OPContractsManagerStandardValidator_SuperPermissionedDisputeGame_Test i
         vm.mockCall(
             badASR, abi.encodeCall(IAnchorStateRegistry.ethLockbox, ()), abi.encode(expectedETHLockboxFor(sysCfg))
         );
-        vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
+        IProxyAdmin sharedProxyAdmin = IProxyAdminOwnedBase(address(dgf)).proxyAdmin();
+        vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(sharedProxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
         vm.mockCall(
             badASR,
