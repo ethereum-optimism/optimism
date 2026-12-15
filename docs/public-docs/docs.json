@@ -4564,6 +4564,7 @@
                 "pages": [
                   "ko/op-stack/features/subblocks",
                   "ko/op-stack/features/sdm",
+                  "ko/op-stack/features/per-chain-withdrawal-delays",
                   "ko/op-stack/features/custom-gas-token",
                   "ko/op-stack/features/bridged-usdc-standard",
                   "ko/op-stack/features/span-batches",

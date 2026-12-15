@@ -114,6 +114,8 @@ BLS12-381 precompile의 [최대 입력 크기](https://specs.optimism.io/protoco
 * OP Mainnet과 Unichain에서는 공유 `AnchorStateRegistry`와 `DelayedWETH`가 두 체인에 대해 하나의 최종성 지연과 하나의 본드 출금 지연을 보유합니다. 각 체인의 `OptimismPortal2`는 자체 증명 성숙 지연을 유지합니다.
 * 증명 성숙 지연을 줄인다고 해서 모든 출금이 빨라지는 것은 아닙니다. 출금은 분쟁 게임이 resolve되고 최종성 지연이 지날 때까지도 기다려야 합니다.
 
+지연 시간이 무엇을 방어하는지와 지연 시간을 줄일 때의 위험은 [빠른 출금](/ko/op-stack/features/per-chain-withdrawal-delays)을 참조하십시오.
+
 ### 기타 컨트랙트 변경 사항 {#other-contract-changes}
 
 * `L2ERC721Bridge`가 과거의 모든 `OptimismMintableERC721` 인터페이스 ID를 허용합니다. 이전에 실패했던 구형 L2 NFT 토큰으로의 입금(디파짓)을 이제 재생(replay)할 수 있습니다.

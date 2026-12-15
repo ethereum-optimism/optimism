@@ -1,0 +1,119 @@
+---
+title: "빠른 출금"
+description: "체인이 출금 지연 시간을 줄이는 방법과 그에 따르는 보안 위험을 이해합니다."
+diataxis: explanation
+---
+
+import { OpEnterpriseFeature } from "/ko/snippets/op-enterprise-feature.mdx"
+
+<Warning>
+  이 기능은 Upgrade 22와 함께 제공됩니다.
+  거버넌스가 업그레이드를 승인하고 해당 Mainnet 실행이 완료되기 전까지는 작동하지 않습니다.
+  [Upgrade 22 공지](/ko/notices/upgrade-22#per-chain-withdrawal-delays)를 참조하십시오.
+</Warning>
+
+Upgrade 22 이전에는 모든 표준 OP Stack 체인이 L1에서 출금을 최종 확정하기 전에 동일한 고정 시간을 기다렸습니다.
+이 대기 시간을 구성하는 지연 값은 공유 컨트랙트 구현에 상수로 정의되어 있었습니다.
+Upgrade 22는 [`op-contracts/v10.0.0`](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts%2Fv10.0.0)을 프로덕션에 적용하며, 이 릴리스가 바로 이 기능을 가능하게 합니다. 이 릴리스는 지연 값을 각 체인의 자체 컨트랙트로 옮깁니다.
+그러면 체인은 구현에 고정된 범위 내에서 자체 지연 시간을 설정할 수 있습니다.
+모든 지연 시간을 낮추면 출금이 Ethereum으로 더 빠르게 이동할 수 있습니다.
+
+업그레이드 자체는 어떤 지연 시간도 줄이지 않습니다.
+업그레이드는 각 체인의 현재 값을 변경 없이 새 컨트랙트로 이전합니다.
+지연 시간을 줄이는 것은 체인의 L1 ProxyAdmin 소유자가 별도로 의도를 갖고 수행하는 작업입니다.
+
+## 체인의 지연 시간을 줄이기 전에 {#before-you-shorten-a-chain’s-delays}
+
+<Warning>
+  출금 지연 시간은 잘못된 출금이 최종 확정되기 전에 체인이 이를 포착하고 막을 수 있는 시간입니다.
+  지연 시간을 줄이면 이 시간이 최소 12시간까지 짧아질 수 있습니다.
+  체인 운영자는 [OP Enterprise 보안 모니터링](#op-enterprise-security-monitoring)을 갖추지 않은 상태에서 체인의 지연 시간을 줄여서는 안 됩니다.
+</Warning>
+
+컨트랙트는 모든 잘못된 출금을 거부하도록 설계되어 있습니다.
+출금 지연 시간은 이 설계가 실패하는 경우, 예를 들어 컨트랙트 버그나 잘못된 분쟁 게임(dispute game)이 유효한 것으로 resolve되는 경우를 위해 존재합니다.
+지연 시간 동안 모니터링은 문제를 발견할 시간을 확보하고, Guardian은 출금을 일시 중지하고 해당 게임을 블랙리스트에 올리거나 retire할 시간을 확보합니다.
+잘못된 출금이 일단 최종 확정되면 그 출금으로 빠져나간 자금은 회수할 수 없습니다.
+
+모든 지연 시간이 하한값이면 출금은 증명된 후 1일, 분쟁 게임이 resolve된 후 최소 12시간 만에 최종 확정될 수 있습니다.
+게임이 resolve될 때에야 문제가 드러난다면, 하루 중 어느 시간이든 그 문제를 감지하고 막을 수 있는 시간은 12시간뿐입니다.
+또한 지연 시간을 줄이는 것은 분쟁 게임이 빠르고 예측 가능하게 resolve될 때에만 의미가 있습니다.
+[지연 시간이 출금 대기 시간을 결정하는 방식](#how-the-delays-set-a-withdrawals-wait)을 참조하십시오.
+
+체인이 [OP Enterprise 보안 모니터링](#op-enterprise-security-monitoring)과 함께 운영되지 않는다면 체인의 표준 지연 시간을 유지하십시오.
+OP Enterprise 보안 모니터링 없이 지연 시간을 줄이는 체인은 그 위험을 스스로 부담하며, 이에 상응하는 자체 보안 분석, 모니터링, 사고 대응 체계를 갖추어야 합니다.
+
+## OP Enterprise 보안 모니터링 {#op-enterprise-security-monitoring}
+
+<OpEnterpriseFeature availability="offered" />
+
+OP Labs는 지연 시간 단축을 위한 컨트랙트 변경, 모니터링, 사고 대응 프로세스에 대해 광범위한 장애 모드 분석과 위협 모델링을 수행했습니다.
+이 작업을 바탕으로 OP Labs는 OP Enterprise를 통해 더 짧은 출금 지연 시간을 확신을 갖고 제공할 수 있습니다.
+체인의 지연 시간을 줄이는 OP Enterprise 고객은 OP Enterprise의 일부로 [OP Enterprise 보안 모니터링](/ko/chain-operators/tools/chain-monitoring#op-enterprise-security-monitoring)을 받습니다.
+
+체인의 출금 지연 시간 단축을 검토하고 있다면, 무엇이든 변경하기 전에 [Optimism에 문의](https://optimism.io/op-enterprise?utm_source=docs&utm_medium=docs&utm_campaign=op-enterprise)하십시오.
+
+## 세 가지 지연 {#the-three-delays}
+
+| 지연 | 컨트랙트 | 보류 대상 | 하한 | 상한 |
+| --- | --- | --- | --- | --- |
+| 증명 성숙 지연(proof maturity delay) | `OptimismPortal2` | 출금 최종 확정. 출금이 증명된 시점부터 계산 | 1일 | 7일 |
+| 분쟁 게임 최종성 지연(dispute game finality delay) | `AnchorStateRegistry` | resolve된 분쟁 게임을 최종으로 취급하는 것. 게임이 resolve된 시점부터 계산 | 12시간 | 3.5일 |
+| 본드 출금 지연(bond withdrawal delay) | `DelayedWETH` | 분쟁 게임 본드 출금. 본드가 잠금 해제된 시점부터 계산 | 12시간 | 7일 |
+
+증명 성숙 지연과 최종성 지연의 상한은 Upgrade 22 이전의 표준 값이므로, 이 지연 시간들은 기존보다 길게 설정할 수 없습니다.
+하한은 모든 최솟값을 사용하는 체인도 1일의 출금 시간을 유지하도록 정해졌습니다.
+이 범위는 컨트랙트 구현의 immutable 값입니다.
+범위를 변경하려면 새 구현을 배포해야 하며, 거버넌스의 관리를 받는 체인의 경우 거버넌스가 승인한 업그레이드가 필요합니다.
+
+[구성 가능성 명세](https://specs.optimism.io/protocol/configurability.html)는 이 범위를 각 파라미터의 표준 값으로 명시합니다.
+
+## 지연 시간이 출금 대기 시간을 결정하는 방식 {#how-the-delays-set-a-withdrawals-wait}
+
+분쟁 게임을 기준으로 증명된 출금은 다른 검사와 함께 다음 조건이 모두 충족될 때에만 최종 확정될 수 있습니다.
+
+* 출금이 증명된 이후 증명 성숙 지연이 지났습니다.
+* 분쟁 게임이 제안(proposal)에 유리하게 resolve되었고, resolve된 이후 분쟁 게임 최종성 지연이 지났습니다.
+* 게임이 생성될 당시 respected game type이었고, Guardian이 해당 게임을 블랙리스트에 올리거나 retire하지 않았습니다.
+* 출금이 일시 중지되지 않았습니다.
+
+증명 성숙 지연을 줄인다고 해서 모든 출금이 빨라지는 것은 아닙니다.
+출금은 분쟁 게임이 resolve될 때까지, 그리고 그 이후 최종성 지연이 지날 때까지도 기다려야 합니다.
+게임이 resolve되는 데 걸리는 시간은 이 지연 값이 아니라 게임 유형에 따라 달라집니다.
+
+지연 시간 단축은 게임이 고정된 짧은 일정에 따라 resolve되는 체인, 즉 permissioned 체인과 [ZK 분쟁 게임](/ko/op-stack/zk-proofs/zk-dispute-game)을 사용하는 체인을 위한 것입니다.
+permissionless 결함 분쟁 게임(fault dispute game)을 사용하는 체인은 게임 시계와 최종성 지연의 합이 계속 7일이 되도록 최종성 지연을 3.5일로 유지해야 합니다.
+
+본드 출금 지연은 사용자 출금에 영향을 주지 않습니다.
+대신 분쟁 게임 본드를 보호합니다. 이 지연은 게임이 본드를 잘못된 당사자에게 지급한 경우 L1 ProxyAdmin 소유자가 `DelayedWETH`에서 본드를 회수할 수 있는 시간입니다.
+그동안 Guardian의 일시 중지도 본드 출금을 차단합니다.
+
+## 체인이 지연 시간을 변경하는 방법 {#how-a-chain-changes-its-delays}
+
+체인의 L1 ProxyAdmin 소유자만 지연 시간을 변경할 수 있습니다.
+각 컨트랙트에는 자체 setter가 있으며, setter는 범위를 벗어난 값을 거부합니다.
+
+| 지연 | Setter | 이벤트 |
+| --- | --- | --- |
+| 증명 성숙 지연 | `OptimismPortal2.setProofMaturityDelaySeconds` | `ProofMaturityDelaySecondsSet` |
+| 분쟁 게임 최종성 지연 | `AnchorStateRegistry.setDisputeGameFinalityDelaySeconds` | `DisputeGameFinalityDelaySecondsSet` |
+| 본드 출금 지연 | `DelayedWETH.setDelay` | `DelaySet` |
+
+새 값은 이미 진행 중인 모든 항목에 즉시 적용됩니다.
+증명 성숙 지연을 낮추면 변경 이전에 증명된 출금에도 적용됩니다.
+최종성 지연을 낮추면 변경 이전에 resolve된 게임에도 적용됩니다.
+본드 출금 지연을 낮추면 변경 이전에 잠금 해제된 본드에도 적용됩니다.
+따라서 지연 시간을 낮추면 변경이 반영되는 즉시 대기 중인 출금이 최종 확정 가능한 상태가 될 수 있습니다.
+
+interop set에 속한 체인들은 하나의 `AnchorStateRegistry`와 하나의 `DelayedWETH`를 공유하므로, 하나의 최종성 지연과 하나의 본드 출금 지연을 공유합니다.
+각 체인의 `OptimismPortal2`는 자체 증명 성숙 지연을 유지합니다.
+interop set의 모든 체인에서 증명 성숙 지연을 동일하게 유지하십시오. set에 풀링된 ETH는 증명 성숙 지연이 가장 짧은 체인을 통해 빠져나갈 수 있습니다.
+
+`OPContractsManagerStandardValidator`는 범위 내의 모든 값을 허용합니다.
+
+## 다음 단계 {#next-steps}
+
+* 업그레이드가 실행될 때 무엇이 변경되는지는 [Upgrade 22 공지](/ko/notices/upgrade-22#per-chain-withdrawal-delays)를 읽어 보십시오.
+* OP Stack 체인에서 사용할 수 있는 모니터링 도구는 [체인 모니터링 옵션](/ko/chain-operators/tools/chain-monitoring)을 참조하십시오.
+* Guardian의 안전장치가 작동하는 방식은 [결함 증명 보안](/ko/op-stack/fault-proofs/fp-security)을 참조하십시오.
+* 각 지연의 표준 범위는 [구성 가능성 명세](https://specs.optimism.io/protocol/configurability.html)를 참조하십시오.
