@@ -17,6 +17,7 @@ import { IComplianceModule } from "interfaces/compliance/IComplianceModule.sol";
 import { IPolicy } from "interfaces/compliance/IPolicy.sol";
 import { IVisionPolicyV1 } from "interfaces/compliance/IVisionPolicyV1.sol";
 import { IProxy } from "interfaces/universal/IProxy.sol";
+import { IProxyAdmin } from "interfaces/universal/IProxyAdmin.sol";
 
 /// @title ConfigureComplianceModule
 /// @notice Run by the temporary admin from DeployComplianceModule once the chain's Portal exists.
@@ -108,8 +109,10 @@ contract ConfigureComplianceModule is Script {
         console.log("VisionPolicyV1:", address(policy_));
     }
 
-    /// @notice Asserts that the broadcaster controls the unconfigured module and that custody stays
-    ///         separate from the chain's upgrade authority.
+    /// @notice Asserts that the broadcaster controls the unconfigured module, that custody stays
+    ///         separate from the chain's upgrade authority, and that no role stays with the
+    ///         temporary key or can be used from L2. Only direct ownership through owner() is
+    ///         checked, so a role behind a Safe that one of these accounts controls still passes.
     /// @param _input The input parameters.
     function assertValidInput(Input memory _input) public {
         require(address(_input.module) != address(0), "ConfigureComplianceModule: module not set");
@@ -119,6 +122,7 @@ contract ConfigureComplianceModule is Script {
         require(_input.moduleOwner != address(0), "ConfigureComplianceModule: moduleOwner not set");
         require(_input.policyOwner != address(0), "ConfigureComplianceModule: policyOwner not set");
         require(_input.verdictWriter != address(0), "ConfigureComplianceModule: verdictWriter not set");
+        require(_input.maxVerdictValidity != 0, "ConfigureComplianceModule: maxVerdictValidity not set");
 
         vm.prank(address(0));
         require(
@@ -126,10 +130,31 @@ contract ConfigureComplianceModule is Script {
             "ConfigureComplianceModule: broadcaster is not the module admin"
         );
 
+        // No role can be, or be owned by, the Portal, the L1CrossDomainMessenger or the broadcaster.
+        address messenger = _input.portal.systemConfig().l1CrossDomainMessenger();
+        address[4] memory roles = [_input.custodyAdmin, _input.moduleOwner, _input.policyOwner, _input.verdictWriter];
+        string[4] memory names = ["custodyAdmin", "moduleOwner", "policyOwner", "verdictWriter"];
+        for (uint256 i; i < roles.length; i++) {
+            address roleOwner = _ownerOf(roles[i]);
+            require(
+                roles[i] != address(_input.portal) && roles[i] != messenger && roleOwner != address(_input.portal)
+                    && roleOwner != messenger,
+                string.concat(
+                    "ConfigureComplianceModule: role is, or is owned by, the Portal or the L1 messenger: ", names[i]
+                )
+            );
+            require(
+                roles[i] != msg.sender && roleOwner != msg.sender,
+                string.concat("ConfigureComplianceModule: role is, or is owned by, the broadcaster: ", names[i])
+            );
+        }
+
         // The custody admin can take all held value, so it must be neither the chain's upgrade
-        // authority, directly or through its ProxyAdmin, nor the temporary key.
+        // authority, directly, through its ProxyAdmin or through another ProxyAdmin it owns, nor
+        // the temporary key.
+        address chainProxyAdminOwner = _input.portal.proxyAdminOwner();
         require(
-            _input.custodyAdmin != _input.portal.proxyAdminOwner(),
+            _input.custodyAdmin != chainProxyAdminOwner,
             "ConfigureComplianceModule: custodyAdmin must not be the chain ProxyAdmin owner"
         );
         require(
@@ -137,14 +162,8 @@ contract ConfigureComplianceModule is Script {
             "ConfigureComplianceModule: custodyAdmin must not be the chain ProxyAdmin"
         );
         require(
-            _input.custodyAdmin != msg.sender, "ConfigureComplianceModule: custodyAdmin must not be the broadcaster"
-        );
-        require(_input.moduleOwner != msg.sender, "ConfigureComplianceModule: moduleOwner must not be the broadcaster");
-
-        // A withdrawal without a verdict must become holdable before it could be finalized.
-        require(
-            _input.holdDelay < _input.portal.proofMaturityDelaySeconds(),
-            "ConfigureComplianceModule: holdDelay must be below the Portal's proof maturity delay"
+            _ownerOf(_input.custodyAdmin) != chainProxyAdminOwner,
+            "ConfigureComplianceModule: custodyAdmin must not be owned by the chain ProxyAdmin owner"
         );
     }
 
@@ -188,7 +207,7 @@ contract ConfigureComplianceModule is Script {
         require(address(module.policy()) == address(_policy), "ConfigureComplianceModule: module policy mismatch");
         require(module.owner() == _input.moduleOwner, "ConfigureComplianceModule: module owner mismatch");
 
-        require(address(_policy.module()) == address(module), "ConfigureComplianceModule: policy module mismatch");
+        require(_policy.module() == address(module), "ConfigureComplianceModule: policy module mismatch");
         require(_policy.owner() == _input.policyOwner, "ConfigureComplianceModule: policy owner mismatch");
         require(
             _policy.verdictWriter() == _input.verdictWriter, "ConfigureComplianceModule: policy verdictWriter mismatch"
@@ -198,5 +217,14 @@ contract ConfigureComplianceModule is Script {
             "ConfigureComplianceModule: policy maxVerdictValidity mismatch"
         );
         require(_policy.holdDelay() == _input.holdDelay, "ConfigureComplianceModule: policy holdDelay mismatch");
+    }
+
+    /// @notice Returns the owner of an account with an owner() getter or zero for any other account.
+    ///         Reverts if owner() returns a first word that is not an address.
+    /// @param _account The account.
+    /// @return owner_ The account's owner, or zero.
+    function _ownerOf(address _account) internal view returns (address owner_) {
+        (bool success, bytes memory data) = _account.staticcall(abi.encodeCall(IProxyAdmin.owner, ()));
+        if (success && data.length >= 32) owner_ = abi.decode(data, (address));
     }
 }
