@@ -24,10 +24,10 @@ use op_alloy_network::Optimism;
 use op_alloy_provider::ext::engine::OpEngineApi;
 use serde_json::{Value, from_reader, from_value};
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{Read, Write},
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -289,7 +289,7 @@ impl NodeCommand {
                             "Engine API JWT secret differs from the one specified by --l2.jwt-secret/--l2.jwt-secret-encoded"
                         );
                         error!(
-                            "Ensure that the JWT secret file specified is correct (by default it is `jwt.hex` in the current directory)"
+                            "Ensure that the JWT secret file specified is correct (by default it is `{DEFAULT_L2_JWT_SECRET_FILE}` in the current directory)"
                         );
                         return Err(JwtValidationError::InvalidSignature.into());
                     }
@@ -492,45 +492,80 @@ impl NodeCommand {
         }
     }
 
-    /// Returns the L2 JWT secret for the engine API
-    /// using the provided [`PathBuf`]. If the file is not found,
-    /// it will return the default JWT secret.
+    /// Returns the L2 JWT secret for the engine API.
+    ///
+    /// The secret comes from the file passed with `--l2.jwt-secret`, else from the value passed
+    /// with `--l2.jwt-secret-encoded`, else from the `l2_jwt.hex` file in the current
+    /// directory (see [`Self::default_jwt_secret`]). A `--l2.jwt-secret` file that cannot be read
+    /// or parsed is an error: the node does not fall back to another secret, which the execution
+    /// client would reject.
     pub fn l2_jwt_secret(&self) -> anyhow::Result<JwtSecret> {
-        if let Some(path) = &self.l2_client_args.l2_engine_jwt_secret &&
-            let Ok(secret) = std::fs::read_to_string(path)
-        {
-            return JwtSecret::from_hex(secret)
-                .map_err(|e| anyhow::anyhow!("Failed to parse JWT secret: {e}"));
+        if let Some(path) = &self.l2_client_args.l2_engine_jwt_secret {
+            return read_jwt_secret(path);
         }
 
         if let Some(secret) = &self.l2_client_args.l2_engine_jwt_encoded {
             return Ok(*secret);
         }
 
-        Self::default_jwt_secret("l2_jwt.hex")
+        Self::default_jwt_secret(DEFAULT_L2_JWT_SECRET_FILE)
     }
 
-    /// Uses the current directory to attempt to read
-    /// the JWT secret from a file named `file_name`.
-    /// If the file is not found, it will create a new random JWT secret and write it to the file.
+    /// Reads the JWT secret from the file named `file_name` in the current directory.
+    ///
+    /// If the file does not exist, generates a random JWT secret and writes it to a new file that
+    /// only its owner can read and write. Any other error reading the file, or a file that does
+    /// not hold a valid secret, is returned rather than replaced with a new secret.
     pub fn default_jwt_secret(file_name: &str) -> anyhow::Result<JwtSecret> {
         let cur_dir = std::env::current_dir()
             .map_err(|e| anyhow::anyhow!("Failed to get current directory: {e}"))?;
-        std::fs::read_to_string(cur_dir.join(file_name)).map_or_else(
-            |_| {
-                let secret = JwtSecret::random();
+        load_or_create_jwt_secret(&cur_dir.join(file_name))
+    }
+}
 
-                if let Ok(mut file) = File::create(file_name) &&
-                    let Err(e) = file
-                        .write_all(alloy_primitives::hex::encode(secret.as_bytes()).as_bytes())
-                {
-                    return Err(anyhow::anyhow!("Failed to write JWT secret to file: {e}"));
-                }
+/// The file in the current directory that holds the L2 JWT secret when neither `--l2.jwt-secret`
+/// nor `--l2.jwt-secret-encoded` is set.
+const DEFAULT_L2_JWT_SECRET_FILE: &str = "l2_jwt.hex";
 
-                Ok(secret)
-            },
-            |content| Ok(JwtSecret::from_hex(content)?),
-        )
+/// Reads a hex-encoded JWT secret from the file at `path`.
+fn read_jwt_secret(path: &Path) -> anyhow::Result<JwtSecret> {
+    let contents = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("Failed to read JWT secret file {path:?}: {e}"))?;
+    parse_jwt_secret(path, &contents)
+}
+
+/// Parses the hex-encoded JWT secret read from the file at `path`.
+fn parse_jwt_secret(path: &Path, contents: &str) -> anyhow::Result<JwtSecret> {
+    JwtSecret::from_hex(contents)
+        .map_err(|e| anyhow::anyhow!("Failed to parse JWT secret file {path:?}: {e}"))
+}
+
+/// Reads the JWT secret from the file at `path`, or, if there is no such file, generates a random
+/// secret and writes it to a new file at `path` that only its owner can read and write.
+fn load_or_create_jwt_secret(path: &Path) -> anyhow::Result<JwtSecret> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => parse_jwt_secret(path, &contents),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let secret = JwtSecret::random();
+
+            let mut options = OpenOptions::new();
+            // `create_new` fails rather than overwriting a file created after the read above.
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(path)
+                .map_err(|e| anyhow::anyhow!("Failed to create JWT secret file {path:?}: {e}"))?;
+            file.write_all(alloy_primitives::hex::encode(secret.as_bytes()).as_bytes())
+                .map_err(|e| anyhow::anyhow!("Failed to write JWT secret file {path:?}: {e}"))?;
+
+            info!(target: "rollup_node", path = %path.display(), "Generated a new JWT secret");
+            Ok(secret)
+        }
+        Err(e) => Err(anyhow::anyhow!("Failed to read JWT secret file {path:?}: {e}")),
     }
 }
 
@@ -592,5 +627,106 @@ mod tests {
         // Timers round up to the next millisecond.
         let waited = started.elapsed();
         assert!(waited >= deadline && waited <= deadline + Duration::from_millis(1), "{waited:?}");
+    }
+
+    const JWT_HEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn command_with_jwt_args(jwt_args: &[&str]) -> NodeCommand {
+        let mut args =
+            vec!["node", "--l1=http://localhost:8545", "--l1.beacon=http://localhost:5052"];
+        args.push("--l2=http://localhost:8551");
+        args.extend_from_slice(jwt_args);
+        NodeCommand::parse_from(args)
+    }
+
+    #[test]
+    fn l2_jwt_secret_reads_the_configured_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jwt.hex");
+        std::fs::write(&path, format!("0x{JWT_HEX}\n")).unwrap();
+
+        let command = command_with_jwt_args(&[&format!("--l2.jwt-secret={}", path.display())]);
+
+        assert_eq!(command.l2_jwt_secret().unwrap(), JwtSecret::from_hex(JWT_HEX).unwrap());
+    }
+
+    #[test]
+    fn l2_jwt_secret_fails_when_the_configured_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.hex");
+
+        // The encoded secret must not stand in for the file the operator pointed at.
+        let command = command_with_jwt_args(&[
+            &format!("--l2.jwt-secret={}", path.display()),
+            &format!("--l2.jwt-secret-encoded={JWT_HEX}"),
+        ]);
+
+        let error = command.l2_jwt_secret().unwrap_err().to_string();
+        assert!(error.contains("Failed to read JWT secret file"), "{error}");
+        assert!(error.contains("missing.hex"), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn l2_jwt_secret_fails_when_the_configured_file_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jwt.hex");
+        std::fs::write(&path, "not a secret").unwrap();
+
+        let command = command_with_jwt_args(&[&format!("--l2.jwt-secret={}", path.display())]);
+
+        let error = command.l2_jwt_secret().unwrap_err().to_string();
+        assert!(error.contains("Failed to parse JWT secret file"), "{error}");
+    }
+
+    #[test]
+    fn l2_jwt_secret_uses_the_encoded_secret_without_a_file() {
+        let command = command_with_jwt_args(&[&format!("--l2.jwt-secret-encoded={JWT_HEX}")]);
+
+        assert_eq!(command.l2_jwt_secret().unwrap(), JwtSecret::from_hex(JWT_HEX).unwrap());
+    }
+
+    #[test]
+    fn load_or_create_jwt_secret_creates_a_missing_file_and_then_reuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DEFAULT_L2_JWT_SECRET_FILE);
+
+        let created = load_or_create_jwt_secret(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            alloy_primitives::hex::encode(created.as_bytes())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        }
+
+        assert_eq!(load_or_create_jwt_secret(&path).unwrap(), created);
+    }
+
+    #[test]
+    fn load_or_create_jwt_secret_keeps_an_invalid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DEFAULT_L2_JWT_SECRET_FILE);
+        std::fs::write(&path, "not a secret").unwrap();
+
+        let error = load_or_create_jwt_secret(&path).unwrap_err().to_string();
+
+        assert!(error.contains("Failed to parse JWT secret file"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a secret");
+    }
+
+    #[test]
+    fn load_or_create_jwt_secret_fails_when_the_file_cannot_be_read() {
+        // A directory exists at the path, so reading it fails with an error other than
+        // "not found", and no secret is generated in its place.
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = load_or_create_jwt_secret(dir.path()).unwrap_err().to_string();
+
+        assert!(error.contains("Failed to read JWT secret file"), "{error}");
+        assert!(dir.path().is_dir());
     }
 }
