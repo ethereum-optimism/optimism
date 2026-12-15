@@ -15,7 +15,7 @@
 /.cursor/rules/solidity-styles.mdc       @ethereum-optimism/contract-reviewers
 
 # Security docs
-/docs/security-reviews @ethereum-optimism/evm-safety
+/docs/security-reviews @ethereum-optimism/protocol
 
 # Public developer documentation
 /docs/public-docs/  @ethereum-optimism/solutions @ethereum-optimism/monorepo-reviewers
