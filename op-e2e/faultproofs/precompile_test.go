@@ -102,7 +102,7 @@ func TestDisputePrecompile(t *testing.T) {
 	}
 	RunTestsAcrossVmTypes(t, tests, func(t *testing.T, allocType e2e_config.AllocType, test proofs.PrecompileTestFixture) {
 		if !test.Accelerated {
-			t.Skipf("%v is not accelerated so no preimgae to upload", test.Name)
+			t.Skipf("%v is not accelerated so no preimage to upload", test.Name)
 		}
 		ctx := context.Background()
 		sys, _ := StartFaultDisputeSystem(t, WithLatestFork(), WithAllocType(allocType))

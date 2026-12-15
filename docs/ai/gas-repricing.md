@@ -127,7 +127,7 @@ op-node and kona must agree on each item in this section.
 
 | Location | Chain | Kind | Risk |
 |---|---|---|---|
-| Accelerated precompiles (`rust/kona/bin/client/src/fpvm_evm/precompiles/`) | Both | Copied schedule | Some L2 charges are local constants, for example ECRECOVER 3000 and KZG point evaluation 50000. The L1 oracle gas values are also fixed. Examples are KZG 89363, bn254 pairing 34103 for each pair, and BLS12-381 G1 and G2 add 643 and 765. A repricing on either chain causes a mismatch. |
+| Accelerated precompiles (`rust/kona/bin/client/src/fpvm_evm/precompiles/`) | Both | Copied schedule | Some L2 charges are local constants, for example KZG point evaluation 50000. The L1 oracle gas values are also fixed. Examples are KZG 89363, bn254 pairing 34103 for each pair, and BLS12-381 G1 and G2 add 643 and 765. A repricing on either chain causes a mismatch. |
 | BLS12-381 MSM, pairing, and map precompiles in the same directory | L1 | Copied schedule | The L1 oracle gas is the L2 required gas. `PreimageOracle` forwards all remaining gas, so the L1 call can succeed when L1 costs more. The host runs with exactly the required gas and returns a failure. The trace and the oracle then disagree. |
 | Precompile input limits in the same directory | L2 | Limit bound | The limits copy `rust/op-revm/src/precompiles.rs`. Both places must change together. |
 | Precompile set selection (`rust/kona/bin/client/src/fpvm_evm/precompiles/provider.rs`) | L2 | Copied schedule | A new L2 precompile price needs a new accelerated variant here. |

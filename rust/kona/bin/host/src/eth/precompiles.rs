@@ -6,6 +6,7 @@ use revm::precompile::{self, Precompile};
 
 /// List of precompiles that are accelerated by the host program.
 pub(crate) const ACCELERATED_PRECOMPILES: &[Precompile] = &[
+    // Only older kona-client prestates request ecRecover.
     precompile::secp256k1::ECRECOVER,          // ecRecover
     precompile::bn254::pair::ISTANBUL,         // ecPairing
     precompile::bls12_381::g1_add::PRECOMPILE, // BLS12-381 G1 Point Addition
