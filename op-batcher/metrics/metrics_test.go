@@ -51,3 +51,17 @@ func TestThrottleMetrics(t *testing.T) {
 	})
 	require.Equal(t, 37.4, record.Gauge.GetValue())
 }
+
+func TestBatcherConfigMetrics(t *testing.T) {
+	metrics := NewMetrics("test")
+	metrics.RecordBatcherConfig(150, 10)
+
+	c := metricstest.NewMetricChecker(t, metrics.Registry())
+	prefix := "op_batcher_test_"
+
+	record := c.FindByName(prefix + "max_channel_duration_l1_blocks").FindByLabels(map[string]string{})
+	require.Equal(t, 150.0, record.Gauge.GetValue())
+
+	record = c.FindByName(prefix + "num_confirmations").FindByLabels(map[string]string{})
+	require.Equal(t, 10.0, record.Gauge.GetValue())
+}

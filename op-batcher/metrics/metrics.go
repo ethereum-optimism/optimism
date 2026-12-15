@@ -23,6 +23,7 @@ const Namespace = "op_batcher"
 type Metricer interface {
 	RecordInfo(version string)
 	RecordUp()
+	RecordBatcherConfig(maxChannelDuration, numConfirmations uint64)
 
 	// Records all L1 and L2 block events
 	opmetrics.RefMetricer
@@ -78,6 +79,9 @@ type Metrics struct {
 
 	info prometheus.GaugeVec
 	up   prometheus.Gauge
+
+	maxChannelDuration prometheus.Gauge
+	numConfirmations   prometheus.Gauge
 
 	// label by opened, closed, fully_submitted, timed_out
 	channelEvs opmetrics.EventVec
@@ -154,6 +158,17 @@ func NewMetrics(procName string) *Metrics {
 			Namespace: ns,
 			Name:      "up",
 			Help:      "1 if the op-batcher has finished starting up",
+		}),
+
+		maxChannelDuration: factory.NewGauge(prometheus.GaugeOpts{
+			Namespace: ns,
+			Name:      "max_channel_duration_l1_blocks",
+			Help:      "Configured maximum channel duration in L1 blocks (0 = duration checks disabled). Batcher txs are at most max_channel_duration_l1_blocks + num_confirmations L1 blocks apart.",
+		}),
+		numConfirmations: factory.NewGauge(prometheus.GaugeOpts{
+			Namespace: ns,
+			Name:      "num_confirmations",
+			Help:      "Configured number of L1 confirmations the batcher waits for after a batcher tx before it starts a new channel.",
 		}),
 
 		channelEvs: opmetrics.NewEventVec(factory, ns, "", "channel", "Channel", []string{"stage"}),
@@ -331,6 +346,13 @@ func (m *Metrics) RecordInfo(version string) {
 // RecordUp sets the up metric to 1.
 func (m *Metrics) RecordUp() {
 	m.up.Set(1)
+}
+
+// RecordBatcherConfig records the configuration values that bound how far apart
+// batcher transactions can be, so that monitoring can derive a per-chain threshold.
+func (m *Metrics) RecordBatcherConfig(maxChannelDuration, numConfirmations uint64) {
+	m.maxChannelDuration.Set(float64(maxChannelDuration))
+	m.numConfirmations.Set(float64(numConfirmations))
 }
 
 const (
