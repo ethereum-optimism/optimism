@@ -23,12 +23,38 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  private-sources:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ethereum-optimism/optimism-private/.github/workflows/private-sources.yaml@develop
+
   build-images:
+    if: ${{ !cancelled() }}
+    needs: private-sources
     permissions:
       contents: read
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: ethereum-optimism/factory/.github/workflows/build-images.yaml@c1c1f03cc3d9b9b55274b52488301d4450f4c4ad
+    uses: ethereum-optimism/factory/.github/workflows/build-images.yaml@a0b21dbed5bffb7d179773cd91929cc8339e1737
     with:
       registry: ${{ vars.IMAGES_REGISTRY }}
+      source_artifact: ${{ needs.private-sources.result == 'success' && needs.private-sources.outputs.artifact || '' }}
+      source_artifact_sha256: ${{ needs.private-sources.result == 'success' && needs.private-sources.outputs.sha256 || '' }}
+
+  cleanup:
+    needs: [private-sources, build-images]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Delete private sources artifact
+        run: |
+          ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name == "private-sources") | .id')"
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
