@@ -25,8 +25,8 @@ import { ISemver } from "interfaces/universal/ISemver.sol";
 ///         Any failed call reverts the entire batch while clearAndCompleteBatch skips failed items.
 contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @notice Semantic version.
-    /// @custom:semver 1.2.0
-    string public constant version = "1.2.0";
+    /// @custom:semver 1.3.0
+    string public constant version = "1.3.0";
 
     /// @notice The highest value of maxVerdictValidity.
     uint64 internal constant MAX_VERDICT_VALIDITY_CAP = 5 days;
@@ -260,7 +260,7 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @param _item      The deposit as the module emitted it in Held.
     /// @param _expiresAt The expiry timestamp, in seconds.
     function clearAndCompleteDeposit(BridgeHookTypes.Item calldata _item, uint64 _expiresAt) external {
-        _recordVerdict(BridgeHookHashing.hashItem(_item), _expiresAt);
+        _recordVerdict(BridgeHookHashing.hashCalldataItem(_item), _expiresAt);
         MODULE.completeDeposit(_item);
     }
 
@@ -269,7 +269,7 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
     /// @param _item      The withdrawal as the module emitted it in Held.
     /// @param _expiresAt The expiry timestamp, in seconds.
     function clearAndCompleteWithdrawal(BridgeHookTypes.Item calldata _item, uint64 _expiresAt) external {
-        _recordVerdict(BridgeHookHashing.hashItem(_item), _expiresAt);
+        _recordVerdict(BridgeHookHashing.hashCalldataItem(_item), _expiresAt);
         MODULE.completeWithdrawal(_item);
     }
 
@@ -287,7 +287,7 @@ contract VisionPolicyV1 is Ownable2Step, Multicallable, ISemver {
         // Record the verdicts first.
         bytes32[] memory ids = new bytes32[](_items.length);
         for (uint256 i = 0; i < _items.length; i++) {
-            bytes32 id = BridgeHookHashing.hashItem(_items[i]);
+            bytes32 id = BridgeHookHashing.hashCalldataItem(_items[i]);
             if (MODULE.items(id).heldAt == 0) continue;
             ids[i] = id;
             _recordVerdict(id, _expiresAt[i]);

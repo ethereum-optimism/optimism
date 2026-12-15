@@ -43,6 +43,37 @@ contract ComplianceWithdrawals_CallRecorder {
     }
 }
 
+/// @title ComplianceWithdrawals_ZeroDataCaller
+/// @notice Rebuilds a withdrawal's data of zeros from its length and passes the withdrawal on.
+contract ComplianceWithdrawals_ZeroDataCaller {
+    /// @notice Finalizes the withdrawal with `_dataLength` zero bytes of data.
+    function finalize(
+        IOptimismPortal2 _portal,
+        Types.WithdrawalTransaction memory _tx,
+        uint256 _dataLength,
+        address _proofSubmitter
+    )
+        external
+    {
+        _tx.data = new bytes(_dataLength);
+        _portal.finalizeWithdrawalTransactionExternalProof(_tx, _proofSubmitter);
+    }
+
+    /// @notice Clears and completes the held item with `_dataLength` zero bytes of data. This
+    ///         contract must be the policy's verdict writer.
+    function clearAndComplete(
+        IVisionPolicyV1 _policy,
+        BridgeHookTypes.Item memory _item,
+        uint256 _dataLength,
+        uint64 _expiresAt
+    )
+        external
+    {
+        _item.data = new bytes(_dataLength);
+        _policy.clearAndCompleteWithdrawal(_item, _expiresAt);
+    }
+}
+
 /// @title ComplianceWithdrawals_DepositCompleter
 /// @notice A withdrawal target that completes a held deposit through the module when called.
 contract ComplianceWithdrawals_DepositCompleter {
@@ -70,6 +101,10 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
     /// @notice Runtime code that always reverts.
     bytes internal constant REVERTING_CODE = hex"60006000fd";
 
+    /// @notice Most withdrawal data that a hooked chain can hold, pay or complete within the
+    ///         transaction gas cap.
+    uint256 internal constant MAX_HOOKED_WITHDRAWAL_DATA = 360_000;
+
     /// @notice Runtime code that loops until it runs out of gas, burning all the gas it gets.
     bytes internal constant BURNING_CODE = hex"5b600056";
 
@@ -78,10 +113,12 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
     bytes internal constant GREEDY_CODE = hex"5b6127105a10600c576000565b00";
 
     ComplianceWithdrawals_CallRecorder internal recorder;
+    ComplianceWithdrawals_ZeroDataCaller internal zeroDataCaller;
 
     function setUp() public override {
         super.setUp();
         recorder = new ComplianceWithdrawals_CallRecorder(optimismPortal2);
+        zeroDataCaller = new ComplianceWithdrawals_ZeroDataCaller();
     }
 
     /// @notice Tests that a held ETH withdrawal completes with the same call to its target as a
@@ -616,6 +653,81 @@ contract ComplianceWithdrawals_Integration_Test is ComplianceIntegration_TestIni
 
         assertEq(bob.balance, bobBalance + AMOUNT);
         _assertReleased(id);
+    }
+
+    /// @notice Tests that a flagged withdrawal with MAX_HOOKED_WITHDRAWAL_DATA bytes of data is held
+    ///         within the transaction gas cap.
+    function test_largeDataWithdrawal_held_succeeds() external {
+        Types.WithdrawalTransaction memory withdrawal = _largeDataWithdrawal();
+        (bytes32 id,) = _itemOf(withdrawal);
+        vm.warp(_warpToFinalizable(_proveWithoutFFI(withdrawal)) + HOLD_DELAY);
+
+        assertTrue(_finalizeWithinTxCap(withdrawal));
+
+        _assertHeldWithdrawal(id);
+        assertEq(address(module).balance, AMOUNT);
+    }
+
+    /// @notice Tests that a cleared withdrawal with MAX_HOOKED_WITHDRAWAL_DATA bytes of data is
+    ///         paid within the transaction gas cap.
+    function test_largeDataWithdrawal_paid_succeeds() external {
+        Types.WithdrawalTransaction memory withdrawal = _largeDataWithdrawal();
+        (bytes32 id,) = _itemOf(withdrawal);
+        _warpToFinalizable(_proveWithoutFFI(withdrawal));
+        _clear(id);
+        uint256 bobBalance = bob.balance;
+
+        assertTrue(_finalizeWithinTxCap(withdrawal));
+
+        assertEq(bob.balance, bobBalance + AMOUNT);
+        assertFalse(optimismPortal2.heldWithdrawals(id));
+    }
+
+    /// @notice Tests that the verdict writer clears and completes a held withdrawal with
+    ///         MAX_HOOKED_WITHDRAWAL_DATA bytes of data within the transaction gas cap.
+    function test_largeDataWithdrawal_heldThenCompleted_succeeds() external {
+        Types.WithdrawalTransaction memory withdrawal = _largeDataWithdrawal();
+        vm.warp(_warpToFinalizable(_proveWithoutFFI(withdrawal)) + HOLD_DELAY);
+        (bytes32 id, BridgeHookTypes.Item memory item) = _holdWithdrawal(withdrawal);
+        item.data = hex"";
+        vm.prank(policyOwner);
+        policy.setVerdictWriter(address(zeroDataCaller));
+        uint256 bobBalance = bob.balance;
+
+        assertTrue(
+            _callWithinTxCap(
+                address(zeroDataCaller),
+                abi.encodeCall(zeroDataCaller.clearAndComplete, (policy, item, MAX_HOOKED_WITHDRAWAL_DATA, _expiry()))
+            )
+        );
+
+        assertEq(bob.balance, bobBalance + AMOUNT);
+        assertEq(address(module).balance, 0);
+        _assertReleased(id);
+    }
+
+    /// @notice Builds an ETH withdrawal to bob sent straight to the L2ToL1MessagePasser, whose
+    ///         data is MAX_HOOKED_WITHDRAWAL_DATA zero bytes.
+    function _largeDataWithdrawal() internal view returns (Types.WithdrawalTransaction memory withdrawal_) {
+        withdrawal_ = _withdrawal(0, alice, bob, AMOUNT);
+        withdrawal_.data = new bytes(MAX_HOOKED_WITHDRAWAL_DATA);
+    }
+
+    /// @notice Finalizes a withdrawal proven by this contract, whose data is all zeros, within the
+    ///         transaction gas cap. The call goes through zeroDataCaller, which rebuilds the data.
+    function _finalizeWithinTxCap(Types.WithdrawalTransaction memory _tx) internal returns (bool) {
+        Types.WithdrawalTransaction memory withoutData = Types.WithdrawalTransaction({
+            nonce: _tx.nonce,
+            sender: _tx.sender,
+            target: _tx.target,
+            value: _tx.value,
+            gasLimit: _tx.gasLimit,
+            data: hex""
+        });
+        return _callWithinTxCap(
+            address(zeroDataCaller),
+            abi.encodeCall(zeroDataCaller.finalize, (optimismPortal2, withoutData, _tx.data.length, address(this)))
+        );
     }
 
     /// @notice Escrows L1Token in the bridge with a deposit that proceeds, so that a token

@@ -41,8 +41,8 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     }
 
     /// @notice Semantic version.
-    /// @custom:semver 1.1.0
-    string public constant version = "1.1.0";
+    /// @custom:semver 1.2.0
+    string public constant version = "1.2.0";
 
     /// @notice The OptimismPortal this module is the hook for.
     IOptimismPortal2 public portal;
@@ -244,7 +244,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
         _assertOnlyActiveHook();
         if (disabled && _item.nonce >= cutoffL2Nonce) return true;
 
-        bytes32 id = BridgeHookHashing.hashItem(_item);
+        bytes32 id = BridgeHookHashing.hashCalldataItem(_item);
         pass_ = policy.screenWithdrawal(_item, _parties(_item), _items[id].expiresAt, _finalizableAt);
     }
 
@@ -352,7 +352,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
         _assertOnlyActiveHook();
         if (msg.value != _item.ethAmount) revert ComplianceModule_ETHAmountMismatch();
 
-        bytes32 id = BridgeHookHashing.hashItem(_item);
+        bytes32 id = BridgeHookHashing.hashCalldataItem(_item);
         _items[id].heldAt = uint64(block.timestamp);
 
         (bool escrowed, address l1Token, uint256 amount) = _escrowedTransfer(_item, id);
@@ -372,7 +372,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     /// @param _item The deposit or withdrawal item.
     /// @return id_ The item identifier.
     function _release(BridgeHookTypes.Item calldata _item) internal returns (bytes32 id_) {
-        id_ = BridgeHookHashing.hashItem(_item);
+        id_ = BridgeHookHashing.hashCalldataItem(_item);
         Record memory record = _items[id_];
         if (record.heldAt == 0) revert ComplianceModule_ItemNotHeld();
         if (record.expiresAt == 0) revert ComplianceModule_ItemNotCleared();
