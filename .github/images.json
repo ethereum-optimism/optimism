@@ -761,7 +761,8 @@
               "config": "apko/op-zk-proposer-cuda-slim.yaml",
               "tag_suffix": "-slim"
             }
-          ]
+          ],
+          "runner_profile": "large"
         }
       },
       "archs": [
