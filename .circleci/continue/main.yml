@@ -3125,6 +3125,7 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
             - circleci-api-token
             - slack
+            - sccache-gcs-optimism
       - op-acceptance-tests:
           <<: *memory_all_opn
           name: shipped-memory-all-opn-op-reth-<<matrix.l1_fork>>
