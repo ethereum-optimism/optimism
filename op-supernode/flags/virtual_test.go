@@ -5,11 +5,17 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
 
+	opnode "github.com/ethereum-optimism/optimism/op-node"
 	opnodeflags "github.com/ethereum-optimism/optimism/op-node/flags"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/sync"
+	"github.com/ethereum-optimism/optimism/op-service/cliapp"
+	"github.com/ethereum-optimism/optimism/op-service/log"
+	"github.com/ethereum-optimism/optimism/op-service/testlog"
 )
 
 func newTestContext(t *testing.T, flags []cli.Flag, args []string) *cli.Context {
@@ -213,4 +219,89 @@ func TestVirtualCLI_PerChainIsolation(t *testing.T) {
 	if got := v2.String("color"); got != "green" {
 		t.Fatalf("chain 2 value mismatch: got %q want %q", got, "green")
 	}
+}
+
+func TestVirtualCLI_GlobalOverridesPerChainDefault(t *testing.T) {
+	chains := []uint64{11155420, 1301}
+	dynamicFlags := func() []cli.Flag {
+		return cliapp.ProtectFlags(FullDynamicFlags(chains))
+	}
+
+	t.Run("explicit vn.all.syncmode overrides per-chain default", func(t *testing.T) {
+		ctx := newTestContext(t, dynamicFlags(), []string{
+			"--" + VNFlagGlobalPrefix + opnodeflags.SyncModeFlag.Name + "=execution-layer",
+		})
+		for _, chainID := range chains {
+			v := NewVirtualCLI(ctx, chainID)
+			require.Equal(t, sync.ELSyncString, v.String(opnodeflags.SyncModeFlag.Name))
+
+			syncCfg, err := opnode.NewSyncConfig(v, testlog.Logger(t, log.LevelInfo))
+			require.NoError(t, err)
+			require.Equal(t, sync.ELSync, syncCfg.SyncMode)
+			require.Equal(t, 12*time.Hour, syncCfg.OffsetELSafe)
+		}
+	})
+
+	t.Run("explicit per-chain flag overrides explicit vn.all.syncmode", func(t *testing.T) {
+		ctx := newTestContext(t, dynamicFlags(), []string{
+			"--" + VNFlagGlobalPrefix + opnodeflags.SyncModeFlag.Name + "=execution-layer",
+			"--vn.11155420." + opnodeflags.SyncModeFlag.Name + "=consensus-layer",
+		})
+		v1 := NewVirtualCLI(ctx, 11155420)
+		v2 := NewVirtualCLI(ctx, 1301)
+
+		require.Equal(t, sync.CLSyncString, v1.String(opnodeflags.SyncModeFlag.Name))
+		require.Equal(t, sync.ELSyncString, v2.String(opnodeflags.SyncModeFlag.Name))
+	})
+
+	t.Run("unset global and per-chain fall back to default", func(t *testing.T) {
+		ctx := newTestContext(t, dynamicFlags(), nil)
+		for _, chainID := range chains {
+			v := NewVirtualCLI(ctx, chainID)
+			require.Equal(t, sync.CLSyncString, v.String(opnodeflags.SyncModeFlag.Name))
+		}
+	})
+
+	t.Run("internal override takes precedence over explicit per-chain and global flags", func(t *testing.T) {
+		ctx := newTestContext(t, dynamicFlags(), []string{
+			"--" + VNFlagGlobalPrefix + opnodeflags.SyncModeFlag.Name + "=execution-layer",
+			"--vn.11155420." + opnodeflags.SyncModeFlag.Name + "=execution-layer",
+		})
+		v := NewVirtualCLI(ctx, 11155420).WithStringOverride(opnodeflags.SyncModeFlag.Name, sync.CLSyncString)
+		require.Equal(t, sync.CLSyncString, v.String(opnodeflags.SyncModeFlag.Name))
+	})
+
+	t.Run("env var vn.all.syncmode overrides per-chain default", func(t *testing.T) {
+		t.Setenv("OP_SUPERNODE_VN_ALL_SYNCMODE", "execution-layer")
+		ctx := newTestContext(t, dynamicFlags(), nil)
+		for _, chainID := range chains {
+			v := NewVirtualCLI(ctx, chainID)
+			require.Equal(t, sync.ELSyncString, v.String(opnodeflags.SyncModeFlag.Name))
+		}
+	})
+
+	t.Run("explicit vn.all overrides non-empty default string and generic flags", func(t *testing.T) {
+		ctx := newTestContext(t, dynamicFlags(), []string{
+			"--" + VNFlagGlobalPrefix + opnodeflags.ScoringName + "=none",
+			"--" + VNFlagGlobalPrefix + opnodeflags.L1RPCProviderKind.Name + "=alchemy",
+			"--" + VNFlagGlobalPrefix + opnodeflags.L2EngineKind.Name + "=geth",
+		})
+		v := NewVirtualCLI(ctx, 11155420)
+		require.Equal(t, "none", v.String(opnodeflags.ScoringName))
+		require.Equal(t, "alchemy", v.String(opnodeflags.L1RPCProviderKind.Name))
+		require.Equal(t, "geth", v.String(opnodeflags.L2EngineKind.Name))
+	})
+
+	t.Run("explicit per-chain empty string overrides non-empty vn.all value", func(t *testing.T) {
+		testFlags := []cli.Flag{
+			&cli.StringFlag{Name: VNFlagGlobalPrefix + "color", Value: "blue"},
+			&cli.StringFlag{Name: "vn.1.color", Value: "blue"},
+		}
+		ctx := newTestContext(t, testFlags, []string{
+			"--" + VNFlagGlobalPrefix + "color=green",
+			"--vn.1.color=",
+		})
+		v := NewVirtualCLI(ctx, 1)
+		require.Equal(t, "", v.String("color"))
+	})
 }
