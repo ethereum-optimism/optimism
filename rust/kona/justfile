@@ -113,7 +113,17 @@ build-kona-env:
 # Uses the same Docker environment as the prestate build to validate against the release toolchain.
 # Runs `just lint-kona-cannon` inside the container, which sets up the MIPS64 cross-compilation env.
 lint-cannon: build-kona-env
+  #!/usr/bin/env bash
+  set -euo pipefail
+  git_auth=()
+  if [[ -n "${RETH_PRIVATE_GITHUB_TOKEN:-}" ]]; then
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0=http.https://github.com/ethereum-optimism/reth-private.extraheader \
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$RETH_PRIVATE_GITHUB_TOKEN" | base64 | tr -d '\n')"
+    git_auth=(-e CARGO_NET_GIT_FETCH_WITH_CLI -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0)
+  fi
   docker run --rm \
+    ${git_auth[@]+"${git_auth[@]}"} \
     -v {{KONA_ROOT}}/../..:/workdir \
     -w /workdir/rust \
     kona-cannon-env:local \
@@ -140,7 +150,15 @@ build-native *args='':
 build-cannon-client: build-kona-env
   #!/usr/bin/env bash
   set -euo pipefail
+  git_auth=()
+  if [[ -n "${RETH_PRIVATE_GITHUB_TOKEN:-}" ]]; then
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0=http.https://github.com/ethereum-optimism/reth-private.extraheader \
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$RETH_PRIVATE_GITHUB_TOKEN" | base64 | tr -d '\n')"
+    git_auth=(-e CARGO_NET_GIT_FETCH_WITH_CLI -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0)
+  fi
   docker run --rm \
+    ${git_auth[@]+"${git_auth[@]}"} \
     -v {{KONA_ROOT}}/../..:/workdir \
     -w /workdir/rust \
     kona-cannon-env:local \

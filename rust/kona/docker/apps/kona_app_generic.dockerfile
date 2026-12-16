@@ -83,6 +83,12 @@ FROM build-entrypoint AS builder-base
 # Since we only copy recipe.json, if the dependencies don't change, this step and the next one will be cached.
 COPY --from=planner /app/recipe.json recipe.json
 
+# TODO(core-team#4007): rust/Cargo.lock pins reth from the private ethereum-optimism/reth-private,
+# and Cargo fetches it for any package of the workspace, linked or not. Nothing passes git
+# credentials into this build, so the fetch below fails. It needs read access to
+# reth-private (e.g. a BuildKit secret feeding a GIT_CONFIG_* credential rewrite, with
+# CARGO_NET_GIT_FETCH_WITH_CLI=true), or, for public source, a git insteadOf rewrite of
+# reth-private to its public mirror ethereum-optimism/reth.
 # Build dependencies - this is the caching Docker layer!
 RUN RUSTFLAGS="-C target-cpu=generic" cargo chef cook --package "${BIN_TARGET}" --bin "${BIN_TARGET}" --locked --profile "${BUILD_PROFILE}" --recipe-path recipe.json
 

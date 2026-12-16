@@ -2342,6 +2342,7 @@ jobs:
       - checkout-with-mise:
           checkout-method: blobless
           enable-mise-cache: true
+      - github-auth-for-cargo
       - run:
           name: Build prestates
           command: just reproducible-prestate
@@ -2361,6 +2362,7 @@ jobs:
           enable-mise-cache: true
       # `just verify-reproducibility` runs `go run ...verify.go` on the host.
       - restore-go-mod-cache
+      - github-auth-for-cargo
       - run:
           name: Verify reproducibility
           command: just verify-reproducibility

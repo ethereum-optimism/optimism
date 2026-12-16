@@ -140,6 +140,37 @@ class WorkspaceParsingTests(unittest.TestCase):
                         mirrors.reth_pin(manifest), (value, "ethereum-optimism/reth")
                     )
 
+    def test_reth_private_fork_is_a_reth_source(self) -> None:
+        private = "git+https://github.com/ethereum-optimism/reth-private?tag=op-v2.7.0-0"
+        public = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.7.0-0"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.toml").write_text(textwrap.dedent("""
+                [workspace.dependencies]
+                reth = { git = "https://github.com/ethereum-optimism/reth-private", tag = "op-v2.7.0-0" }
+            """))
+            self.assertEqual(
+                mirrors.reth_pin(root / "Cargo.toml"),
+                ("op-v2.7.0-0", "ethereum-optimism/reth-private"),
+            )
+            for sources, ok in (([private], True), ([private, public], False)):
+                with self.subTest(sources=sources):
+                    (root / "Cargo.lock").write_text("".join(
+                        f'[[package]]\nname = "reth-{i}"\nversion = "2.7.0"\n'
+                        f'source = "{source}#{"0" * 40}"\n\n'
+                        for i, source in enumerate(sources)
+                    ))
+                    args = (root / "Cargo.toml", [root / "Cargo.lock"])
+                    with mock.patch.object(mirrors, "compare_status", return_value="ahead") as cmp:
+                        if ok:
+                            self.assertEqual(mirrors.tag_pin(*args), "op-v2.7.0-0")
+                            cmp.assert_called_once_with(
+                                "ethereum-optimism/reth-private", "op-v2.7.0-0", "op-v2.7.0"
+                            )
+                        else:
+                            with self.assertRaisesRegex(mirrors.ConfigError, re.escape(public)):
+                                mirrors.tag_pin(*args)
+
     def test_reth_manifest_tag_requires_release_or_fork_tag(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             manifest = Path(temp) / "Cargo.toml"

@@ -21,6 +21,13 @@ ENV BUILD_PROFILE=$BUILD_PROFILE
 ARG RUSTFLAGS=""
 ENV RUSTFLAGS="$RUSTFLAGS"
 
+# TODO(core-team#4007): rust/Cargo.lock pins reth from the private ethereum-optimism/reth-private,
+# and Cargo fetches it for any package of the workspace. Nothing passes git credentials
+# into this build, so the fetches below fail (cook swallows its failure; the build does
+# not). It needs read access to reth-private (e.g. a BuildKit secret feeding a
+# GIT_CONFIG_* credential rewrite, with CARGO_NET_GIT_FETCH_WITH_CLI=true), or, for
+# public source, a git insteadOf rewrite of reth-private to its public mirror
+# ethereum-optimism/reth.
 # Allow cook to fail on patched crates (op-alloy-network) whose crates.io
 # version conflicts with alloy 1.8.  All other dependencies are still cached.
 # The real build below uses the workspace [patch.crates-io] sources.

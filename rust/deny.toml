@@ -74,7 +74,9 @@ registries = []
 [sources]
 allow-git = [
   # Maintenance fork carrying patches not yet included in the selected upstream release.
-  "https://github.com/ethereum-optimism/reth",
+  # Manifests name the private canonical repo. Public builds rewrite it to its public
+  # mirror ethereum-optimism/reth with git insteadOf, so locked sources never name the mirror.
+  "https://github.com/ethereum-optimism/reth-private",
   "https://github.com/sigp/discv5",
 ]
 unknown-registry = "warn"

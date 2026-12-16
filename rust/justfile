@@ -969,7 +969,13 @@ build-kona-reproducible-prestate:
       custom_configs_flag=false
     fi
 
+    secret_args=()
+    if [[ -n "${RETH_PRIVATE_GITHUB_TOKEN:-}" ]]; then
+      secret_args=(--secret id=github_token,env=RETH_PRIVATE_GITHUB_TOKEN)
+    fi
+
     docker build \
+      ${secret_args[@]+"${secret_args[@]}"} \
       --platform linux/amd64 \
       --target export-stage \
       --build-arg KONA_CUSTOM_CONFIGS="${custom_configs_flag}" \

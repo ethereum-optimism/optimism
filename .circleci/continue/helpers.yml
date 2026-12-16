@@ -135,9 +135,48 @@ commands:
   # Single canonical Rust env/prepare commands. Defined here (helpers is merged
   # first) so there is exactly one of each and the sccache step below cannot be
   # shadowed by a stale duplicate in main.yml / rust-ci.yml.
+  github-auth-for-cargo:
+    description: >-
+      Configure Git CLI auth for the reth fork the Rust workspace pins,
+      ethereum-optimism/reth-private. Exchanges the job's CircleCI OIDC token
+      with nove for a read token on that repo, and exports it as
+      RETH_PRIVATE_GITHUB_TOKEN for Docker builds (the github_token BuildKit
+      secret) and GitHub API calls. The token lasts one hour: running this
+      command again replaces it.
+    steps:
+      - run:
+          name: Configure GitHub auth for Cargo
+          command: |
+            set +x
+            oidc_token="$(circleci run oidc get --v1 --claims '{"aud":"nove"}')"
+            response_file="$(mktemp)"
+            trap 'rm -f "$response_file"' EXIT
+            status="$(curl -sS --retry 3 --retry-all-errors --connect-timeout 10 -o "$response_file" -w '%{http_code}' \
+              -H "Authorization: Bearer ${oidc_token}" \
+              "https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=circleci-optimism-private-reader")"
+            unset oidc_token
+            echo "nove exchange HTTP ${status}"
+            if [ "$status" != "200" ]; then
+              jq -r '.message // .' "$response_file" >&2 || cat "$response_file" >&2
+              exit 1
+            fi
+            token="$(jq -r '.token' "$response_file")"
+            if [ -z "$token" ] || [ "$token" = "null" ]; then
+              echo "nove exchange returned no token" >&2
+              exit 1
+            fi
+            git config --global --replace-all \
+              http.https://github.com/ethereum-optimism/reth-private.extraheader \
+              "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"
+            {
+              printf 'export RETH_PRIVATE_GITHUB_TOKEN=%q\n' "$token"
+              echo "export CARGO_NET_GIT_FETCH_WITH_CLI=true"
+            } >> "$BASH_ENV"
+
   rust-setup-env:
     description: "Fix rust mise environment variables"
     steps:
+      - github-auth-for-cargo
       - run:
           name: Fix mise environment variables
           command: |
