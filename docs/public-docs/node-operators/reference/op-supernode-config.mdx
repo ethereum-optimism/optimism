@@ -180,6 +180,18 @@ Use the per-chain `--vn.<chainID>.l2.jwt-secret` form only when a chain's execut
   <Tab title="Environment Variable">`OP_SUPERNODE_VN_ALL_L2_ENGINE_AUTH=`</Tab>
 </Tabs>
 
+### vn.all.verifier.l1-confs
+
+Number of L1 blocks every virtual node stays behind the L1 head when deriving L2 data.
+The default value is `0`, inherited from op-node.
+We recommend `4`; see the [supernode configuration guide](/node-operators/guides/configuration/supernode) for why.
+
+<Tabs>
+  <Tab title="Syntax">`--vn.all.verifier.l1-confs=<value>`</Tab>
+  <Tab title="Example">`--vn.all.verifier.l1-confs=4`</Tab>
+  <Tab title="Environment Variable">`OP_SUPERNODE_VN_ALL_VERIFIER_L1_CONFS=`</Tab>
+</Tabs>
+
 ### vn.&lt;chainID&gt;.l2.enginekind
 
 Selects the engine-client variant so the supernode can apply engine-API behavior tailored to each.

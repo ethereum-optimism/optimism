@@ -37,6 +37,13 @@ Choose the consensus client that best fits your needs:
       --rpc.port=9545
     ```
 
+    ### L1 confirmation depth
+
+    We recommend adding `--verifier.l1-confs=4` to every op-node, including sequencers.
+    The default of `0` derives L2 data from the L1 head, so a routine L1 reorg rewinds the node's safe head and makes it re-derive.
+    Four confirmations keep derivation on L1 blocks that are unlikely to be reorged, at the cost of about 48 seconds of extra safe-head lag.
+    See `verifier.l1-confs` in the [op-node configuration reference](/node-operators/reference/op-node-config) for details.
+
     ### Sequencer configuration
 
     If you're running a sequencer node, use these additional flags:
