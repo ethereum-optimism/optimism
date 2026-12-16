@@ -164,6 +164,8 @@ debug_proofsSyncStatus → { "earliest": <block>, "latest": <block> }
 
 `earliest` and `latest` define the currently available historical-proof interval.
 
+Like `debug_executePayload` and `debug_executionWitness`, which the proofs store also serves, this method is only available on transports whose API selection includes `debug` (for example `--http.api=eth,net,web3,debug`). `eth_getProof` is served from the proofs store wherever `eth` is enabled.
+
 Once `latest` tracks chain tip, `eth_getProof` calls for blocks within `[earliest, latest]` are served from the versioned proofs store.
 
 ## Operator notes

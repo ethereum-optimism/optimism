@@ -384,10 +384,13 @@ pub async fn launch_node(
         "--engine.num-state-masking-blocks must be 0 on op-reth: state masking is not supported"
     );
 
+    let datadir = builder.config().datadir();
+    let add_ons = node.add_ons_builder();
+    let builder = builder.with_types::<OpNode>().with_components(node.components_builder());
     let builder = if node.args.proofs_history {
         // Defaults to `<reth-data-dir>/historical-proofs` when not supplied — see
         // [`ProofsHistoryStorageArgs::resolve_storage_path`].
-        let path = node.args.history.resolve_storage_path(builder.config().datadir().as_ref());
+        let path = node.args.history.resolve_storage_path(datadir.as_ref());
         let window = node.args.proofs_history_window.window;
         let verification_interval = node.args.proofs_history_verification_interval;
         let prefetch_threads = node.args.proofs_history_prefetch_threads as usize;
@@ -409,24 +412,21 @@ pub async fn launch_node(
         let storage_exec = storage.clone();
 
         builder
-            .node(node)
+            .with_add_ons(add_ons.with_proofs_history(storage).build())
             .on_node_started(move |node| {
                 let metrics_report_interval = node.config.metrics.push_gateway_interval;
-                node.task_executor.spawn_critical_task(
-                    "op-proofs-storage-metrics",
-                    async move {
-                        info!(
-                            target: "reth::cli",
-                            ?metrics_report_interval,
-                            "Starting op-proofs-storage metrics task"
-                        );
+                node.task_executor.spawn_critical_task("op-proofs-storage-metrics", async move {
+                    info!(
+                        target: "reth::cli",
+                        ?metrics_report_interval,
+                        "Starting op-proofs-storage metrics task"
+                    );
 
-                        loop {
-                            sleep(metrics_report_interval).await;
-                            mdbx.report_metrics();
-                        }
-                    },
-                );
+                    loop {
+                        sleep(metrics_report_interval).await;
+                        mdbx.report_metrics();
+                    }
+                });
                 Ok(())
             })
             .install_exex("proofs-history", async move |exex_context| {
@@ -438,26 +438,8 @@ pub async fn launch_node(
                     .run()
                     .boxed())
             })
-            .extend_rpc_modules(move |ctx| {
-                info!(target: "reth::cli", "Installing proofs-history RPC overrides (eth_getProof, debug_executePayload)");
-                let api_ext = EthApiExt::new(ctx.registry.eth_api().clone(), storage.clone());
-                let auth_api_ext = EthApiExt::new(ctx.registry.eth_api().clone(), storage.clone());
-                let debug_ext = DebugApiExt::new(
-                    ctx.node().provider().clone(),
-                    ctx.registry.eth_api().clone(),
-                    storage,
-                    ctx.node().task_executor().clone(),
-                    ctx.node().evm_config().clone(),
-                );
-                let eth_replaced = ctx.modules.replace_configured(api_ext.into_rpc())?;
-                let auth_eth_replaced =
-                    ctx.auth_module.replace_auth_methods(auth_api_ext.into_rpc())?;
-                let debug_replaced = ctx.modules.replace_configured(debug_ext.into_rpc())?;
-                info!(target: "reth::cli", eth_replaced, auth_eth_replaced, debug_replaced, "Proofs-history RPC overrides installed");
-                Ok(())
-            })
     } else {
-        builder.node(node)
+        builder.with_add_ons(add_ons.build())
     };
 
     let handle = builder.launch_with_debug_capabilities().await?;
@@ -557,6 +539,8 @@ where
     pub historical_rpc: Option<String>,
     /// Enable transaction conditionals.
     enable_tx_conditional: bool,
+    /// Proofs history storage that serves `eth_getProof` and the proofs `debug_` methods.
+    proofs_history: Option<OpProofsStorage<Arc<MdbxProofsStorage>>>,
 }
 
 impl<N> OpAddOns<N>
@@ -575,6 +559,7 @@ where
         sequencer_headers: Vec<String>,
         historical_rpc: Option<String>,
         enable_tx_conditional: bool,
+        proofs_history: Option<OpProofsStorage<Arc<MdbxProofsStorage>>>,
     ) -> Self {
         Self {
             rpc_add_ons,
@@ -585,6 +570,7 @@ where
             sequencer_headers,
             historical_rpc,
             enable_tx_conditional,
+            proofs_history,
         }
     }
 
@@ -720,6 +706,7 @@ where
             sequencer_headers,
             enable_tx_conditional,
             historical_rpc,
+            proofs_history,
         } = self;
 
         // Publish gas and fee metrics for the canonical head.
@@ -840,10 +827,33 @@ where
                     )?;
                 }
 
-                // Runs before the `extend_rpc_modules` hooks, so a method an override there
-                // re-declares — see `reth_optimism_rpc::eth::proofs::EthApiOverride` — is put
-                // back and stays served.
                 remove_unserved_rpc_methods(modules, auth_module);
+
+                // Installed after the removal, so a method a proofs-history override re-declares
+                // — see `reth_optimism_rpc::eth::proofs::EthApiOverride` — stays served.
+                if let Some(storage) = proofs_history {
+                    info!(target: "reth::cli", "Installing proofs-history RPC overrides");
+                    let eth_api = registry.eth_api();
+                    modules.add_or_replace_if_module_configured(
+                        RethRpcModule::Eth,
+                        EthApiExt::new(eth_api.clone(), storage.clone()).into_rpc(),
+                    )?;
+                    // The auth port serves `eth_getProof` regardless of the module selection.
+                    auth_module.replace_auth_methods(
+                        EthApiExt::new(eth_api.clone(), storage.clone()).into_rpc(),
+                    )?;
+                    modules.add_or_replace_if_module_configured(
+                        RethRpcModule::Debug,
+                        DebugApiExt::new(
+                            registry.provider().clone(),
+                            eth_api.clone(),
+                            storage,
+                            registry.tasks().clone(),
+                            registry.evm_config().clone(),
+                        )
+                        .into_rpc(),
+                    )?;
+                }
 
                 Ok(())
             })
@@ -916,6 +926,8 @@ pub struct OpAddOnsBuilder {
     flashblock_consensus: bool,
     /// Seconds between two blocks, which dates the RPC's pending block.
     block_time: Option<u64>,
+    /// Proofs history storage that serves `eth_getProof` and the proofs `debug_` methods.
+    proofs_history: Option<OpProofsStorage<Arc<MdbxProofsStorage>>>,
 }
 
 impl Default for OpAddOnsBuilder {
@@ -934,6 +946,7 @@ impl Default for OpAddOnsBuilder {
             flashblocks_url: None,
             flashblock_consensus: false,
             block_time: None,
+            proofs_history: None,
         }
     }
 }
@@ -1021,6 +1034,13 @@ impl OpAddOnsBuilder {
         self
     }
 
+    /// Serves `eth_getProof` and the proofs `debug_` methods from the given proofs history
+    /// storage, on the transports whose module selection enables their namespace.
+    pub fn with_proofs_history(mut self, storage: OpProofsStorage<Arc<MdbxProofsStorage>>) -> Self {
+        self.proofs_history = Some(storage);
+        self
+    }
+
     /// Builds an instance of [`OpAddOns`].
     pub fn build<N>(self) -> OpAddOns<N>
     where
@@ -1041,6 +1061,7 @@ impl OpAddOnsBuilder {
             flashblocks_url,
             flashblock_consensus,
             block_time,
+            proofs_history,
         } = self;
 
         OpAddOns::new(
@@ -1067,6 +1088,7 @@ impl OpAddOnsBuilder {
             sequencer_headers,
             historical_rpc,
             enable_tx_conditional,
+            proofs_history,
         )
     }
 }
