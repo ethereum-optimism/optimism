@@ -24,13 +24,14 @@ concurrency:
 
 jobs:
   private-sources:
+    if: github.repository == 'ethereum-optimism/optimism-private'
     permissions:
       contents: read
       id-token: write
     uses: ethereum-optimism/optimism-private/.github/workflows/private-sources.yaml@develop
 
   build-images:
-    if: ${{ !cancelled() }}
+    if: ${{ github.repository == 'ethereum-optimism/optimism-private' && needs.private-sources.result == 'success' }}
     needs: private-sources
     permissions:
       contents: read
@@ -40,12 +41,12 @@ jobs:
     uses: ethereum-optimism/factory/.github/workflows/build-images.yaml@a0b21dbed5bffb7d179773cd91929cc8339e1737
     with:
       registry: ${{ vars.IMAGES_REGISTRY }}
-      source_artifact: ${{ needs.private-sources.result == 'success' && needs.private-sources.outputs.artifact || '' }}
-      source_artifact_sha256: ${{ needs.private-sources.result == 'success' && needs.private-sources.outputs.sha256 || '' }}
+      source_artifact: ${{ needs.private-sources.outputs.artifact }}
+      source_artifact_sha256: ${{ needs.private-sources.outputs.sha256 }}
 
   cleanup:
     needs: [private-sources, build-images]
-    if: always()
+    if: always() && github.repository == 'ethereum-optimism/optimism-private'
     runs-on: ubuntu-latest
     permissions:
       actions: write

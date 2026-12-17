@@ -38,3 +38,4 @@
 /.github/actions/   @ethereum-optimism/cloud-security
 /.github/scripts/   @ethereum-optimism/cloud-security
 /.github/CODEOWNERS @ethereum-optimism/cloud-security
+/ops/scripts/private-sources.sh @ethereum-optimism/cloud-security
