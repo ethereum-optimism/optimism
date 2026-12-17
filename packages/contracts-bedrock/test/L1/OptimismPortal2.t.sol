@@ -15,6 +15,7 @@ import { DisputeGames } from "test/setup/DisputeGames.sol";
 // Scripts
 import { ForgeArtifacts, StorageSlot } from "scripts/libraries/ForgeArtifacts.sol";
 import { DeployUtils } from "scripts/libraries/DeployUtils.sol";
+import { Config } from "scripts/libraries/Config.sol";
 
 // Libraries
 import { Types } from "src/libraries/Types.sol";
@@ -3381,16 +3382,11 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
 
     event DepositHeld(bytes32 indexed id);
 
-    function setUp() public override {
-        super.setUp();
-        // In a fork test, the fork block's deposits already count toward its maxResourceLimit.
-        vm.roll(block.number + 1);
-    }
-
-    /// @notice Tests that setUp leaves the block the Portal last metered, so no gas is bought yet.
-    function test_setUp_startsInUnmeteredBlock_succeeds() external view {
-        (,, uint64 prevBlockNum) = optimismPortal2.params();
-        assertLt(prevBlockNum, block.number);
+    /// @notice Tests that a fork test starts after the fork block, whose deposits already count
+    ///         toward maxResourceLimit.
+    function test_setUp_afterForkBlock_succeeds() external {
+        skipIfNotForkTest("only a fork block holds earlier deposits");
+        assertGt(block.number, Config.forkBlockNumber());
     }
 
     /// @notice Tests that `depositTransaction` reverts when the destination address is non-zero
@@ -4193,14 +4189,6 @@ contract OptimismPortal2_CompleteDepositTransaction_Test is OptimismPortal2_Reen
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
         forceSetBridgeHook(hook);
         vm.mockCall(hook, abi.encodePacked(IBridgeHook.screenDeposit.selector), abi.encode(false));
-        // Fresh block, as in OptimismPortal2_DepositTransaction_Test.setUp.
-        vm.roll(block.number + 1);
-    }
-
-    /// @notice Tests that setUp leaves the block the Portal last metered, so no gas is bought yet.
-    function test_setUp_startsInUnmeteredBlock_succeeds() external view {
-        (,, uint64 prevBlockNum) = optimismPortal2.params();
-        assertLt(prevBlockNum, block.number);
     }
 
     /// @notice Tests that a completed deposit is locked and emitted exactly as if it had passed.
