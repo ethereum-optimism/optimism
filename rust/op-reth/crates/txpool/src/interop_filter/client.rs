@@ -10,7 +10,7 @@ use crate::{
     InvalidCrossTx,
     interop::InteropFailsafe,
     interop_filter::{
-        ExecutingDescriptor, InteropTxValidatorError, NoQuorumCause,
+        ExecutingDescriptor, InteropFilterBuildError, InteropTxValidatorError, NoQuorumCause,
         access_list::dedup_inbox_entries,
         metrics::{
             EndpointMetrics, InteropMetrics, REASON_NONE, RESULT_ALLOWED, RESULT_REJECTED_FAILSAFE,
@@ -522,30 +522,33 @@ impl InteropFilterClientBuilder {
 
     /// Creates a new interop RPC client.
     ///
-    /// Panics if `min_responses` is set without endpoints, or is 0 or exceeds the number of
-    /// endpoints. This is a startup-boundary validation, matching the existing
-    /// `.expect("building interop filter client")` failure mode.
-    pub async fn build(self) -> InteropFilterClient {
+    /// Returns an error if `min_responses` is set without endpoints, or is 0 or exceeds the number
+    /// of endpoints, or if an endpoint is not a valid RPC URL.
+    pub async fn build(self) -> Result<InteropFilterClient, InteropFilterBuildError> {
         let Self { endpoints, min_responses, chain_id, timeout, safety, failsafe } = self;
 
-        let min_responses = min_responses.unwrap_or(endpoints.len());
-        assert!(
-            endpoints.is_empty() || (1..=endpoints.len()).contains(&min_responses),
-            "interop filter min_responses ({min_responses}) must be between 1 and the number of \
-             endpoints ({})",
-            endpoints.len()
-        );
-        assert!(
-            !endpoints.is_empty() || min_responses == 0,
-            "interop filter min_responses ({min_responses}) set without any endpoints"
-        );
+        let min_responses = match min_responses {
+            Some(min_responses) if endpoints.is_empty() => {
+                return Err(InteropFilterBuildError::MinResponsesWithoutEndpoints {
+                    min_responses,
+                });
+            }
+            Some(min_responses) if !(1..=endpoints.len()).contains(&min_responses) => {
+                return Err(InteropFilterBuildError::MinResponsesOutOfRange {
+                    min_responses,
+                    endpoints: endpoints.len(),
+                });
+            }
+            Some(min_responses) => min_responses,
+            None => endpoints.len(),
+        };
 
         let mut clients = Vec::with_capacity(endpoints.len());
         for (idx, endpoint) in endpoints.iter().enumerate() {
             let client = ReqwestClient::builder()
                 .connect(endpoint.as_str())
                 .await
-                .expect("building interop filter client");
+                .map_err(|_| InteropFilterBuildError::InvalidEndpoint { idx })?;
             // Label by index, not the raw URL: interop-http URLs can carry basic-auth credentials.
             let metrics = EndpointMetrics::for_endpoint(idx);
             clients.push(Endpoint { client, metrics });
@@ -557,7 +560,7 @@ impl InteropFilterClientBuilder {
         metrics.set_quorum_min_responses(min_responses);
         metrics.init();
 
-        InteropFilterClient {
+        Ok(InteropFilterClient {
             inner: Arc::new(InteropFilterClientInner {
                 endpoints: clients,
                 min_responses,
@@ -569,7 +572,7 @@ impl InteropFilterClientBuilder {
                 created_at: Instant::now(),
                 last_degraded_log_ms: AtomicU64::new(0),
             }),
-        }
+        })
     }
 }
 
@@ -645,7 +648,10 @@ mod tests {
     use alloy_eips::eip2930::AccessListItem;
 
     async fn test_client() -> InteropFilterClient {
-        InteropFilterClient::builder(vec!["http://localhost:8545".to_string()], 1).build().await
+        InteropFilterClient::builder(vec!["http://localhost:8545".to_string()], 1)
+            .build()
+            .await
+            .expect("valid client")
     }
 
     /// An access list that marks the tx as cross-chain (one entry targeting the cross-L2 inbox).
@@ -823,7 +829,7 @@ mod tests {
         if let Some(min) = min_responses {
             builder = builder.min_responses(min);
         }
-        builder.build().await
+        builder.build().await.expect("valid client")
     }
 
     fn descriptor() -> ExecutingDescriptor {
@@ -1189,19 +1195,39 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    #[should_panic(expected = "min_responses")]
-    async fn builder_rejects_bad_min_responses() {
-        let a = MockEndpoint::start(Verdict::Valid, Failsafe::Reply(false)).await;
-        // min_responses exceeds the single configured endpoint.
-        let _ = client_for(&[&a], Some(2)).await;
+    #[tokio::test]
+    async fn builder_rejects_out_of_range_min_responses() {
+        for min_responses in [0, 2] {
+            let err = InteropFilterClient::builder(vec!["http://localhost:8545".to_string()], 10)
+                .min_responses(min_responses)
+                .build()
+                .await
+                .expect_err("out of range");
+            assert_eq!(
+                err,
+                InteropFilterBuildError::MinResponsesOutOfRange { min_responses, endpoints: 1 }
+            );
+        }
+    }
+
+    /// The error names the endpoint by index and never quotes its URL, which can carry basic-auth
+    /// credentials.
+    #[tokio::test]
+    async fn builder_rejects_invalid_endpoint_without_quoting_it() {
+        let endpoints =
+            vec!["http://localhost:8545".to_string(), "htp://user:secret@localhost".to_string()];
+        let err = InteropFilterClient::builder(endpoints, 10).build().await.expect_err("bad url");
+
+        assert_eq!(err, InteropFilterBuildError::InvalidEndpoint { idx: 1 });
+        assert!(!format!("{err} {err:?}").contains("secret"));
     }
 
     /// With no endpoints configured, the client behaves like a filter that rejects every interop
     /// tx: the local checks run first, as with a filter, and the filter check then fails closed.
     #[tokio::test]
     async fn unconfigured_client_rejects_every_interop_tx() {
-        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+        let client =
+            InteropFilterClient::builder(Vec::new(), 10).build().await.expect("valid client");
         let access_list = interop_access_list();
 
         let outcome =
@@ -1227,16 +1253,21 @@ mod tests {
     /// neither warns about a failed query nor turns the gate on.
     #[tokio::test]
     async fn unconfigured_client_reports_failsafe_off() {
-        let client = InteropFilterClient::builder(Vec::new(), 10).build().await;
+        let client =
+            InteropFilterClient::builder(Vec::new(), 10).build().await.expect("valid client");
 
         assert!(matches!(client.is_failsafe_enabled().await, Ok(false)));
         assert!(!client.is_failsafe_enabled_cached());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    #[should_panic(expected = "min_responses")]
+    #[tokio::test]
     async fn unconfigured_client_rejects_min_responses() {
-        let _ = InteropFilterClient::builder(Vec::new(), 10).min_responses(1).build().await;
+        let err = InteropFilterClient::builder(Vec::new(), 10)
+            .min_responses(1)
+            .build()
+            .await
+            .expect_err("no endpoints");
+        assert_eq!(err, InteropFilterBuildError::MinResponsesWithoutEndpoints { min_responses: 1 });
     }
 
     /// An access list over the cap is rejected locally: a slow endpoint would otherwise hold the

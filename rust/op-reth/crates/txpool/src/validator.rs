@@ -1178,7 +1178,8 @@ mod tests {
                 OpEvmConfig::optimism(OP_MAINNET.clone()),
             )
             .build(InMemoryBlobStore::default());
-            let interop = InteropFilterClient::builder(filter_urls, 10).build().await;
+            let interop =
+                InteropFilterClient::builder(filter_urls, 10).build().await.expect("valid client");
             let validator = OpTransactionValidator::with_block_info(
                 inner,
                 OpL1BlockInfo {
@@ -1481,7 +1482,12 @@ mod tests {
                     .build(InMemoryBlobStore::default());
             let validator =
                 OpTransactionValidator::with_block_info(inner, OpL1BlockInfo::default())
-                    .with_interop(InteropFilterClient::builder(vec![url], 10).build().await);
+                    .with_interop(
+                        InteropFilterClient::builder(vec![url], 10)
+                            .build()
+                            .await
+                            .expect("valid client"),
+                    );
             validator.update_l1_block_info(
                 &Header { timestamp: HEAD, ..Default::default() },
                 None::<&OpTransactionSigned>,
