@@ -48,7 +48,17 @@ impl ExecutableEngineTask for InsertTask {
 
     type Error = InsertTaskError;
 
+    /// An unsafe payload at or below the local-safe head is skipped, as op-node also drops it: the
+    /// derived chain already settled that height. Importing it would move the unsafe head below
+    /// the safe heads, a forkchoice the execution layer rejects as invalid, which resets the
+    /// engine. Such a payload arrives when gossip of a block reaches the engine after derivation
+    /// built that block, as after an execution layer outage.
     async fn execute(&self, state: &mut EngineState) -> Result<L2BlockInfo, InsertTaskError> {
+        let local_safe_head = state.sync_state.local_safe_head().block_info.number;
+        let number = self.payload.block_number();
+        if !self.is_payload_safe && number <= local_safe_head {
+            return Err(InsertTaskError::BelowLocalSafeHead { number, local_safe_head });
+        }
         insert_payload(
             self.client.as_ref(),
             &self.rollup_config,
@@ -145,4 +155,90 @@ pub(in crate::task_queue) async fn insert_payload(
     );
 
     Ok(new_unsafe_ref)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EngineTaskError, EngineTaskErrorSeverity, NoopBlockSink,
+        test_utils::{TestEngineStateBuilder, test_block_info, test_engine_client, test_l2_block},
+    };
+    use alloy_rpc_types_engine::{ExecutionPayloadV1, PayloadStatus};
+
+    /// Gossip of a block can reach the engine after derivation built it, as after an execution
+    /// layer outage. Importing it would move the unsafe head below the safe heads, a forkchoice the
+    /// execution layer rejects as invalid, so the task is skipped without an engine API call. The
+    /// local-safe head is the bound: a safe head that lags it, as with interop, does not admit a
+    /// payload between the two.
+    #[rstest::rstest]
+    #[case::below_local_safe(7, 8)]
+    #[case::at_local_safe(8, 8)]
+    #[case::between_safe_and_local_safe(6, 5)]
+    #[tokio::test]
+    async fn unsafe_payload_at_or_below_the_local_safe_head_is_skipped(
+        #[case] number: u64,
+        #[case] safe_head: u64,
+    ) {
+        let cfg = Arc::new(RollupConfig::default());
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        let mut state = TestEngineStateBuilder::new()
+            .with_unsafe_head(test_block_info(8))
+            .with_local_safe_head(test_block_info(8))
+            .with_safe_head(test_block_info(safe_head))
+            .build();
+        let before = state;
+        let block = test_l2_block(number, Default::default(), 0);
+        let task = InsertTask::new(
+            Arc::new(client),
+            cfg,
+            OpExecutionPayloadEnvelope::V1(ExecutionPayloadV1::from_block_slow(&block)),
+            false,
+            Arc::new(NoopBlockSink),
+        );
+
+        let err = task.execute(&mut state).await.unwrap_err();
+
+        assert!(
+            matches!(err, InsertTaskError::BelowLocalSafeHead { number: n, local_safe_head: 8 } if n == number),
+            "got {err:?}"
+        );
+        assert_eq!(err.severity(), EngineTaskErrorSeverity::Skip);
+        assert_eq!(state, before);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
+
+    /// A derived payload is not gossip: it may land at the local-safe head, and is still imported
+    /// with `engine_newPayload` and a forkchoice update that makes it the safe heads.
+    #[tokio::test]
+    async fn safe_payload_at_the_local_safe_head_is_imported() {
+        let envelope = OpExecutionPayloadEnvelope::V1(ExecutionPayloadV1::from_block_slow(
+            &test_l2_block(0, Default::default(), 0),
+        ));
+        // Pin genesis to this block so the L2BlockInfo can be built without an L1-info deposit.
+        let block: OpBlock = envelope.clone().try_into_block().unwrap();
+        let mut cfg = RollupConfig::default();
+        cfg.genesis.l2.hash = block.header.hash_slow();
+        let cfg = Arc::new(cfg);
+        let valid = || PayloadStatus::from_status(PayloadStatusEnum::Valid);
+        let (client, l1, l2) = test_engine_client(cfg.clone());
+        l2.expect("engine_newPayloadV2", valid());
+        l2.expect(
+            "engine_forkchoiceUpdatedV3",
+            alloy_rpc_types_engine::ForkchoiceUpdated::new(valid()),
+        );
+        // The default state's local-safe head is block 0, the payload's height.
+        let mut state = EngineState::default();
+        let task = InsertTask::new(Arc::new(client), cfg, envelope, true, Arc::new(NoopBlockSink));
+
+        let inserted = task.execute(&mut state).await.unwrap();
+
+        assert_eq!(inserted.block_info.number, 0);
+        assert_eq!(state.sync_state.unsafe_head(), inserted);
+        assert_eq!(state.sync_state.local_safe_head(), inserted);
+        assert_eq!(state.sync_state.safe_head(), inserted);
+        l1.assert_finished();
+        l2.assert_finished();
+    }
 }

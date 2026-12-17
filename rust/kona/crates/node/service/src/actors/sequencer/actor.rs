@@ -860,7 +860,9 @@ const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
             SynchronizeTaskError::UnexpectedPayloadStatus(_) => false,
         },
         InsertTaskError::FromBlockError(_) | InsertTaskError::L2BlockInfoConstruction(_) => true,
-        InsertTaskError::InsertFailed(_) | InsertTaskError::UnexpectedPayloadStatus(_) => false,
+        InsertTaskError::InsertFailed(_) |
+        InsertTaskError::UnexpectedPayloadStatus(_) |
+        InsertTaskError::BelowLocalSafeHead { .. } => false,
     }
 }
 

@@ -26,6 +26,14 @@ pub enum InsertTaskError {
     /// The forkchoice update call to consolidate the block into the engine state failed.
     #[error(transparent)]
     ForkchoiceUpdateFailed(#[from] SynchronizeTaskError),
+    /// The unsafe payload is at or below the local-safe head, which derivation already settled.
+    #[error("Unsafe payload {number} is at or below the local-safe head {local_safe_head}")]
+    BelowLocalSafeHead {
+        /// The number of the unsafe payload.
+        number: u64,
+        /// The number of the local-safe head.
+        local_safe_head: u64,
+    },
 }
 
 impl EngineTaskError for InsertTaskError {
@@ -38,6 +46,7 @@ impl EngineTaskError for InsertTaskError {
                 EngineTaskErrorSeverity::Temporary
             }
             Self::ForkchoiceUpdateFailed(inner) => inner.severity(),
+            Self::BelowLocalSafeHead { .. } => EngineTaskErrorSeverity::Skip,
         }
     }
 }
