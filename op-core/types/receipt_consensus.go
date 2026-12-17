@@ -170,7 +170,7 @@ func (r *Receipt) Size() common.StorageSize {
 			size += common.StorageSize(unsafe.Sizeof(*v)) + common.StorageSize(v.BitLen()/8)
 		}
 	}
-	for _, v := range []*uint64{r.DepositNonce, r.DepositReceiptVersion, r.L1BaseFeeScalar, r.L1BlobBaseFeeScalar, r.OperatorFeeScalar, r.OperatorFeeConstant, r.DAFootprintGasScalar} {
+	for _, v := range []*uint64{r.DepositNonce, r.DepositReceiptVersion, r.L1BaseFeeScalar, r.L1BlobBaseFeeScalar, r.OperatorFeeScalar, r.OperatorFeeConstant, r.DAFootprintGasScalar, r.OPGasRefund} {
 		if v != nil {
 			size += common.StorageSize(unsafe.Sizeof(*v))
 		}
