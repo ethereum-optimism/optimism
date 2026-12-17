@@ -249,7 +249,7 @@ pub struct ProposerConfig {
 
     /// Optional directory for the on-disk preimage stores and log trees of witness collections.
     /// Absent = they stay in memory. At startup the proposer creates it and removes the
-    /// `collection-*` entries that a previous process left there.
+    /// `collection-*` and `game-*` entries that a previous process left there.
     pub data_dir: Option<PathBuf>,
 
     /// Addresses besides the signer whose games this proposer owns

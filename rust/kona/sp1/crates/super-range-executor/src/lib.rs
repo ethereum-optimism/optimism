@@ -292,7 +292,8 @@ impl SynthesizedExecution {
     ///
     /// `batches` are the public values of the log-commitment batch proofs that the consolidation
     /// stdin will carry; the run takes the guest's path for them (see [`VerifiedLogCommitments`]).
-    /// With `log_tree_dir`, the run keeps the log trees it builds there, and builds each tree once.
+    /// With `log_tree_dir`, an existing directory, the run reads the log trees stored there and
+    /// stores each tree it builds. Runs can share the directory, also at the same time.
     pub async fn collect_consolidation_witness(
         &self,
         host: InteropHost,
