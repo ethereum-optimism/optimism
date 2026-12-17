@@ -15,7 +15,51 @@ diataxis: reference
 
 **kona-host** runs natively alongside the prover, serving as the [Preimage Oracle](https://specs.optimism.io/fault-proof/index.html) server that supplies chain data to kona-client during proof execution.
 
-<Update label="September 8, 2026" description="v1.7.0" tags={["Latest", "Stable"]}>
+<Update label="December 2, 2026" description="v1.10.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!CAUTION]
+> This is a required release for op-challenger operators on OP Mainnet, Unichain, Ink and Soneium and their Sepolia testnets, and a strongly recommended one for everyone else. It contains the Lagoon activation times and interop dependency sets for those chains, fixes for proof generation that never completed, and fixes for websocket RPC connections and beacon error logging.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-host/v1.10.0)
+
+</Update>
+
+<Update label="October 23, 2026" description="v1.9.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for op-challenger operators running kona-host v1.8.1, and a strongly recommended one for operators on v1.8.0 or earlier, because it also contains the eMudhra certificate authority fixes from v1.8.1. It contains stricter dependency-set validation at startup, support for beacon nodes that serve `SLOT_DURATION_MS`, and a TLS library security update.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-host/v1.9.0)
+
+</Update>
+
+<Update label="October 22, 2026" description="v1.8.1" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a strongly recommended release for all chains. It contains security fixes for the compromised eMudhra certificate authority (CVE-2026-111943) and no changes to the proof program.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-host/v1.8.1)
+
+</Update>
+
+<Update label="October 1, 2026" description="v1.8.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all chains. It contains a derivation fix for malformed batches that only a faulty batcher could produce, stricter handling of execution errors, an EVM update, a TLS security fix, and preimage server fixes. Run it with the kona-client v1.8.0 absolute prestates.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-host/v1.8.0)
+
+</Update>
+
+<Update label="September 9, 2026" description="v1.7.0" tags={["Stable"]}>
 
 ## Overview
 

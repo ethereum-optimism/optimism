@@ -15,7 +15,51 @@ diataxis: reference
 
 **kona-client** is the bare-metal fault proof program that executes the OP Stack state transition on a MIPS prover. It is the primary fault proof program for OP Stack chains. See the [fault proof specs](https://specs.optimism.io/fault-proof/index.html).
 
-<Update label="September 8, 2026" description="v1.7.0" tags={["Latest", "Stable"]}>
+<Update label="December 2, 2026" description="v1.10.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!CAUTION]
+> This is a required release for all chains running kona-client fault proofs. It contains the Lagoon activation times and interop dependency sets for OP Mainnet, Unichain, Ink and Soneium and their Sepolia testnets, a fix that lets proofs complete for blocks that destroy and re-create an account, and a stricter check on custom-config prestate builds.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-client/v1.10.0)
+
+</Update>
+
+<Update label="October 23, 2026" description="v1.9.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+> This is an optional release. It contains the image CA trust store update from v1.8.1, and no change to proof execution for existing chains.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-client/v1.9.0)
+
+</Update>
+
+<Update label="October 22, 2026" description="v1.8.1" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+> This is an optional release. It contains an update to the image's CA trust store; the kona-client program itself is unchanged.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-client/v1.8.1)
+
+</Update>
+
+<Update label="October 1, 2026" description="v1.8.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all chains. It contains a derivation fix for malformed batches that only a faulty batcher could produce, stricter handling of execution errors in the proof program, and an EVM update, and it requires the new absolute prestates.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-client/v1.8.0)
+
+</Update>
+
+<Update label="September 9, 2026" description="v1.7.0" tags={["Stable"]}>
 
 ## Overview
 

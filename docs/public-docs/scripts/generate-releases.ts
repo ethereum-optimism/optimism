@@ -506,10 +506,13 @@ async function main(): Promise<void> {
   // Merge into a flat array; each component only sees its own repo's releases.
   const releases = (repo: string) => releasesByRepo.get(repo) ?? [];
 
-  // Find the most recent release for each component
+  // Find the most recent stable release for each component. The index page lists
+  // "latest stable releases", so a newer prerelease (RC, dev-test) must not win;
+  // fall back to the most recent release only when a component has no stable one.
   const latestByComponent = new Map<string, GitHubRelease>();
   for (const component of COMPONENTS) {
-    const latest = releases(component.repo).find((r: GitHubRelease) => r.tag_name.startsWith(component.prefix));
+    const all = releases(component.repo).filter((r: GitHubRelease) => r.tag_name.startsWith(component.prefix));
+    const latest = all.find((r) => !isRC(r)) ?? all[0];
     if (latest) {
       latestByComponent.set(component.slug, latest);
     }

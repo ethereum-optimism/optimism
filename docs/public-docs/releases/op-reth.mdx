@@ -15,7 +15,125 @@ diataxis: reference
 
 **op-reth** is the OP Stack execution layer (EL) built on [Reth](https://reth.rs), a modular, high-performance Rust Ethereum node. It is the recommended execution client for OP Stack chains, replacing op-geth.
 
-<Update label="October 1, 2026" description="v2.5.0" tags={["Latest", "Stable"]}>
+<Update label="December 9, 2026" description="v2.12.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a required release for sequencers on the chains that activate interop with the Lagoon hardfork ([Upgrade 22](https://docs.optimism.io/notices/upgrade-22)): OP Sepolia and Unichain Sepolia (Thu 10 Dec 2026 16:00:01 UTC) and OP Mainnet and Unichain (Mon 11 Jan 2027 16:00:01 UTC, pending Optimism Governance approval). It is strongly recommended for nodes on those chains' transaction ingress path, and recommended for everyone else. Every node on a network listed under [Chain Configuration](#chain-configuration) must run v2.10.0 or later, such as this release, before Lagoon activates.
+>
+> On those four chains, set `--rollup.interop-http` to an [op-interop-filter](https://docs.optimism.io/chain-operators/tools/op-interop-filter) before Lagoon activates, or interop transactions will not reach blocks. See [Breaking changes](#breaking-changes).
+
+This release also hardens the interop transaction pool and stops syncing nodes from banning their peers.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.12.0)
+
+</Update>
+
+<Update label="December 8, 2026" description="v2.11.1" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-reth operators. It updates the image's OpenSSL to fix vulnerabilities that image scanners can report against v2.11.0. None of the vulnerable code is reachable in op-reth. It also fixes memory growth in op-reth's offline commands, such as `init-state`, `stage`, `re-execute`, `prune` and `db`. A running node (`op-reth node`) behaves as in [op-reth v2.11.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.11.0): flags, environment variables, defaults and the Rust dependencies compiled into op-reth are unchanged. Operators of the networks that activate Lagoon (scheduled since [op-reth v2.10.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.10.0)) must run v2.10.0 or later, such as this release, before activation.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.11.1)
+
+</Update>
+
+<Update label="December 1, 2026" description="v2.11.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-reth operators. It updates reth to [v2.8.1](https://github.com/paradigmxyz/reth/releases/tag/v2.8.1), which changes several RPC, transaction pool and metrics behaviours and defaults. It also removes the broken built-in `--chain` configs for Boba and Celo, and fixes conditional transaction expiry and a case where a valid payload could be reported as invalid. Operators of the networks with Lagoon activations listed below must run this release, or v2.10.0 or later, before activation.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.11.0)
+
+</Update>
+
+<Update label="November 25, 2026" description="v2.10.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a required release for operators using built-in chain configs on the networks with Lagoon activation times below, and a strongly recommended release for nodes serving historical proofs or consuming subblocks. It adds the Lagoon schedule, fixes incorrect historical proofs after an unwind, and improves recovery when a subblocks feed stalls.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.10.0)
+
+</Update>
+
+<Update label="November 16, 2026" description="v2.9.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-reth operators. It updates reth to v2.7.0, which brings breaking RPC changes and new RPC and engine defaults. It also adds the sepolia-devnet-4, -5 and -6 chain configs and fixes the interop filter's `endpoint.up` metric.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.9.0)
+
+</Update>
+
+<Update label="November 10, 2026" description="v2.8.2" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+> All op-reth operators should upgrade to this release. It contains a fix for the interop transaction pool's `endpoint.up` metric.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.8.2)
+
+</Update>
+
+<Update label="November 5, 2026" description="v2.8.1" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> All node operators should upgrade to this release. It contains a bug fix for the `eth_capabilities` endpoint.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.8.1)
+
+</Update>
+
+<Update label="October 27, 2026" description="v2.8.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-reth operators. It contains the update to reth v2.6.0, which removes the block access list flags and changes several defaults, the removal of v1 historical-proofs storage, a fix that makes op-reth reject derived blocks with an invalid transaction so the rollup node replaces them with a deposits-only block, crash recovery for `--proofs-history` nodes, fixes for `--rollup.historicalrpc` lookups, and header `extraData` validation that matches op-geth.
+>
+> **Storage v1 is deprecated and will reach end-of-life in January 2027**. See the [notice](https://docs.optimism.io/notices/op-reth-storage-v1-deprecation#op-reth-storage-v1-deprecation-and-migration-to-storage-v2) for details.
+
+op-reth v2.7.0 was tagged but never published, so its changes are listed here too. The CVE-2026-111943 certificate fixes from v2.6.1 are also in this release.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.8.0)
+
+</Update>
+
+<Update label="October 22, 2026" description="v2.6.1" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a strongly recommended release for all op-reth operators. It contains security fixes for the compromised eMudhra certificate authority (CVE-2026-111943): op-reth no longer trusts the compromised intermediate certificates, and the image no longer trusts the eMudhra roots.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.6.1)
+
+</Update>
+
+<Update label="October 7, 2026" description="v2.6.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-reth operators. It contains the update to reth v2.5.2, which removes two engine flags and changes the engine's persistence defaults, and a transaction pool fix for senders whose later transactions cannot cover their L1 data and operator fees.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.6.0)
+
+</Update>
+
+<Update label="October 1, 2026" description="v2.5.0" tags={["Stable"]}>
 
 ## Overview
 
@@ -73,21 +191,24 @@ Note: if you run op-rbuilder, pair this release with [op-rbuilder/v0.4.14](https
 
 <Update label="July 31, 2026" description="v2.4.1" tags={["Stable"]}>
 
-> [!CAUTION]
+> [!WARNING]
 > **Breaking change — forwarded txpool admission is now opt-in** ([#22053](https://github.com/ethereum-optimism/optimism/pull/22053)).
 > Nodes that relied on forwarded transactions being admitted to the pool must now enable this explicitly, or they will silently stop accepting them.
 
-> [!CAUTION]
-> The historical proofs v1 database format will be deprecated by Aug 31st. Start migrating all your proof nodes to the new v2 format (it is also much more efficient) by regenerating the proofs db at v2 for the required block range.
+> [!WARNING]
+> **Deprecation:** The historical proofs v1 database format will be deprecated by Aug 31st. Start migrating all your proof nodes to the new v2 format (it is also much more efficient) by regenerating the proofs db at v2 for the required block range.
 
-> [!CAUTION]
-> The `import-op` + `import-receipts-op` commands will be deprecated by Aug 31st. If you need continued support for these, please reach out to us.
+> [!WARNING]
+> **Deprecation:** The `import-op` + `import-receipts-op` commands will be deprecated by Aug 31st. If you need continued support for these, please reach out to us.
 
 > [!IMPORTANT]
 > Two further transaction-pool admission changes affect which transactions are accepted:
 > L1-info deposit gas is now reserved in the pool gas limit for op-geth parity ([#21548](https://github.com/ethereum-optimism/optimism/pull/21548)),
 > and the Isthmus operator fee is reserved in the pool balance check ([#21609](https://github.com/ethereum-optimism/optimism/pull/21609)).
 > Secure (`wss://`) flashblocks endpoints now work — previously any `wss://` flashblocks URL panicked on the first TLS handshake ([#21898](https://github.com/ethereum-optimism/optimism/pull/21898)).
+
+> [!IMPORTANT]
+> **APKO migration** we are migrating our docker builds to [apko](https://github.com/chainguard-dev/apko). We distribute 2 images here: one built with docker and one built with apko. This change lets us improve the security of our images in terms of lower CVEs and improved posture against supply chain attacks. The APKO builds for any component will be available at `https://us-docker.pkg.dev/oplabs-tools-artifacts/images/nexus/:` (notice the `nexus` subpath). Docker builds use the traditional paths. In this release (and only in this release) all apko builds ship without `apk-tools` so it's not possible to easily install APK packages in them. If you need to install tools in these images, for instance for debugging, please use the docker builds. The `nexus` subpath is temporary and will go away when we stop building with docker.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.4.1)
 
@@ -179,85 +300,5 @@ op-reth can now load OP Sepolia and OP Mainnet timestamps from the superchain re
 > This release contains support for historical proofs storage format v2. It can be enabled by setting `--proofs-history.storage-version=v2`. Note that the proofs data has to be reinitialized if switching to the new storage version format. See [the docs](https://docs.optimism.io/node-operators/reference/op-reth-historical-proof-config#op-reth-historical-proof-configuration) for further details.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.2.3)
-
-</Update>
-
-<Update label="May 11, 2026" description="v2.2.2" tags={["Stable"]}>
-
-This is a bug fix release of op-reth.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.2.2)
-
-</Update>
-
-<Update label="May 4, 2026" description="v2.2.1" tags={["Stable"]}>
-
-> [!CAUTION]
-> **Recomended upgrade for operators running op-reth v2.0.0 and above with historical proofs activated**
-> This upgrade fixes some errors in op-reth for historical proofs computation and bumps reth to v2.2.0.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.2.1)
-
-</Update>
-
-<Update label="April 29, 2026" description="v2.2.0" tags={["Stable"]}>
-
-This release includes bug fixes, updates to NUT bundle types, and removes deprecated ProtocolVersions support.
-
-This version includes Superchain Registry updates for Worldchain and is a required update for that network
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.2.0)
-
-</Update>
-
-<Update label="April 21, 2026" description="v2.1.0" tags={["Stable"]}>
-
-> [!IMPORTANT]
-> This is a strongly recommended release as it bumps the underlying reth dependency to its official 2.0.0 release.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.1.0)
-
-</Update>
-
-<Update label="April 15, 2026" description="v2.0.0" tags={["Stable"]}>
-
-## Description
-
-This release ports most of the changes from `reth 2.0` into `op-reth`. It also ports `op-revm` to `ethereum-optimism/optimism`, completing the migration of the op-variants of paradigm/tempo crates to `ethereum-optimism/optimism`.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v2.0.0)
-
-</Update>
-
-<Update label="April 2, 2026" description="v1.11.5" tags={["Stable"]}>
-
-## What's Changed in op-reth/v1.11.5
-* fix(proofs-exex): error if state unavailable instead of falling back to historical provider by @dhyaniarun1993 in [#19855](https://github.com/ethereum-optimism/optimism/pull/19855)
-* fix(op-alloy): resolve `NetworkWallet` conflict with alloy 1.8 by @suchapalaver in [#19756](https://github.com/ethereum-optimism/optimism/pull/19756)
-* feat(op-reth): Drop interop transactions after reorg by @wwared in [#19814](https://github.com/ethereum-optimism/optimism/pull/19814)
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v1.11.5)
-
-</Update>
-
-<Update label="March 17, 2026" description="v1.11.3" tags={["Stable"]}>
-
-> [!WARNING] 
-> **This is an essential bug fix release for all chains. See the upstream release notes (https://github.com/paradigmxyz/reth/releases/tag/v1.11.1, https://github.com/paradigmxyz/reth/releases/tag/v1.11.2 and https://github.com/paradigmxyz/reth/releases/tag/v1.11.3) for guidance regarding backwards compatibility.**
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v1.11.3)
-
-</Update>
-
-<Update label="February 20, 2026" description="v1.11.0" tags={["Stable"]}>
-
-## Description
-
-First `op-reth` release from the optimism monorepo.
-
-Major changes:
-- Imports historical proofs generation tooling to `op-reth`
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth/v1.11.0)
 
 </Update>

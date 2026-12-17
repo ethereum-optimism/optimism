@@ -15,7 +15,118 @@ diataxis: reference
 
 **kona-node** is a Rust implementation of the [rollup-node spec](https://specs.optimism.io/protocol/rollup-node.html), backed by kona-derive. It is a Rust-native alternative to op-node.
 
-<Update label="October 1, 2026" description="v1.7.1" tags={["Latest", "Stable"]}>
+<Update label="December 8, 2026" description="v1.14.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+> [!IMPORTANT]
+> This is a recommended release for kona-node operators. `--l2-engine-timeout` now takes effect: a node that does not set it behaves as before, but if you set it, check its value before you upgrade. The release also updates a dependency and the image's OpenSSL to fix vulnerabilities that image scanners can report against v1.13.0. None of the vulnerable code is reachable in kona-node. Operators of the chains that activate Lagoon (scheduled since [kona-node v1.12.0](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node%2Fv1.12.0)) must run v1.12.0 or later, such as this release, before activation.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.14.0)
+
+</Update>
+
+<Update label="December 1, 2026" description="v1.13.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+This release changes how a kona-node sequencer starts and how the RPC server is exposed. The sequencer boots stopped unless `--sequencer.start` is set, the admin API is always served, and the RPC server binds to `127.0.0.1` by default. Read the breaking changes before you upgrade. The release also makes the L1 finalized poll interval configurable, with op-node's default, and adds the `optimism_dependencySet` RPC. It keeps the Lagoon activation schedule introduced in v1.12.0.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.13.0)
+
+</Update>
+
+<Update label="November 25, 2026" description="v1.12.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is intended for testing. Production deployments should use `op-node`.
+
+This release includes the Lagoon activation schedule and changes the startup requirements for the peer bootstore and L1 RPC. It also improves sync recovery and restores compatibility with Go clients that read the rollup config.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.12.0)
+
+</Update>
+
+<Update label="November 16, 2026" description="v1.11.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+This release changes which address kona-node advertises when it listens on all interfaces, and makes it refuse to start on alt-DA chains. Review the breaking changes before you upgrade. It also enforces peer blocks on inbound and already-open connections, holds derivation until a failed pipeline reset succeeds, and lets `superroot_atTimestamp` answer for blocks far below the recorded safe head.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.11.0)
+
+</Update>
+
+<Update label="November 5, 2026" description="v1.10.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+This release removes every subcommand except `node`, and changes several flags and RPC methods to match op-node. Review the breaking changes before you upgrade. It also adds static peers, makes sequencing with op-conductor safer, and fixes two cases where kona-node's safe chain could diverge from op-node's.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.10.0)
+
+</Update>
+
+<Update label="October 27, 2026" description="v1.9.0" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+This release includes the changes from kona-node v1.8.0, which was tagged but never published. A sequencer now needs a valid block signer at startup (see Breaking changes). If you run kona-node with op-reth, upgrade kona-node before or together with op-reth v2.8.0.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.9.0)
+
+</Update>
+
+<Update label="October 22, 2026" description="v1.7.3" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+This release contains security fixes for the compromised eMudhra certificate authority (CVE-2026-111943).
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.7.3)
+
+</Update>
+
+<Update label="October 7, 2026" description="v1.7.2" tags={["Stable"]}>
+
+## Overview
+
+> [!NOTE]
+>
+> `kona-node` is not production-ready. Production deployments should use `op-node`.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.7.2)
+
+</Update>
+
+<Update label="October 1, 2026" description="v1.7.1" tags={["Stable"]}>
 
 ## Overview
 
@@ -59,7 +170,7 @@ diataxis: reference
 > Derivation correctness: span-batch transaction type prefixes are now preserved ([#21808](https://github.com/ethereum-optimism/optimism/pull/21808)).
 
 > [!IMPORTANT]
-> **APKO Docker images:** Starting with this release, the Docker URL contains an additional `/nexus` in its path, see full Docker image path below. Our Docker builds are now APKO based and during a transition period, the APKO-based images for any component will be available at `https://us-docker.pkg.dev/oplabs-tools-artifacts/images/nexus/<component>:<version>`. When we migrate to APKO-only images, we may remove the `/nexus` again from our image paths and will give another notice in this case.
+> **APKO migration** we are migrating our docker builds to [apko](https://github.com/chainguard-dev/apko). We distribute 2 images here: one built with docker and one built with apko. This change lets us improve the security of our images in terms of lower CVEs and improved posture against supply chain attacks. The APKO builds for any component will be available at `https://us-docker.pkg.dev/oplabs-tools-artifacts/images/nexus/:` (notice the `nexus` subpath). Docker builds use the traditional paths. In this release (and only in this release) all apko builds ship without `apk-tools` so it's not possible to easily install APK packages in them. If you need to install tools in these images, for instance for debugging, please use the docker builds. The `nexus` subpath is temporary and will go away when we stop building with docker.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.6.3)
 
@@ -152,108 +263,5 @@ This version includes Superchain Registry updates for Worldchain and is a requir
 > This is a strongly recommended release as it fixes various bugs in the derivation pipeline.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.3.0)
-
-</Update>
-
-<Update label="April 13, 2026" description="v1.2.15" tags={["Stable"]}>
-
-This is a recommended release containing correctness and stability fixes for kona-node.
-
-   ## What's Changed in kona-node/v1.2.15
-   * fix(kona/protocol): add bounds checks in `read_tx_data` for truncated and oversized payloads, preventing malformed payload panics and aligning behavior with op-node
- ([#19904](https://github.com/ethereum-optimism/optimism/pull/19904))
-   * fix(kona/derive): reset the indexed traversal pipeline on Holocene activation so interop clients apply required system config updates correctly ([#19905](https://github.com/ethereum-optimism/optimism/pull/19905))
-   * fix(kona-node): handle a missing L1 origin block in the sequencer by recovering with an engine reset instead of panicking ([#19945](https://github.com/ethereum-optimism/optimism/pull/19945))
-   * fix(kona): use deterministic `BTreeMap` JSON serialization in the interop host to avoid cross-process divergence in serialized preimages ([#19906](https://github.com/ethereum-optimism/optimism/pull/19906))
-   * fix(kona): improve interop consolidation by sending the `L2Transactions` hint before trie walks, skipping re-validation of deposit-only replacement blocks, and removing an obsolete replacement deposit transaction
- ([#19850](https://github.com/ethereum-optimism/optimism/pull/19850), [#19890](https://github.com/ethereum-optimism/optimism/pull/19890), [#19894](https://github.com/ethereum-optimism/optimism/pull/19894))
-   * feat!(rust): upgrade core Rust dependencies, including alloy-evm and reth, for the kona workspace ([#19854](https://github.com/ethereum-optimism/optimism/pull/19854))
-   * refactor(kona): remove native rollup-boost support from kona-node; operators that rely on rollup-boost should run it as a standalone sidecar and point kona-node’s L2 engine URL at it
- ([#19900](https://github.com/ethereum-optimism/optimism/pull/19900))
-   * fix(kona-proof-interop): improve rollup config warnings to report only missing chain IDs ([#19729](https://github.com/ethereum-optimism/optimism/pull/19729))
-
-   **Full Changelog**: https://github.com/ethereum-optimism/optimism/compare/kona-node/v1.2.14...kona-node/v1.2.15
-
-   🚢 Docker Image: https://us-docker.pkg.dev/oplabs-tools-artifacts/images/kona-node:v1.2.15
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.15)
-
-</Update>
-
-<Update label="April 2, 2026" description="v1.2.14" tags={["Stable"]}>
-
-## What's Changed in kona-node/v1.2.14
-* fix(kona/derive): use walked-back system config on pipeline reset by @sebastianst in [#19792](https://github.com/ethereum-optimism/optimism/pull/19792)
-* fix(op-alloy): resolve `NetworkWallet` conflict with alloy 1.8 by @suchapalaver in [#19756](https://github.com/ethereum-optimism/optimism/pull/19756)
-* feat(op-reth): Drop interop transactions after reorg by @wwared in [#19814](https://github.com/ethereum-optimism/optimism/pull/19814)
-* feat(kona-host): add directory-based kv store compatible with op-program by @ajsutton in [#19803](https://github.com/ethereum-optimism/optimism/pull/19803)
-* chore(kona): remove dead interop_message_expiry_window from RollupConfig by @digorithm in [#19810](https://github.com/ethereum-optimism/optimism/pull/19810)
-* fix(kona): use configurable message expiry window in MessageGraph by @digorithm in [#19765](https://github.com/ethereum-optimism/optimism/pull/19765)
-* fix(kona/proof): several fixes to kona-proof. by @theochap in [#19775](https://github.com/ethereum-optimism/optimism/pull/19775)
-* chore(rust): misc clippy fixes on crates by @mablr in [#19736](https://github.com/ethereum-optimism/optimism/pull/19736)
-* ci: use cargo-auditable for Rust image builds by @falcorocks in [#19770](https://github.com/ethereum-optimism/optimism/pull/19770)
-* feat(op-alloy-evm): add `OpEvm::into_inner` method by @mablr in [#19735](https://github.com/ethereum-optimism/optimism/pull/19735)
-* feat(op-devstack): respect DEVSTACK_L2EL_KIND and DEVSTACK_L2CL_KIND in all single-chain runtimes by @joshklop in [#19653](https://github.com/ethereum-optimism/optimism/pull/19653)
-
-Operator note: interop_message_expiry_window was removed from RollupConfig. Any existing serialized configs or fixtures that still include this field may fail to deserialize and should be updated before rollout.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.14)
-
-</Update>
-
-<Update label="March 31, 2026" description="v1.2.13" tags={["Stable"]}>
-
-This is an optional release.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.13)
-
-</Update>
-
-<Update label="March 17, 2026" description="v1.2.12" tags={["Stable"]}>
-
-## What's Changed in kona-node/v1.2.12
-
-> [!NOTE] 
-> This release contains fixes to the derivation pipeline to guard against malicious behavior from the op-batcher
-
-* chore(cannon): migrate Makefile to justfile by @ajsutton in [#19474](https://github.com/ethereum-optimism/optimism/pull/19474)
-* fix(kona/derive): add over-fill check in BlobSource::load_blobs by @ajsutton in [#19364](https://github.com/ethereum-optimism/optimism/pull/19364)
-* fix(kona/derive): make syscfg update failure non-fatal in L1Traversal by @ajsutton in [#19358](https://github.com/ethereum-optimism/optimism/pull/19358)
-* fix(kona/derive): return Reset instead of Critical on blob under-fill in BlobData::fill by @ajsutton in [#19362](https://github.com/ethereum-optimism/optimism/pull/19362)
-* fix(kona/derive): copy origin field during Holocene BatchQueue→BatchValidator transition by @ajsutton in [#19360](https://github.com/ethereum-optimism/optimism/pull/19360)
-* fix(kona/protocol): add bounds checks in span batch decode to prevent panics on truncated input by @ajsutton in [#19361](https://github.com/ethereum-optimism/optimism/pull/19361)
-* fix(kona/derive): accept EIP-4844 type-3 batcher txs in CalldataSource by @ajsutton in [#19355](https://github.com/ethereum-optimism/optimism/pull/19355)
-* kona(derive): remove dead EthereumDataSourceVariant file by @ajsutton in [#19341](https://github.com/ethereum-optimism/optimism/pull/19341)
-* feat(kona): add Karst hardfork support by @maurelian in [#19372](https://github.com/ethereum-optimism/optimism/pull/19372)
-* chore(kona): remove deprecated supervisor crates by @theochap in [#19290](https://github.com/ethereum-optimism/optimism/pull/19290)
-* op-reth: bump reth/op-reth to v1.11.1 and MSRV to 1.92 by @theochap in [#19292](https://github.com/ethereum-optimism/optimism/pull/19292)
-
-**Full Changelog**: https://github.com/ethereum-optimism/optimism/compare/kona-node/v1.2.11-rc.2...kona-node/v1.2.12
-
-🚢 Docker Image: https://us-docker.pkg.dev/oplabs-tools-artifacts/images/kona-node:v1.2.12
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.12)
-
-</Update>
-
-<Update label="March 6, 2026" description="v1.2.11" tags={["Stable"]}>
-
-> [!TIP]
-> This is an essential release. It fixes two bugs which can cause a safe head stall if there is an L1 re-org.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.11)
-
-</Update>
-
-<Update label="March 3, 2026" description="v1.2.10" tags={["Stable"]}>
-
-## Description
-
-First official release of `kona-node` in the optimism monorepo.
-
-> [!NOTE]
-> This is an optional release.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/kona-node/v1.2.10)
 
 </Update>
