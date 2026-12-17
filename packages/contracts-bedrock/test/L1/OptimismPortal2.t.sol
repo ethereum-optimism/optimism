@@ -3381,6 +3381,18 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
 
     event DepositHeld(bytes32 indexed id);
 
+    function setUp() public override {
+        super.setUp();
+        // In a fork test, the fork block's deposits already count toward its maxResourceLimit.
+        vm.roll(block.number + 1);
+    }
+
+    /// @notice Tests that setUp leaves the block the Portal last metered, so no gas is bought yet.
+    function test_setUp_startsInUnmeteredBlock_succeeds() external view {
+        (,, uint64 prevBlockNum) = optimismPortal2.params();
+        assertLt(prevBlockNum, block.number);
+    }
+
     /// @notice Tests that `depositTransaction` reverts when the destination address is non-zero
     ///         for a contract creation deposit.
     function test_depositTransaction_contractCreation_reverts() external {
@@ -3763,7 +3775,6 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         emit DepositHeld(BridgeHookHashing.hashItem(item));
 
         vm.deal(depositor, _mint);
-        vm.roll(block.number + 1);
         // On Amsterdam, each ETH transfer also emits a log (EIP-7708). Count only the Portal's logs.
         vm.recordLogs();
         vm.prank(depositor, depositor);
@@ -4003,7 +4014,6 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         );
         vm.expectCall(address(l1StandardBridge), holdCall);
 
-        vm.roll(block.number + 1);
         vm.startStateDiffRecording();
         vm.prank(address(l1CrossDomainMessenger));
         optimismPortal2.depositTransaction(Predeploys.L2_CROSS_DOMAIN_MESSENGER, 0, 500_000, false, data);
@@ -4183,6 +4193,14 @@ contract OptimismPortal2_CompleteDepositTransaction_Test is OptimismPortal2_Reen
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
         forceSetBridgeHook(hook);
         vm.mockCall(hook, abi.encodePacked(IBridgeHook.screenDeposit.selector), abi.encode(false));
+        // Fresh block, as in OptimismPortal2_DepositTransaction_Test.setUp.
+        vm.roll(block.number + 1);
+    }
+
+    /// @notice Tests that setUp leaves the block the Portal last metered, so no gas is bought yet.
+    function test_setUp_startsInUnmeteredBlock_succeeds() external view {
+        (,, uint64 prevBlockNum) = optimismPortal2.params();
+        assertLt(prevBlockNum, block.number);
     }
 
     /// @notice Tests that a completed deposit is locked and emitted exactly as if it had passed.
