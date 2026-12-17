@@ -123,7 +123,7 @@ Every game takes the table path, unless `OP_ZK_PROPOSER_LOG_PATH=receipts` turns
 only for chains with interop off; the proposer warns at startup). Before any witness collection,
 the proposer scans the span's executing messages, and it makes no batches when no message
 references a block below a head. Otherwise it
-proves each referenced block once in batches: `batch_log_blocks` cuts the blocks, ordered by chain
+proves the referenced blocks in batches: `batch_log_blocks` cuts the blocks, ordered by chain
 and number, into the fewest even groups by `estimate_log_block_pgu` (`split_log_batches`), and
 halves any group still over a cap. A batch of several blocks whose stdin is over the stdin limit,
 or that SPN cannot execute, is split again into halves that take their entries from it, so the
@@ -132,10 +132,17 @@ split reads no receipts. Before each consolidation request, it computes
 the budget (`EstimateOverBudget`) or whose stdin is over the stdin limit (`StdinTooLarge`), and it
 does both checks before it submits the span's range request. The consolidation stdin check counts
 1.5 MiB (`LOG_BATCH_PROOF_STDIN_BYTES`) for each batch proof that the request will carry, since the
-proofs do not exist yet. A single timestamp is submitted whatever its estimate; one whose
-consolidation is over the stdin limit is unprovable, and one that SPN cannot execute stays
-terminal, on either path. On the table path, a run that read a block below a head without an
-entry fails the attempt, and the next attempt scans the span again.
+proofs do not exist yet. Other timestamps' references can spread one timestamp's blocks over more
+batches than its consolidation can carry. So a single timestamp whose consolidation is over the
+stdin limit with the game's batches gets batches cut the same way over only the blocks it reads,
+taking their entries from the game's batches, when they are fewer (`LogStage::record_own_batches`).
+The attempt fails, and the next one adds them to the stage and collects that timestamp alone
+against them; every other span carries the game's batches, so no request carries a block twice.
+Each such timestamp proves its blocks again, so its proving work grows with its references. A
+single timestamp is submitted whatever its estimate; one whose consolidation is still over the
+stdin limit is unprovable, and one that SPN cannot execute stays terminal, on either path. On the
+table path, a run that read a block below a head without an entry fails the attempt, and the next
+attempt scans the span again.
 
 The estimators are coarse on purpose: a batch is priced by its blocks, logs, and receipts-trie
 bytes, and a consolidation by its chains, message checks, read bytes, opening siblings, batch

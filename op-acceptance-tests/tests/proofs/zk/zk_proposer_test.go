@@ -323,6 +323,79 @@ func TestProposerProvesBelowHeadMessageOnTablePath(gt *testing.T) {
 	)
 }
 
+// TestProposerProvesTimestampReferencingScatteredLogBatches proves a game in
+// which one timestamp references blocks spread across more log batches than
+// one consolidation can carry. Filler timestamps execute every initiating
+// message, so the game's batches cut the initiating blocks in order a few at a
+// time, and the scattered timestamp executes every second message, touching
+// nearly every one of those batches. The game proves only if the scattered
+// timestamp's consolidation carries batches cut over its own references.
+func TestProposerProvesTimestampReferencingScatteredLogBatches(gt *testing.T) {
+	t := devtest.ParallelT(gt)
+	sys := presets.NewSimpleInterop(t,
+		presets.WithZK(),
+		presets.WithoutHonestChallenger(),
+		presets.WithoutHonestProposer(),
+		presets.WithZKProposerOption(sysgo.WithZKFastFinality()),
+		presets.WithZKProposerOption(sysgo.WithZKMetrics()),
+		presets.WithZKProposerOption(sysgo.WithZKOwnedCreator(ownedCreatorKey)),
+		// Keeps every filler and the scattered timestamp in one game.
+		presets.WithZKProposerOption(sysgo.WithZKProposalInterval(60*time.Second)),
+		// The log gas limit leaves about 1M PGU of blocks per batch, two or three
+		// initiating blocks. 32 MiB fits about 21 batch proofs in one consolidation.
+		// The scattered timestamp touches about 28 of the game's batches, over
+		// that, so it gets about 14 of its own, which fit. With 2 s blocks, the
+		// next timestamp repeats its references and gets the same batches.
+		presets.WithZKProposerOption(sysgo.WithZKLogGasLimit(3_750_000)),
+		presets.WithZKProposerOption(sysgo.WithZKMaxStdinBytes(32<<20)),
+		// WithZK pins Jovian at genesis; executing messages need Lagoon.
+		presets.WithDeployerOptions(sysgo.WithInteropAtGenesis()),
+	)
+	rng := rand.New(rand.NewSource(5678))
+
+	aliceA := sys.FunderA.NewFundedEOA(eth.OneEther)
+	aliceB := aliceA.AsEL(sys.L2ELB)
+	sys.FunderB.Fund(aliceB, eth.OneEther)
+	eventLogger := aliceA.DeployEventLogger()
+	// Each message waits for its receipt, so each is in its own block.
+	initMsgs := make([]*dsl.InitMessage, 60)
+	for i := range initMsgs {
+		initMsgs[i] = aliceA.SendRandomInitMessage(rng, eventLogger, 2, 10)
+	}
+	// The margin keeps every initiating block below A's block at B's executing timestamps if B lags.
+	sys.L2ELA.WaitForBlockNumber(bigs.Uint64Strict(initMsgs[len(initMsgs)-1].BlockNumber()) + 3)
+	execTimestamp := func(msgs ...*dsl.InitMessage) uint64 {
+		receipt := aliceB.SendExecMessages(msgs...)
+		return sys.L2ChainB.TimestampForBlockNum(bigs.Uint64Strict(receipt.BlockNumber))
+	}
+
+	var firstFiller uint64
+	for msgs := range slices.Chunk(initMsgs, 6) {
+		timestamp := execTimestamp(msgs...)
+		if firstFiller == 0 {
+			firstFiller = timestamp
+		}
+	}
+	var scattered []*dsl.InitMessage
+	for i := 0; i < len(initMsgs); i += 2 {
+		scattered = append(scattered, initMsgs[i])
+	}
+	scatteredTimestamp := execTimestamp(scattered...)
+	sys.SuperRoots.AwaitValidatedTimestamp(scatteredTimestamp)
+
+	proposer, game := startProposerOnOwnedGame(t, sys, firstFiller-1)
+	t.Require().GreaterOrEqual(game.L2SequenceNumber(), scatteredTimestamp, "the game must span every filler and the scattered timestamp")
+
+	game.WaitForProposalStatus(proofs.ZKProposalUnchallengedAndValidProofProvided)
+	// The game would also prove if the scenario drifted under the stdin limit, so
+	// assert that a timestamp got its own batches. Each one fails a proving
+	// attempt before the next proves it, so proving failures are not asserted.
+	proposer.VerifyState(
+		zkproposer.LogTimestampBatchSetsAtLeast(1),
+		zkproposer.UnprovableGames(0),
+	)
+}
+
 // newReplacedBlockSystem starts an interop system with the ZK proposer, not yet
 // running, whose L2 ELs refuse every request for a block hidden through the
 // returned HiddenBlocks. The proposer owns games from ownedCreatorKey, so tests

@@ -619,6 +619,10 @@ estimate or execution limit; log-batch splits are not counted. A steady rise mea
 chunks are too large for the limits: raise `OP_ZK_PROPOSER_RANGE_SPLIT_COUNT`.
 `op_zk_proposer_range_chain_splits` counts range requests of a single timestamp
 halved by chain for exceeding a size or execution limit.
+`op_zk_proposer_log_timestamp_batch_sets` counts timestamps given their own
+log-commitment batches (see below); each also counts at most one failed attempt in
+`op_zk_proposer_game_proving_error`. Normal traffic never needs them; a rise means a
+game's messages reference blocks spread unusually far across its batches.
 
 `op_zk_proposer_proving_duration_seconds` records only successful runs,
 including the L1 transaction path. Use the task-stats log to investigate stuck work.
@@ -709,7 +713,7 @@ Optional core and operational configuration:
 | `OP_ZK_PROPOSER_MAX_FEE_PER_GAS` | L1 max-fee cap in wei, also applied to fee bumps (default uncapped) |
 | `OP_ZK_PROPOSER_MAX_PRIORITY_FEE_PER_GAS` | L1 priority-fee cap in wei, also applied to fee bumps (default uncapped) |
 | `OP_ZK_PROPOSER_RANGE_SPLIT_COUNT` | chunks per defended span (default `16`, maximum `128`) |
-| `OP_ZK_PROPOSER_MAX_STDIN_BYTES` | encoded stdin bytes that one range, consolidation, or log-commitment request may upload, including embedded batch proofs (default `1610612736`, 1.5 GiB; maximum `2147483648`). The proposer collects the whole witness, so it holds an oversized one in memory before it refuses it, then checks the stdin before submitting it, in mock mode too. A proving task holds its range and consolidation stdin together until the range request is uploaded, and its consolidation stdin until the consolidation request is, so plan memory for twice this limit per concurrent chunk. A span over the limit is bisected, and a single timestamp's range over it is split by chain; a single timestamp's consolidation, or one chain's range, over it makes the game unprovable. The aggregation request is not checked |
+| `OP_ZK_PROPOSER_MAX_STDIN_BYTES` | encoded stdin bytes that one range, consolidation, or log-commitment request may upload, including embedded batch proofs (default `1610612736`, 1.5 GiB; maximum `2147483648`). The proposer collects the whole witness, so it holds an oversized one in memory before it refuses it, then checks the stdin before submitting it, in mock mode too. A proving task holds its range and consolidation stdin together until the range request is uploaded, and its consolidation stdin until the consolidation request is, so plan memory for twice this limit per concurrent chunk. A span over the limit is bisected, and a single timestamp's range over it is split by chain; a single timestamp's consolidation over it is proved again with that timestamp's own log batches when they are fewer (see below). A single timestamp's consolidation still over it, or one chain's range over it, makes the game unprovable. The aggregation request is not checked |
 | `OP_ZK_PROPOSER_MAX_CONCURRENT_RANGE_PROOFS` | child-proof concurrency per game (default `1`) |
 | `OP_ZK_PROPOSER_MAX_CONCURRENT_DEFENSE_TASKS` | concurrent defended games (default `8`, minimum `1`) |
 | `OP_ZK_PROPOSER_FAST_FINALITY_MODE` | prove signer-created owned games while unchallenged (default `false`) |
@@ -792,12 +796,17 @@ An executing message can reference a block below its chain's local safe head. By
 default every game takes the table path: the proposer scans the span's messages and
 makes no batches when no message references such a block. With `LOG_PATH=receipts`, a
 consolidation reads the receipts of each such block instead. On the table path, the
-proposer submits `log-commitment` batch requests that prove each referenced
-block once, under `LOG_GAS_LIMIT`, before any consolidation collection. It cuts the
-blocks evenly into the fewest batches that fit 80% of `LOG_GAS_LIMIT` by estimate,
-4,096 entries, and `MAX_STDIN_BYTES` of witness, and halves any batch still over one.
+proposer submits `log-commitment` batch requests for the referenced blocks, under
+`LOG_GAS_LIMIT`, before any consolidation collection. It cuts the blocks evenly into the
+fewest batches that fit 80% of `LOG_GAS_LIMIT` by estimate, 4,096 entries, and
+`MAX_STDIN_BYTES` of witness, and halves any batch still over one.
 Each consolidation request then waits for and carries the batch proofs of the blocks
-that it reads.
+that it reads. A single timestamp whose consolidation is over `MAX_STDIN_BYTES` with
+the batches it carries gets batches cut the same way over only its own blocks, when they
+are fewer. That attempt fails, and the next one proves the timestamp with them, so a
+block is proved once more for each such timestamp whose own batches differ. A
+consolidation of that timestamp alone carries its own batches; a longer span carries
+the game's.
 Every range, consolidation, and batch stdin must stay under `MAX_STDIN_BYTES`. A
 batch of several blocks whose stdin is over it, or that SPN reports `UNEXECUTABLE`, is
 split into halves that are proved in its place; a chunk whose consolidation was

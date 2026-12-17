@@ -8,7 +8,7 @@
 pub(crate) mod scan;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
 
@@ -63,11 +63,7 @@ impl LogBatch {
     /// blocks' entries from this batch, one entry per block, so no receipts are read.
     pub(crate) fn halves(&self) -> Result<[Self; 2]> {
         ensure!(self.blocks.len() >= 2, "{self} cannot be split");
-        ensure!(
-            self.expected.len() == self.blocks.len() * LOG_COMMITMENT_ENTRY_LEN,
-            "{self} commits {} bytes, not one entry per block",
-            self.expected.len()
-        );
+        self.ensure_entry_per_block()?;
         let groups = split_log_batches(&self.blocks, 2);
         let [first, second]: [Vec<LogBatchBlock>; 2] =
             groups.try_into().map_err(|groups: Vec<_>| {
@@ -76,6 +72,15 @@ impl LogBatch {
         let (first_entries, second_entries) =
             self.expected.split_at(first.len() * LOG_COMMITMENT_ENTRY_LEN);
         Ok([Self::new(first, first_entries.to_vec()), Self::new(second, second_entries.to_vec())])
+    }
+
+    fn ensure_entry_per_block(&self) -> Result<()> {
+        ensure!(
+            self.expected.len() == self.blocks.len() * LOG_COMMITMENT_ENTRY_LEN,
+            "{self} commits {} bytes, not one entry per block",
+            self.expected.len()
+        );
+        Ok(())
     }
 }
 
@@ -135,6 +140,41 @@ pub(crate) async fn make_log_batches(
         .collect())
 }
 
+/// The batches of only the blocks of `served`, receipts roots that `covering` holds, cut like the
+/// game's batches by [`batch_log_blocks`] under `budget` and `witness_limit`. Each takes its
+/// blocks' entries from `covering`, one entry per block, so no receipts are read.
+pub(crate) fn own_log_batches(
+    covering: &[&LogBatch],
+    served: &[B256],
+    budget: u64,
+    witness_limit: u64,
+) -> Result<Vec<LogBatch>> {
+    let mut entries = HashMap::new();
+    for batch in covering {
+        batch.ensure_entry_per_block()?;
+        let (block_entries, _) = batch.expected.as_chunks::<LOG_COMMITMENT_ENTRY_LEN>();
+        let blocks = batch.blocks.iter().zip(block_entries);
+        entries.extend(blocks.map(|(block, entry)| (block.receipts_root, (*block, entry))));
+    }
+    let blocks = served
+        .iter()
+        .map(|root| {
+            entries
+                .get(root)
+                .map(|&(block, _)| block)
+                .with_context(|| format!("served receipts root {root} is in no batch"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(batch_log_blocks(blocks, budget, witness_limit)
+        .into_iter()
+        .map(|blocks| {
+            let expected =
+                blocks.iter().flat_map(|block| entries[&block.receipts_root].1).copied().collect();
+            LogBatch::new(blocks, expected)
+        })
+        .collect())
+}
+
 /// The stdin of `batch`, from its blocks' receipts, checked against `limit`.
 pub(crate) async fn batch_stdin(
     l2: &dyn L2BlockSource,
@@ -151,8 +191,9 @@ pub(crate) async fn batch_stdin(
     Ok(stdin)
 }
 
-/// The indices of the batches that hold a root of `served`, in batch order. Batches hold disjoint
-/// roots, so this is the only cover.
+/// The indices of the batches that hold a root of `served`, in batch order. `batches` are the live
+/// batches of one group, the game's or one timestamp's own, which hold disjoint roots, so this is
+/// the only cover.
 pub(crate) fn cover(batches: &[&LogBatch], served: &[B256]) -> Result<Vec<usize>> {
     let batch_of: BTreeMap<_, _> = batches
         .iter()
@@ -371,6 +412,7 @@ pub(crate) fn consolidation_cost(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kona_sp1_super_range_executor::estimate_log_commitment_pgu;
 
     const LIMIT: u64 = 1_000;
 
@@ -479,6 +521,45 @@ mod tests {
         assert_eq!(cover(&batches, &served).unwrap(), [0, 2]);
         assert!(cover(&batches, &[]).unwrap().is_empty());
         let err = cover(&batches, &[missing(9).receipts_root]).unwrap_err();
+        assert!(err.to_string().contains("in no batch"), "{err}");
+    }
+
+    /// The PGU of each block of an own-batch test.
+    const OWN_PGU: u64 = 1_000_000;
+
+    /// A batch of chain 7's blocks `numbers` at [`OWN_PGU`] each, with one entry per block.
+    fn entry_batch(numbers: &[u64]) -> LogBatch {
+        let blocks =
+            numbers.iter().map(|&number| LogBatchBlock { pgu: OWN_PGU, ..block(7, number) });
+        let expected =
+            numbers.iter().flat_map(|&number| [number as u8; LOG_COMMITMENT_ENTRY_LEN]).collect();
+        LogBatch::new(blocks.collect(), expected)
+    }
+
+    /// Pins own batches cut over only the served blocks, two to a batch under the budget, each with
+    /// its blocks' entries from the covering batches.
+    #[test]
+    fn own_log_batches_cut_only_the_served_blocks() {
+        let covering = [
+            entry_batch(&[1, 2]),
+            entry_batch(&[3, 4]),
+            entry_batch(&[5, 6]),
+            entry_batch(&[7, 8]),
+        ];
+        let covering: Vec<&LogBatch> = covering.iter().collect();
+        let served = [7, 1, 5, 3].map(|number| block(7, number).receipts_root);
+        let budget = estimate_log_commitment_pgu([OWN_PGU; 2]);
+        let own = own_log_batches(&covering, &served, budget, u64::MAX).unwrap();
+        assert_eq!(own, [entry_batch(&[1, 3]), entry_batch(&[5, 7])]);
+    }
+
+    /// Pins an error for a served root that no covering batch holds.
+    #[test]
+    fn own_log_batches_fail_for_a_root_in_no_batch() {
+        let covering = [entry_batch(&[1, 2])];
+        let covering: Vec<&LogBatch> = covering.iter().collect();
+        let err = own_log_batches(&covering, &[block(7, 9).receipts_root], u64::MAX, u64::MAX)
+            .unwrap_err();
         assert!(err.to_string().contains("in no batch"), "{err}");
     }
 }
