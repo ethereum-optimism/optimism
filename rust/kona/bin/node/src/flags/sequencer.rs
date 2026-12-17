@@ -4,9 +4,10 @@
 //!
 //! [op-node]: https://github.com/ethereum-optimism/optimism/blob/develop/op-node/flags/flags.go#L233-L265
 
+use super::duration::{parse_duration, DurationUnit};
 use clap::Parser;
 use kona_node_service::SequencerConfig;
-use std::{num::ParseIntError, time::Duration};
+use std::time::Duration;
 use url::Url;
 
 /// Sequencer CLI Flags
@@ -40,12 +41,13 @@ pub struct SequencerArgs {
     #[arg(long = "conductor.rpc", env = "KONA_NODE_CONDUCTOR_RPC")]
     pub conductor_rpc: Option<Url>,
 
-    /// Conductor service rpc timeout.
+    /// Conductor service RPC timeout. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
     #[arg(
         long = "conductor.rpc.timeout",
-        default_value = "1",
+        default_value = "1s",
         env = "KONA_NODE_CONDUCTOR_RPC_TIMEOUT",
-        value_parser = |arg: &str| -> Result<Duration, ParseIntError> {Ok(Duration::from_secs(arg.parse()?))}
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Seconds)
     )]
     pub conductor_rpc_timeout: Duration,
 }
@@ -92,6 +94,12 @@ mod tests {
             SequencerArgs::default().config().unwrap().conductor_rpc_timeout,
             SequencerConfig::default().conductor_rpc_timeout
         );
+    }
+
+    #[test]
+    fn conductor_timeout_accepts_explicit_units() {
+        let args = SequencerArgs::parse_from(["kona-node", "--conductor.rpc.timeout", "500ms"]);
+        assert_eq!(args.conductor_rpc_timeout, Duration::from_millis(500));
     }
 
     #[test]

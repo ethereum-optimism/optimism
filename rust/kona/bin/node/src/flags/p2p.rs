@@ -4,6 +4,7 @@
 //!
 //! [op-node]: https://github.com/ethereum-optimism/optimism/blob/develop/op-node/flags/p2p_flags.go
 
+use super::duration::{parse_duration, DurationUnit};
 use crate::flags::{GlobalArgs, SignerArgs};
 use alloy_primitives::B256;
 use alloy_signer_local::PrivateKeySigner;
@@ -23,7 +24,6 @@ use kona_providers_alloy::{AlloyChainProvider, AlloyChainProviderError, BlockLab
 use libp2p::{identity::Keypair, multiaddr::Protocol};
 use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    num::ParseIntError,
     path::PathBuf,
     str::FromStr,
 };
@@ -166,11 +166,12 @@ pub struct P2PArgs {
     #[arg(long = "p2p.peers.hi", default_value = "30", env = "KONA_NODE_P2P_PEERS_HI")]
     pub peers_hi: u32,
     /// Grace period to keep a newly connected peer around, if it is not misbehaving.
+    /// Bare numbers are seconds; suffixes are `ms`, `s`, `m`, or `h`.
     #[arg(
         long = "p2p.peers.grace",
-        default_value = "30",
+        default_value = "30s",
         env = "KONA_NODE_P2P_PEERS_GRACE",
-        value_parser = |arg: &str| -> Result<Duration, ParseIntError> {Ok(Duration::from_secs(arg.parse()?))}
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Seconds)
     )]
     pub peers_grace: Duration,
     /// Configure `GossipSub` topic stable mesh target count.
@@ -225,24 +226,31 @@ pub struct P2PArgs {
     #[arg(long = "p2p.ban.threshold", default_value = "-100", env = "KONA_NODE_P2P_BAN_THRESHOLD")]
     pub ban_threshold: i64,
 
-    /// The duration in minutes to ban a peer for.
+    /// Duration to ban a peer for. Bare numbers are minutes; suffixes are `ms`, `s`, `m`, or `h`.
     ///
     /// A banned peer is disconnected, and its connections are refused in both directions until
     /// the ban expires, or until `opp2p_unblockPeer` lifts it. Bans don't survive a restart.
     ///
     /// For peers to be banned, the `p2p.ban.peers` flag must be set to `true`.
     /// By default peers are banned for 1 hour. This follows the `op-node` default `<https://github.com/ethereum-optimism/optimism/blob/09a8351a72e43647c8a96f98c16bb60e7b25dc6e/op-node/flags/p2p_flags.go#L131-L138>`.
-    #[arg(long = "p2p.ban.duration", default_value = "60", env = "KONA_NODE_P2P_BAN_DURATION")]
-    pub ban_duration: u64,
+    #[arg(
+        long = "p2p.ban.duration",
+        default_value = "1h",
+        env = "KONA_NODE_P2P_BAN_DURATION",
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Minutes)
+    )]
+    pub ban_duration: Duration,
 
-    /// The interval in seconds to find peers using the discovery service.
+    /// Interval to find peers using discovery. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
     /// Defaults to 5 seconds.
     #[arg(
         long = "p2p.discovery.interval",
-        default_value = "5",
-        env = "KONA_NODE_P2P_DISCOVERY_INTERVAL"
+        default_value = "5s",
+        env = "KONA_NODE_P2P_DISCOVERY_INTERVAL",
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Seconds)
     )]
-    pub discovery_interval: u64,
+    pub discovery_interval: Duration,
     /// How many peers must report the same external address before discovery advertises it in
     /// the ENR. At least 2. Ignored with `p2p.advertise.ip`, which turns these updates off.
     ///
@@ -280,11 +288,16 @@ pub struct P2PArgs {
     #[arg(long = "p2p.redial", env = "KONA_NODE_P2P_REDIAL", default_value = "500")]
     pub peer_redial: Option<u64>,
 
-    /// The duration in minutes of the peer dial period.
+    /// Peer dial period. Bare numbers are minutes; suffixes are `ms`, `s`, `m`, or `h`.
     /// When the last time a peer was dialed is longer than the dial period, the number of peer
     /// dials is reset to 0, allowing the peer to be dialed again.
-    #[arg(long = "p2p.redial.period", env = "KONA_NODE_P2P_REDIAL_PERIOD", default_value = "60")]
-    pub redial_period: u64,
+    #[arg(
+        long = "p2p.redial.period",
+        env = "KONA_NODE_P2P_REDIAL_PERIOD",
+        default_value = "1h",
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Minutes)
+    )]
+    pub redial_period: Duration,
 
     /// An optional list of bootnode ENRs or node records to start the node with, in place of the
     /// chain's built-in bootnodes.
@@ -366,8 +379,14 @@ pub struct P2PArgs {
     /// service. By default, peers are not removed from the discovery service.
     ///
     /// This is useful for discovering a wider set of peers.
-    #[arg(long = "p2p.discovery.randomize", env = "KONA_NODE_P2P_DISCOVERY_RANDOMIZE")]
-    pub discovery_randomize: Option<u64>,
+    /// Interval between random peer removals. Bare numbers are seconds; suffixes are
+    /// `ms`, `s`, `m`, or `h`.
+    #[arg(
+        long = "p2p.discovery.randomize",
+        env = "KONA_NODE_P2P_DISCOVERY_RANDOMIZE",
+        value_parser = |arg: &str| parse_duration(arg, DurationUnit::Seconds)
+    )]
+    pub discovery_randomize: Option<Duration>;
 
     /// Specify optional remote signer configuration. Note that this argument is mutually exclusive
     /// with `p2p.sequencer.key` that specifies a local sequencer signer.
@@ -633,7 +652,7 @@ impl P2PArgs {
             .build()?;
 
         let monitor_peers = self.ban_enabled.then_some(PeerMonitoring {
-            ban_duration: Duration::from_secs(60 * self.ban_duration),
+            ban_duration: self.ban_duration,
             ban_threshold: self.ban_threshold as f64,
         });
 
@@ -662,9 +681,9 @@ impl P2PArgs {
 
         Ok(NetworkConfig {
             discovery_config,
-            discovery_interval: Duration::from_secs(self.discovery_interval),
+            discovery_interval: self.discovery_interval,
             discovery_address,
-            discovery_randomize: self.discovery_randomize.map(Duration::from_secs),
+            discovery_randomize: self.discovery_randomize,
             discovery_enabled: !self.no_discovery,
             gossip_address,
             keypair,
@@ -676,7 +695,7 @@ impl P2PArgs {
             topic_scoring: self.topic_scoring,
             gater_config: GaterConfig {
                 peer_redialing: self.peer_redial,
-                dial_period: Duration::from_secs(60 * self.redial_period),
+                dial_period: self.redial_period,
             },
             bootnodes,
             static_peers: self.static_peers,
@@ -854,9 +873,54 @@ mod tests {
     #[test]
     fn test_p2p_args_randomized() {
         let args = MockCommand::parse_from(["test", "--p2p.discovery.randomize", "10"]);
-        assert_eq!(args.p2p.discovery_randomize, Some(10));
+        assert_eq!(args.p2p.discovery_randomize, Some(Duration::from_secs(10)));
         let args = MockCommand::parse_from(["test"]);
         assert_eq!(args.p2p.discovery_randomize, None);
+    }
+
+    #[test]
+    fn test_p2p_duration_flags_accept_units() {
+        let args = MockCommand::try_parse_from([
+            "test",
+            "--p2p.peers.grace",
+            "500ms",
+            "--p2p.ban.duration",
+            "1h",
+            "--p2p.discovery.interval",
+            "5m",
+            "--p2p.discovery.randomize",
+            "30s",
+            "--p2p.redial.period",
+            "2h",
+        ])
+        .unwrap();
+
+        assert_eq!(args.p2p.peers_grace, Duration::from_millis(500));
+        assert_eq!(args.p2p.ban_duration, Duration::from_secs(3_600));
+        assert_eq!(args.p2p.discovery_interval, Duration::from_secs(300));
+        assert_eq!(args.p2p.discovery_randomize, Some(Duration::from_secs(30)));
+        assert_eq!(args.p2p.redial_period, Duration::from_secs(7_200));
+
+        let legacy = MockCommand::try_parse_from([
+            "test",
+            "--p2p.peers.grace",
+            "30",
+            "--p2p.ban.duration",
+            "60",
+            "--p2p.discovery.interval",
+            "5",
+            "--p2p.discovery.randomize",
+            "10",
+            "--p2p.redial.period",
+            "60",
+        ])
+        .unwrap();
+
+        assert_eq!(legacy.p2p.peers_grace, Duration::from_secs(30));
+        assert_eq!(legacy.p2p.ban_duration, Duration::from_secs(3_600));
+        assert_eq!(legacy.p2p.discovery_interval, Duration::from_secs(5));
+        assert_eq!(legacy.p2p.discovery_randomize, Some(Duration::from_secs(10)));
+        assert_eq!(legacy.p2p.redial_period, Duration::from_secs(3_600));
     }
 
     /// On a chain without built-in bootnodes, a node that listens on all interfaces without an

@@ -1,5 +1,7 @@
 //! CLI Flags
 
+mod duration;
+
 mod globals;
 pub use globals::GlobalArgs;
 
