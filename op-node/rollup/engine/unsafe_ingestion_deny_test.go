@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum-optimism/optimism/op-service/testutils"
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -241,6 +242,183 @@ func TestInsertUnsafePayloadNilAuthorityUnaffected(t *testing.T) {
 
 	require.NoError(t, ec.InsertUnsafePayload(context.Background(), payloadA1, refA1))
 	require.Equal(t, refA1, ec.UnsafeL2Head())
+
+	engine.AssertExpectations(t)
+	emitter.AssertExpectations(t)
+}
+
+func TestInitialELSyncCompletesDuringRecovery(t *testing.T) {
+	t.Run("no_denial", func(t *testing.T) {
+		cfg, _, refA1, _, refA3, payload := buildELSyncTipChain(t)
+		engine := &testutils.MockEngine{}
+		sa := newMockSuperAuthority()
+
+		engine.ExpectL2BlockRefByLabel(eth.Finalized, refA1, nil)
+		engine.ExpectNewPayload(payload.ExecutionPayload, nil, &eth.PayloadStatusV1{Status: eth.ExecutionValid}, nil)
+		engine.ExpectForkchoiceUpdate(&eth.ForkchoiceState{
+			HeadBlockHash:      refA3.Hash,
+			SafeBlockHash:      refA3.Hash,
+			FinalizedBlockHash: refA3.Hash,
+		}, nil, &eth.ForkchoiceUpdatedResult{
+			PayloadStatus: eth.PayloadStatusV1{Status: eth.ExecutionValid},
+		}, nil)
+
+		ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+			&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+		ec.SyncDeriver = noopSyncDeriver{}
+
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+		require.False(t, ec.IsEngineInitialELSyncing())
+		require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+		require.Equal(t, refA3, ec.UnsafeL2Head())
+	})
+
+	t.Run("denial_above_finalized", func(t *testing.T) {
+		cfg, _, refA1, refA2, refA3, payload := buildELSyncTipChain(t)
+		engine := &testutils.MockEngine{}
+		sa := newMockSuperAuthority()
+		sa.denyBlock(refA2.Number, common.Hash{0xba, 0xd0})
+
+		// Engine has a finalized block below maxDenied, and controller heads are
+		// not loaded yet (fresh VN after rewind/restart). Initial EL sync must be
+		// skipped so SyncStep can derive past the denial instead of deadlocking.
+		engine.ExpectL2BlockRefByLabel(eth.Finalized, refA1, nil)
+
+		ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+			&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+		require.False(t, ec.IsEngineInitialELSyncing(), "initial EL sync must yield to CL derivation while gated")
+		require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+		require.Equal(t, eth.L2BlockRef{}, ec.UnsafeL2Head(), "gated payload must be dropped")
+
+		// Subsequent unsafe payloads stay dropped until derivation advances finality past maxDenied.
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+
+		// Once derivation advances finality to refA2, unsafe ingestion resumes.
+		ec.SetLocalSafeHead(refA2)
+		ec.SetFinalizedHead(refA2)
+		engine.ExpectNewPayload(payload.ExecutionPayload, nil, &eth.PayloadStatusV1{Status: eth.ExecutionValid}, nil)
+		engine.ExpectForkchoiceUpdate(&eth.ForkchoiceState{
+			HeadBlockHash:      refA3.Hash,
+			SafeBlockHash:      refA2.Hash,
+			FinalizedBlockHash: refA2.Hash,
+		}, nil, &eth.ForkchoiceUpdatedResult{
+			PayloadStatus: eth.PayloadStatusV1{Status: eth.ExecutionValid},
+		}, nil)
+
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+		require.Equal(t, refA3, ec.UnsafeL2Head())
+	})
+
+	t.Run("denial_above_genesis_finalized", func(t *testing.T) {
+		cfg, refA0, _, refA2, refA3, payload := buildELSyncTipChain(t)
+		engine := &testutils.MockEngine{}
+		sa := newMockSuperAuthority()
+		sa.denyBlock(refA2.Number, common.Hash{0xba, 0xd0})
+
+		engine.ExpectL2BlockRefByLabel(eth.Finalized, refA0, nil)
+
+		ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+			&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+		require.False(t, ec.IsEngineInitialELSyncing())
+		require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+		require.Equal(t, eth.L2BlockRef{}, ec.UnsafeL2Head())
+	})
+
+	t.Run("denial_with_no_finalized_block", func(t *testing.T) {
+		cfg, _, _, refA2, refA3, payload := buildELSyncTipChain(t)
+		engine := &testutils.MockEngine{}
+		sa := newMockSuperAuthority()
+		sa.denyBlock(refA2.Number, common.Hash{0xba, 0xd0})
+
+		engine.ExpectL2BlockRefByLabel(eth.Finalized, eth.L2BlockRef{}, ethereum.NotFound)
+
+		ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+			&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+
+		require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+		engine.AssertExpectations(t)
+		require.False(t, ec.IsEngineInitialELSyncing())
+		require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+		require.Equal(t, eth.L2BlockRef{}, ec.UnsafeL2Head())
+	})
+}
+
+func TestInitialELSyncStartsDespiteFinalizedDenial(t *testing.T) {
+	cfg, _, refA1, refA2, refA3, payload := buildELSyncTipChain(t)
+	engine := &testutils.MockEngine{}
+	sa := newMockSuperAuthority()
+	// Denial at height 1 is already finalized in the engine (refA2 at height 2),
+	// even though the new EngineController hasn't loaded its own heads yet.
+	sa.denyBlock(refA1.Number, common.Hash{0xba, 0xd0})
+
+	engine.ExpectL2BlockRefByLabel(eth.Finalized, refA2, nil)
+	engine.ExpectNewPayload(payload.ExecutionPayload, nil, &eth.PayloadStatusV1{Status: eth.ExecutionValid}, nil)
+	engine.ExpectForkchoiceUpdate(&eth.ForkchoiceState{
+		HeadBlockHash:      refA3.Hash,
+		SafeBlockHash:      refA3.Hash,
+		FinalizedBlockHash: refA3.Hash,
+	}, nil, &eth.ForkchoiceUpdatedResult{
+		PayloadStatus: eth.PayloadStatusV1{Status: eth.ExecutionValid},
+	}, nil)
+
+	ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+		&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+	ec.SyncDeriver = noopSyncDeriver{}
+
+	require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+	engine.AssertExpectations(t)
+	require.False(t, ec.IsEngineInitialELSyncing())
+	require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+	require.Equal(t, refA3, ec.UnsafeL2Head())
+}
+
+func TestInitialELSyncRespectsAuthorityFinalizedBehindEngine(t *testing.T) {
+	cfg, _, refA1, refA2, refA3, payload := buildELSyncTipChain(t)
+	engine := &testutils.MockEngine{}
+	sa := newMockSuperAuthority()
+	sa.denyBlock(refA2.Number, common.Hash{0xba, 0xd0})
+	// Engine local finalized is at height 2, but SuperAuthority finalized is still at height 1.
+	sa.finalizedL2HeadSource = rollup.VerifierHeadVerified
+	sa.finalizedL2Head = refA1.ID()
+
+	engine.ExpectL2BlockRefByLabel(eth.Finalized, refA2, nil)
+	engine.ExpectL2BlockRefByHash(refA1.Hash, refA1, nil)
+
+	ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+		&sync.Config{SyncMode: sync.ELSync, SupportsPostFinalizationELSync: true}, &testutils.MockL1Source{}, discardEmitter{}, sa)
+
+	require.NoError(t, ec.InsertUnsafePayload(context.Background(), payload, refA3))
+	engine.AssertExpectations(t)
+	require.False(t, ec.IsEngineInitialELSyncing())
+	require.Equal(t, syncStatusFinishedEL, ec.syncStatus)
+	require.Equal(t, eth.L2BlockRef{}, ec.UnsafeL2Head())
+}
+
+func TestAddUnsafePayloadLoadsFinalizedHeadForDenialCheck(t *testing.T) {
+	cfg, _, refA1, refA2, _, payload := buildELSyncTipChain(t)
+	engine := &testutils.MockEngine{}
+	emitter := &testutils.MockEmitter{}
+	sa := newMockSuperAuthority()
+	sa.denyBlock(refA1.Number, common.Hash{0xba, 0xd0})
+
+	engine.ExpectL2BlockRefByLabel(eth.Finalized, refA2, nil)
+	emitter.ExpectOnceType("ForkchoiceUpdateEvent")
+
+	ec := NewEngineController(context.Background(), engine, testlog.Logger(t, 0), metrics.NoopMetrics, cfg,
+		&sync.Config{SyncMode: sync.CLSync}, &testutils.MockL1Source{}, emitter, sa)
+
+	ec.AddUnsafePayload(context.Background(), payload)
+	queued, _ := ec.PeekUnsafePayload()
+	require.Equal(t, payload, queued, "payload must be queued when engine finalized head is past maxDenied")
 
 	engine.AssertExpectations(t)
 	emitter.AssertExpectations(t)

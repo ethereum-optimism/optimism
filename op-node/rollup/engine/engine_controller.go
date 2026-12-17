@@ -755,11 +755,16 @@ func (e *EngineController) InsertUnsafePayload(ctx context.Context, envelope *et
 // driver gap-fill, and drains the queue there so payloads buffered before the
 // invalidation don't outlive the window and get gap-filled once it closes.
 //
+// When probeEngineFinalized is true and the controller hasn't loaded its local
+// finalized head yet (e.g. a fresh virtual node before initializeUnknowns or
+// FindL2Heads runs), any active denial seeds localFinalizedHead from the engine
+// so finalized denials don't falsely gate against block 0.
+//
 // A deny-list read error fails open: a wedged unsafe pipeline is worse than
 // looping invalidation until the DB heals. It is always logged.
 //
 // Callers must hold e.mu.
-func (e *EngineController) unsafeDenyGatingActive() bool {
+func (e *EngineController) unsafeDenyGatingActive(ctx context.Context, probeEngineFinalized bool) bool {
 	if e.superAuthority == nil {
 		return false
 	}
@@ -767,6 +772,13 @@ func (e *EngineController) unsafeDenyGatingActive() bool {
 	if err != nil {
 		e.log.Error("Failed to read max denied height, allowing unsafe ingestion", "err", err)
 		return false
+	}
+	if ok && probeEngineFinalized && e.localFinalizedHead == (eth.L2BlockRef{}) && e.engine != nil {
+		if b, err := e.engine.L2BlockRefByLabel(ctx, eth.Finalized); err == nil {
+			e.SetFinalizedHead(b)
+		} else if !errors.Is(err, ethereum.NotFound) {
+			e.log.Debug("Failed to load finalized head while checking unsafe deny gate", "err", err)
+		}
 	}
 	finalized := e.FinalizedHead()
 	active := ok && maxDenied > finalized.Number
@@ -784,24 +796,38 @@ func (e *EngineController) unsafeDenyGatingActive() bool {
 }
 
 func (e *EngineController) insertUnsafePayload(ctx context.Context, envelope *eth.ExecutionPayloadEnvelope, ref eth.L2BlockRef) error {
-	// Check if there is a finalized head once when doing EL sync. If so, transition to CL sync
+	denyGateChecked := false
+	// Check if there is a finalized head once when doing EL sync. If so, transition to CL sync.
 	if e.syncStatus == syncStatusWillStartEL {
 		b, err := e.engine.L2BlockRefByLabel(ctx, eth.Finalized)
-		rollupGenesisIsFinalized := b.Hash == e.rollupCfg.Genesis.L2.Hash
-		if errors.Is(err, ethereum.NotFound) || rollupGenesisIsFinalized || e.syncCfg.SupportsPostFinalizationELSync {
+		if err != nil && !errors.Is(err, ethereum.NotFound) {
+			return derive.NewTemporaryError(fmt.Errorf("failed to fetch finalized head: %w", err))
+		}
+		if err == nil && e.localFinalizedHead == (eth.L2BlockRef{}) {
+			e.SetFinalizedHead(b)
+		}
+		rollupGenesisIsFinalized := err == nil && b.Hash == e.rollupCfg.Genesis.L2.Hash
+		gated := e.unsafeDenyGatingActive(ctx, false)
+		denyGateChecked = true
+		if !gated && (errors.Is(err, ethereum.NotFound) || rollupGenesisIsFinalized || e.syncCfg.SupportsPostFinalizationELSync) {
 			e.syncStatus = syncStatusStartedEL
 			e.log.Info("Starting EL sync")
 			e.elStart = e.clock.Now()
-		} else if err == nil {
-			e.syncStatus = syncStatusFinishedEL
-			e.log.Info("Skipping EL sync and going straight to CL sync because there is a finalized block", "id", b.ID())
-			return nil
 		} else {
-			return derive.NewTemporaryError(fmt.Errorf("failed to fetch finalized head: %w", err))
+			// While unsafe ingestion is gated (including after a rewind in
+			// SupportsPostFinalizationELSync mode), yield initial EL sync to CL
+			// derivation so canonical blocks can be derived and finalize past the denial.
+			e.syncStatus = syncStatusFinishedEL
+			if gated {
+				e.log.Info("Skipping EL sync and going straight to CL sync during invalidation recovery")
+			} else {
+				e.log.Info("Skipping EL sync and going straight to CL sync because there is a finalized block", "id", b.ID())
+			}
+			return nil
 		}
 	}
 	// See unsafeDenyGatingActive: no unsafe ingestion during invalidation recovery.
-	if e.unsafeDenyGatingActive() {
+	if !denyGateChecked && e.unsafeDenyGatingActive(ctx, true) {
 		e.log.Debug("Dropping unsafe payload during invalidation recovery",
 			"block", envelope.ExecutionPayload.ID())
 		// Drain what was buffered before the gate activated. A rewind leaves the
@@ -1410,7 +1436,7 @@ func (e *EngineController) AddUnsafePayload(ctx context.Context, envelope *eth.E
 	e.log.Debug("Received payload", "payload", envelope.ExecutionPayload.ID())
 
 	// See unsafeDenyGatingActive: no unsafe ingestion during invalidation recovery.
-	if e.unsafeDenyGatingActive() {
+	if e.unsafeDenyGatingActive(ctx, true) {
 		e.log.Debug("Dropping unsafe payload during invalidation recovery",
 			"block", envelope.ExecutionPayload.ID())
 		return
