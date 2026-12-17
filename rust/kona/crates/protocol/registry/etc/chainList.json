@@ -162,26 +162,6 @@
     }
   },
   {
-    "name": "Lyra Chain",
-    "identifier": "mainnet/lyra",
-    "chainId": 957,
-    "rpc": [
-      "https://rpc.lyra.finance"
-    ],
-    "explorers": [
-      "https://explorer.lyra.finance"
-    ],
-    "governedByOptimism": false,
-    "dataAvailabilityType": "alt-da",
-    "parent": {
-      "type": "L2",
-      "chain": "mainnet"
-    },
-    "faultProofs": {
-      "status": "permissioned"
-    }
-  },
-  {
     "name": "Metal L2",
     "identifier": "mainnet/metal",
     "chainId": 1750,
@@ -946,46 +926,6 @@
     }
   },
   {
-    "name": "sepolia-devnet-4",
-    "identifier": "sepolia-devnet-4-5/sepolia-devnet-4",
-    "chainId": 420130019,
-    "rpc": [
-      "https://sepolia-devnet-4.optimism.io/rpc"
-    ],
-    "explorers": [
-      ""
-    ],
-    "governedByOptimism": false,
-    "dataAvailabilityType": "eth-da",
-    "parent": {
-      "type": "L2",
-      "chain": "sepolia-devnet-4-5"
-    },
-    "faultProofs": {
-      "status": "permissionless"
-    }
-  },
-  {
-    "name": "sepolia-devnet-5",
-    "identifier": "sepolia-devnet-4-5/sepolia-devnet-5",
-    "chainId": 420130020,
-    "rpc": [
-      "https://sepolia-devnet-5.optimism.io/rpc"
-    ],
-    "explorers": [
-      ""
-    ],
-    "governedByOptimism": false,
-    "dataAvailabilityType": "eth-da",
-    "parent": {
-      "type": "L2",
-      "chain": "sepolia-devnet-4-5"
-    },
-    "faultProofs": {
-      "status": "permissionless"
-    }
-  },
-  {
     "name": "sepolia-devnet-6",
     "identifier": "sepolia-devnet-6/sepolia-devnet-6",
     "chainId": 420130021,
@@ -1043,6 +983,66 @@
     },
     "faultProofs": {
       "status": "permissionless"
+    }
+  },
+  {
+    "name": "Whitechain Sepolia",
+    "identifier": "sepolia/whitechain",
+    "chainId": 1874,
+    "rpc": [
+      "https://rpc.testnet.whitechain.io"
+    ],
+    "explorers": [
+      "https://explorer.testnet.whitechain.io"
+    ],
+    "governedByOptimism": false,
+    "dataAvailabilityType": "eth-da",
+    "parent": {
+      "type": "L2",
+      "chain": "sepolia"
+    },
+    "faultProofs": {
+      "status": "permissioned"
+    }
+  },
+  {
+    "name": "Whitechain",
+    "identifier": "mainnet/whitechain",
+    "chainId": 1875,
+    "rpc": [
+      "https://rpc.whitechain.io"
+    ],
+    "explorers": [
+      "https://explorer.whitechain.io"
+    ],
+    "governedByOptimism": false,
+    "dataAvailabilityType": "eth-da",
+    "parent": {
+      "type": "L2",
+      "chain": "mainnet"
+    },
+    "faultProofs": {
+      "status": "permissioned"
+    }
+  },
+  {
+    "name": "compliance-0",
+    "identifier": "sepolia-devnets/compliance-0",
+    "chainId": 420130026,
+    "rpc": [
+      "https://compliance-0.optimism.io/rpc"
+    ],
+    "explorers": [
+      ""
+    ],
+    "governedByOptimism": false,
+    "dataAvailabilityType": "eth-da",
+    "parent": {
+      "type": "L2",
+      "chain": "sepolia-devnets"
+    },
+    "faultProofs": {
+      "status": "permissioned"
     }
   }
 ]
