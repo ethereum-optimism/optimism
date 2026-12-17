@@ -83,12 +83,15 @@ This JWT token is how the `op-reth` client authenticates
 requests made by the `kona-node` to the engine rpc.
 
 By default, the `kona-node` will attempt to read a JWT token
-from a `jwt.hex` file in the local directory. If it cannot
-find one, it will create a JWT token in a new `jwt.hex` file.
+from an `l2_jwt.hex` file in the local directory. If it cannot
+find one, it will create a JWT token in a new `l2_jwt.hex` file
+that only its owner can read and write.
 
 To specify the path to the file that contains the JWT token,
 pass the file path into the `--l2.jwt-secret` CLI flag or
 use the `KONA_NODE_L2_ENGINE_AUTH` environment variable.
+The `kona-node` exits with an error if it cannot read a valid
+JWT token from that file.
 </Info>
 
 Then, run the `kona-node` using OP Mainnet's chain id - `10`.
