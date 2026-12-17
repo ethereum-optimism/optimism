@@ -15,6 +15,14 @@ use std::{
 };
 use tokio::sync::watch::Receiver;
 
+/// Returns a non-negative arrival delay for a block timestamp.
+///
+/// A block timestamp can be slightly ahead of the local wall clock within the
+/// allowed future-timestamp skew window, so clamp negative delays to zero.
+fn block_arrival_delay_seconds(now: std::time::Duration, block_timestamp: u64) -> f64 {
+    (now.as_secs_f64() - block_timestamp as f64).max(0.0)
+}
+
 /// This trait defines the functionality required to process incoming messages
 /// and determine their acceptance within the network.
 ///
@@ -106,7 +114,7 @@ impl Handler for BlockHandler {
             Ok(()) => {
                 if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
                     metrics::histogram!(crate::Metrics::BLOCK_ARRIVAL_DELAY_SECONDS)
-                        .record(now.as_secs_f64() - envelope.timestamp() as f64);
+                        .record(block_arrival_delay_seconds(now, envelope.timestamp()));
                 }
                 (MessageAcceptance::Accept, Some(envelope))
             },
@@ -437,6 +445,15 @@ mod tests {
             RollupConfig { l2_chain_id: Chain::optimism_mainnet(), ..Default::default() },
             unsafe_signer,
         )
+    }
+
+    #[test]
+    fn block_arrival_delay_is_clamped_when_block_timestamp_is_in_the_future() {
+        let now = std::time::Duration::from_secs(100);
+
+        assert_eq!(block_arrival_delay_seconds(now, 101), 0.0);
+        assert_eq!(block_arrival_delay_seconds(now, 100), 0.0);
+        assert_eq!(block_arrival_delay_seconds(now, 99), 1.0);
     }
 
     #[test]
