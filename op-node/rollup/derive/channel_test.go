@@ -3,8 +3,11 @@ package derive
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/hex"
+	"io"
 	"math/big"
 	"math/rand"
+	"os"
 	"testing"
 
 	"github.com/andybalholm/brotli"
@@ -279,4 +282,34 @@ func TestBatchReader(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// TestBatchReaderRejectsLargeWindowBrotli pins that a brotli channel in the non-standard
+// large-window format is rejected. kona's test_brotli_rejects_large_window_stream uses the same
+// stream.
+func TestBatchReaderRejectsLargeWindowBrotli(t *testing.T) {
+	// The brotli channel version byte, then "large-window brotli stream" compressed by the Rust
+	// brotli crate's encoder with large_window enabled.
+	channel, err := hex.DecodeString("011156640000108fb1758de31e4f2925394823bca485460a1eb70183d6c72802")
+	require.NoError(t, err)
+
+	reader, err := BatchReader(bytes.NewReader(channel), 120000, true)
+	require.NoError(t, err)
+	_, err = reader()
+	// Match the decoder's error. The plaintext is not a batch, so reader() also fails, with
+	// "unrecognized batch type", if brotli accepts the stream.
+	require.ErrorContains(t, err, "WINDOW_BITS")
+}
+
+// TestBrotliDecodesGrowingTreeGroups pins that op-node decodes a valid brotli stream whose
+// meta-blocks each declare more literal prefix codes than the last. kona's
+// test_decompress_brotli_growing_tree_groups decodes the same fixture, which kona's
+// growing_tree_groups_stream generates.
+func TestBrotliDecodesGrowingTreeGroups(t *testing.T) {
+	stream, err := os.ReadFile("../../../rust/kona/crates/protocol/protocol/testdata/brotli_growing_tree_groups.bin")
+	require.NoError(t, err)
+
+	decoded, err := io.ReadAll(brotli.NewReader(bytes.NewReader(stream)))
+	require.NoError(t, err)
+	require.Equal(t, bytes.Repeat([]byte{'a'}, 128), decoded)
 }

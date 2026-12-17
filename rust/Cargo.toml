@@ -592,7 +592,6 @@ serial_test = "3"
 test-case = "3"
 
 # ==================== COMPRESSION ====================
-alloc-no-stdlib = "2.0.4"
 brotli = { version = "8.0.2", default-features = false }
 # Floor at 5.0.1, which fixes a silently-dropped RFC 7932 §9.2 padding error
 # (dropbox/rust-brotli-decompressor#44) that otherwise diverges from op-node.

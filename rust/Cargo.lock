@@ -7867,7 +7867,6 @@ dependencies = [
 name = "kona-protocol"
 version = "0.4.5"
 dependencies = [
- "alloc-no-stdlib",
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-op-hardforks",

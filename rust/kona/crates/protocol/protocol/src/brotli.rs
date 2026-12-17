@@ -1,9 +1,7 @@
 //! Contains brotli decompression utilities.
 
-use alloc::{vec, vec::Vec};
-use alloc_no_stdlib::*;
-use brotli_decompressor::{BrotliResult, *};
-use core::ops;
+use alloc::{boxed::Box, vec, vec::Vec};
+use brotli_decompressor::{Allocator, BrotliResult, BrotliState, SliceWrapper, SliceWrapperMut};
 
 /// A brotli decompression error.
 #[derive(thiserror::Error, Debug)]
@@ -13,22 +11,51 @@ pub enum BrotliDecompressionError {
     DecompressionFailed(BrotliResult),
 }
 
+/// Serves the brotli decoder's allocations from the heap, one allocation per cell, like
+/// `brotli_decompressor::StandardAlloc`, which needs `std`. The decoder frees each cell when it
+/// is done with it, so live memory is bounded by the strict decoder's window (at most 16 MiB) and
+/// one meta-block's tables.
+#[derive(Debug)]
+struct BoxAlloc;
+
+/// A default-initialized cell from [`BoxAlloc`].
+#[derive(Debug, Default)]
+struct BoxCell<T>(Box<[T]>);
+
+impl<T> SliceWrapper<T> for BoxCell<T> {
+    fn slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> SliceWrapperMut<T> for BoxCell<T> {
+    fn slice_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<T: Clone + Default> Allocator<T> for BoxAlloc {
+    type AllocatedMemory = BoxCell<T>;
+
+    fn alloc_cell(&mut self, len: usize) -> BoxCell<T> {
+        BoxCell(vec![T::default(); len].into_boxed_slice())
+    }
+
+    fn free_cell(&mut self, _cell: BoxCell<T>) {}
+}
+
 /// Decompresses the given bytes data using the Brotli decompressor implemented
 /// in the [`brotli-decompressor`](https://crates.io/crates/brotli-decompressor) crate.
-#[allow(clippy::large_stack_frames)]
+///
+/// Only standard RFC 7932 streams are accepted. A stream in the non-standard large-window
+/// format is an error, as it is for op-node's decoder.
 pub fn decompress_brotli(
     data: &[u8],
     max_rlp_bytes_per_channel: usize,
 ) -> Result<Vec<u8>, BrotliDecompressionError> {
-    declare_stack_allocator_struct!(MemPool, 4096, stack);
-
-    let mut u8_buffer = vec![0; 32 * 1024 * 1024].into_boxed_slice();
-    let mut u32_buffer = vec![0; 1024 * 1024].into_boxed_slice();
-    let mut hc_buffer = vec![HuffmanCode::default(); 4 * 1024 * 1024].into_boxed_slice();
-    let u8_allocator = MemPool::<u8>::new_allocator(&mut u8_buffer, bzero);
-    let u32_allocator = MemPool::<u32>::new_allocator(&mut u32_buffer, bzero);
-    let hc_allocator = MemPool::<HuffmanCode>::new_allocator(&mut hc_buffer, bzero);
-    let mut brotli_state = BrotliState::new(u8_allocator, u32_allocator, hc_allocator);
+    // `BrotliState::new` would also accept the large-window extension, whose window (up to
+    // 1 GiB) `BoxAlloc` would allocate.
+    let mut brotli_state = BrotliState::new_strict(BoxAlloc, BoxAlloc, BoxAlloc);
 
     // Setup the decompressor inputs and outputs.
     // Cap initial buffer at the limit to prevent over-allocation.
@@ -281,5 +308,139 @@ mod test {
                  got {result:?}",
             );
         }
+    }
+
+    #[test]
+    fn test_brotli_rejects_large_window_stream() {
+        // "large-window brotli stream", compressed by the brotli crate's encoder with
+        // `large_window: true`. op-node's `TestBatchReaderRejectsLargeWindowBrotli` uses the same
+        // stream.
+        use std::io::Read;
+
+        let stream = hex!("1156640000108fb1758de31e4f2925394823bca485460a1eb70183d6c72802");
+
+        // Sanity: the stream is well formed. The brotli crate's default decoder accepts the
+        // large-window extension and decodes it.
+        let mut decoded = Vec::new();
+        brotli::Decompressor::new(stream.as_slice(), 4096).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, b"large-window brotli stream");
+
+        let result = decompress_brotli(&stream, MAX_RLP_BYTES_PER_CHANNEL_FJORD as usize);
+        assert!(
+            matches!(
+                result,
+                Err(BrotliDecompressionError::DecompressionFailed(BrotliResult::ResultFailure))
+            ),
+            "large-window stream must be rejected, got {result:?}",
+        );
+    }
+
+    /// Writes bits least-significant first, as RFC 7932 §2 packs them.
+    #[derive(Default)]
+    struct BitWriter {
+        bytes: Vec<u8>,
+        bits: usize,
+    }
+
+    impl BitWriter {
+        fn write(&mut self, value: u32, n: usize) {
+            for i in 0..n {
+                if self.bits.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if (value >> i) & 1 == 1 {
+                    *self.bytes.last_mut().unwrap() |= 1 << (self.bits % 8);
+                }
+                self.bits += 1;
+            }
+        }
+
+        /// The variable-length code of NBLTYPES and NTREES (RFC 7932 §9.2).
+        fn write_count(&mut self, value: u32) {
+            if value == 1 {
+                self.write(0, 1);
+            } else {
+                let n = (value - 1).ilog2();
+                self.write(1, 1);
+                self.write(n, 3);
+                self.write(value - 1 - (1 << n), n as usize);
+            }
+        }
+
+        /// A simple prefix code with one symbol, which takes zero bits per use (RFC 7932 §3.4).
+        fn write_single_symbol_code(&mut self, alphabet_size: u32, symbol: u32) {
+            self.write(1, 2);
+            self.write(0, 2);
+            self.write(symbol, (alphabet_size - 1).ilog2() as usize + 1);
+        }
+    }
+
+    /// The number of meta-blocks in [`growing_tree_groups_stream`]. Their literal tables add up
+    /// to 8.5 Mi `HuffmanCode` entries.
+    const GROWING_TREE_GROUPS: u32 = 128;
+
+    /// A valid brotli stream of [`GROWING_TREE_GROUPS`] meta-blocks that each decode to one `a`.
+    /// Meta-block `n` declares `n` literal prefix codes, so every literal tree group is larger
+    /// than any group freed before it.
+    fn growing_tree_groups_stream() -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.write(0, 1); // WBITS = 16
+        for ntrees in 1..=GROWING_TREE_GROUPS {
+            w.write(0, 1); // ISLAST
+            w.write(0, 2); // MNIBBLES = 4
+            w.write(0, 16); // MLEN - 1
+            w.write(0, 1); // ISUNCOMPRESSED
+            w.write_count(1); // NBLTYPESL
+            w.write_count(1); // NBLTYPESI
+            w.write_count(1); // NBLTYPESD
+            w.write(0, 2); // NPOSTFIX
+            w.write(0, 4); // NDIRECT
+            w.write(0, 2); // context mode of the literal block type
+            w.write_count(ntrees); // NTREESL
+            if ntrees > 1 {
+                // Literal context map: no run-length codes, all 64 entries map to tree 0.
+                w.write(0, 1);
+                w.write_single_symbol_code(ntrees, 0);
+                w.write(0, 1); // IMTF
+            }
+            w.write_count(1); // NTREESD
+            for _ in 0..ntrees {
+                w.write_single_symbol_code(256, u32::from(b'a'));
+            }
+            // Insert-and-copy code 8: insert one literal; the meta-block ends before the copy.
+            w.write_single_symbol_code(704, 8);
+            w.write_single_symbol_code(64, 0);
+        }
+        w.write(1, 1); // ISLAST
+        w.write(1, 1); // ISLASTEMPTY
+        w.bytes
+    }
+
+    #[test]
+    fn test_growing_tree_groups_fixture_matches_generator() {
+        // op-node's `TestBrotliDecodesGrowingTreeGroups` decodes the fixture. After changing the
+        // generator, run `cargo test -p kona-protocol write_growing_tree_groups_fixture --
+        // --ignored` to rewrite it.
+        assert_eq!(
+            include_bytes!("../testdata/brotli_growing_tree_groups.bin").as_slice(),
+            growing_tree_groups_stream(),
+        );
+    }
+
+    #[test]
+    #[ignore = "rewrites testdata/brotli_growing_tree_groups.bin"]
+    fn write_growing_tree_groups_fixture() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/brotli_growing_tree_groups.bin");
+        std::fs::write(path, growing_tree_groups_stream()).unwrap();
+    }
+
+    #[test]
+    fn test_decompress_brotli_growing_tree_groups() {
+        let decompressed = decompress_brotli(
+            include_bytes!("../testdata/brotli_growing_tree_groups.bin"),
+            MAX_RLP_BYTES_PER_CHANNEL_FJORD as usize,
+        )
+        .unwrap();
+        assert_eq!(decompressed, vec![b'a'; GROWING_TREE_GROUPS as usize]);
     }
 }

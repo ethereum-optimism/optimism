@@ -340,7 +340,7 @@ dependencies = [
  "alloy-serde",
  "alloy-sol-types",
  "alloy-trie",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1822,7 +1822,6 @@ dependencies = [
 name = "kona-protocol"
 version = "0.4.5"
 dependencies = [
- "alloc-no-stdlib",
  "alloy-consensus",
  "alloy-eips",
  "alloy-op-hardforks",
