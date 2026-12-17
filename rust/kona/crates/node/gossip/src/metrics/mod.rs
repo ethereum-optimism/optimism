@@ -49,6 +49,10 @@ impl Metrics {
     pub const BLOCK_VALIDATION_DURATION_SECONDS: &str =
         "kona_node_block_validation_duration_seconds";
 
+    /// Identifier for a histogram that tracks the arrival delay of accepted gossiped blocks.
+    pub const BLOCK_ARRIVAL_DELAY_SECONDS: &str =
+        "kona_node_gossip_block_arrival_delay_seconds";
+
     /// Identifier for the counter that tracks block version distribution.
     pub const BLOCK_VERSION: &str = "kona_node_block_version";
 
@@ -135,6 +139,10 @@ impl Metrics {
         metrics::describe_histogram!(
             Self::BLOCK_VALIDATION_DURATION_SECONDS,
             "Duration of block validation in seconds"
+        );
+        metrics::describe_histogram!(
+            Self::BLOCK_ARRIVAL_DELAY_SECONDS,
+            "How far behind its timestamp an accepted gossiped block arrives"
         );
         metrics::describe_counter!(Self::BLOCK_VERSION, "Distribution of block versions");
         metrics::describe_counter!(

@@ -9,8 +9,19 @@ use alloy_primitives::{Address, B256, Signature};
 use kona_genesis::RollupConfig;
 use libp2p::gossipsub::{IdentTopic, Message, MessageAcceptance, TopicHash};
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::watch::Receiver;
+
+/// Returns a non-negative arrival delay for a block timestamp.
+///
+/// A block timestamp can be slightly ahead of the local wall clock within the
+/// allowed future-timestamp skew window, so clamp negative delays to zero.
+fn block_arrival_delay_seconds(now: std::time::Duration, block_timestamp: u64) -> f64 {
+    (now.as_secs_f64() - block_timestamp as f64).max(0.0)
+}
 
 /// This trait defines the functionality required to process incoming messages
 /// and determine their acceptance within the network.
@@ -100,7 +111,13 @@ impl Handler for BlockHandler {
         };
 
         match self.block_valid(&envelope) {
-            Ok(()) => (MessageAcceptance::Accept, Some(envelope)),
+            Ok(()) => {
+                if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                    metrics::histogram!(crate::Metrics::BLOCK_ARRIVAL_DELAY_SECONDS)
+                        .record(block_arrival_delay_seconds(now, envelope.timestamp()));
+                }
+                (MessageAcceptance::Accept, Some(envelope))
+            },
             Err(err) => {
                 // Already metered by BLOCK_VALIDATION_FAILED; debug-log for investigation without
                 // letting invalid remote blocks spam warnings.
@@ -406,12 +423,63 @@ mod tests {
         0
     }
 
+    fn arrival_delay_observation_count(snapshot: metrics_util::debugging::Snapshot) -> usize {
+        use metrics_util::debugging::DebugValue;
+        snapshot
+            .into_vec()
+            .into_iter()
+            .filter(|(key, _, _, value)| {
+                key.key().name() == crate::Metrics::BLOCK_ARRIVAL_DELAY_SECONDS &&
+                    matches!(value, DebugValue::Histogram(_))
+            })
+            .map(|(_, _, _, value)| match value {
+                DebugValue::Histogram(values) => values.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     fn zero_signer_handler() -> BlockHandler {
         let (_, unsafe_signer) = tokio::sync::watch::channel(Address::ZERO);
         BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::optimism_mainnet(), ..Default::default() },
             unsafe_signer,
         )
+    }
+
+    #[test]
+    fn block_arrival_delay_is_clamped_when_block_timestamp_is_in_the_future() {
+        let now = std::time::Duration::from_secs(100);
+
+        assert_eq!(block_arrival_delay_seconds(now, 101), 0.0);
+        assert_eq!(block_arrival_delay_seconds(now, 100), 0.0);
+        assert_eq!(block_arrival_delay_seconds(now, 99), 1.0);
+    }
+
+    #[test]
+    fn handle_records_arrival_delay_only_for_accepted_blocks() {
+        use metrics_util::debugging::DebuggingRecorder;
+
+        let mut handler = zero_signer_handler();
+        let topic = handler.blocks_v2_topic.clone();
+        let (encoded, signer) =
+            encode_with_test_signature(&handler, topic.clone(), v2_envelope());
+        handler.signer_recv = tokio::sync::watch::channel(signer).1;
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let (acceptance, _) = handler.handle(message(topic.clone(), encoded.clone()));
+            assert!(matches!(acceptance, MessageAcceptance::Accept));
+
+            let (acceptance, _) = handler.handle(message(topic.clone(), encoded));
+            assert!(matches!(acceptance, MessageAcceptance::Ignore));
+
+            let (acceptance, _) = handler.handle(message(topic, vec![0xff]));
+            assert!(matches!(acceptance, MessageAcceptance::Reject));
+        });
+
+        assert_eq!(arrival_delay_observation_count(snapshotter.snapshot()), 1);
     }
 
     #[test]
