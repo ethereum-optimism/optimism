@@ -7,6 +7,12 @@ hardfork_lifecycle: development
 hardfork_spec: https://specs.optimism.io/protocol/lagoon/overview.html
 hardfork_notice: /notices/upgrade-22
 hardfork_upgrade_number: 22
+hardfork_min_versions:
+  - op-node v1.21.0
+  - op-reth v2.10.0
+  - op-supernode v1.2.0
+  - kona-client v1.10.0
+hardfork_min_versions_source: "[Upgrade 22 notice](/notices/upgrade-22)"
 ---
 
 import LagoonFacts from "/snippets/generated/hardforks/lagoon.mdx"
@@ -38,7 +44,13 @@ required actions, and the L1 contract upgrade that comes with Lagoon, and the
 [interop activation prep notice](/notices/interop-prep) for the node topology
 interop chains need.
 
-{/* TODO(#24442): add hardfork_min_versions (op-node, op-reth, op-supernode, op-batcher, kona) and hardfork_min_versions_source once the Lagoon activation releases are cut. */}
+The version list applies to components you run: op-supernode is required only
+on the interop pairs above. The kona-client release provides the Lagoon
+prestate for permissionless chains.
+
+The [Upgrade 22 notice](/notices/upgrade-22) recommends op-batcher v1.19.0
+but notes that releases from v1.16.10 already batch `0x7D` transactions.
+The list below does not treat the recommendation as a hard minimum.
 
 <LagoonFacts />
 
