@@ -261,6 +261,14 @@ RUN apt-get -o Acquire::Retries=8 update && apt-get -o Acquire::Retries=8 instal
   gcc-aarch64-linux-gnu \
   gcc-x86-64-linux-gnu \
   && rm -rf /var/lib/apt/lists/*
+# PUBLIC_BUILD=1 fetches reth from its public mirror (see ops/scripts/public-build.sh).
+# TODO(core-team#4007): unset, this is a private build, which needs read access to reth-private
+# (e.g. a BuildKit secret feeding a GIT_CONFIG_* credential rewrite); nothing passes one yet.
+ARG PUBLIC_BUILD=""
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ -n "$PUBLIC_BUILD" ]; then \
+      git config --system url.https://github.com/ethereum-optimism/reth.insteadOf https://github.com/ethereum-optimism/reth-private; \
+    fi
 # Copy the entire rust workspace since kona depends on sibling crates (op-alloy, alloy-op-evm, etc.)
 COPY ./rust /rust
 # kona-hardforks build.rs probes ancestor paths for the embedded NUT bundle JSON.

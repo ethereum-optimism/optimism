@@ -20,6 +20,12 @@ variable "GIT_VERSION" {
   default = "v0.0.0"
 }
 
+// Set by `just public ...`: the Rust builds fetch reth from its public mirror
+// (ops/scripts/public-build.sh). Empty is a private build.
+variable "PUBLIC_BUILD" {
+  default = ""
+}
+
 variable "IMAGE_TAGS" {
   default = "${GIT_COMMIT}" // split by ","
 }
@@ -129,6 +135,7 @@ target "op-challenger" {
   dockerfile = "ops/docker/op-stack-go/Dockerfile"
   context = "."
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     GIT_COMMIT = "${GIT_COMMIT}"
     GIT_DATE = "${GIT_DATE}"
     OP_CHALLENGER_VERSION = "${OP_CHALLENGER_VERSION}"
@@ -276,6 +283,7 @@ target "kona-node" {
     nuts-bundles = "op-core/nuts/bundles"
   }
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     REPO_LOCATION = "local"
     BIN_TARGET = "kona-node"
     BUILD_PROFILE = "release"
@@ -294,6 +302,7 @@ target "kona-host" {
     nuts-bundles = "op-core/nuts/bundles"
   }
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     REPO_LOCATION = "local"
     BIN_TARGET = "kona-host"
     BUILD_PROFILE = "release"
@@ -309,6 +318,7 @@ target "kona-client" {
     nuts-bundles = "op-core/nuts/bundles"
   }
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     REPO_LOCATION = "local"
     BIN_TARGET = "kona-client"
     BUILD_PROFILE = "release"
@@ -325,6 +335,7 @@ target "op-zk-proposer" {
     contracts-bedrock-abis = "packages/contracts-bedrock/snapshots/abi"
   }
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     REPO_LOCATION = "local"
     BUILDER_VARIANT = "contract-abis"
     BIN_TARGET = "op-zk-proposer"
@@ -344,6 +355,7 @@ target "op-reth" {
     superchain-registry = "superchain-registry"
   }
   args = {
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
     BUILD_PROFILE = "maxperf"
     GIT_VERSION = "${GIT_VERSION}"
     GIT_COMMIT = "${GIT_COMMIT}"

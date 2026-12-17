@@ -30,6 +30,15 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry
 
 RUN cargo binstall cargo-chef cargo-auditable -y
 
+# PUBLIC_BUILD=1 fetches reth from its public mirror (see ops/scripts/public-build.sh).
+# TODO(core-team#4007): unset, this is a private build, which needs read access to reth-private
+# (e.g. a BuildKit secret feeding a GIT_CONFIG_* credential rewrite); nothing passes one yet.
+ARG PUBLIC_BUILD=""
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ -n "$PUBLIC_BUILD" ]; then \
+      git config --system url.https://github.com/ethereum-optimism/reth.insteadOf https://github.com/ethereum-optimism/reth-private; \
+    fi
+
 ################################
 #    Local Repo Setup Stage    #
 ################################
@@ -83,12 +92,6 @@ FROM build-entrypoint AS builder-base
 # Since we only copy recipe.json, if the dependencies don't change, this step and the next one will be cached.
 COPY --from=planner /app/recipe.json recipe.json
 
-# TODO(core-team#4007): rust/Cargo.lock pins reth from the private ethereum-optimism/reth-private,
-# and Cargo fetches it for any package of the workspace, linked or not. Nothing passes git
-# credentials into this build, so the fetch below fails. It needs read access to
-# reth-private (e.g. a BuildKit secret feeding a GIT_CONFIG_* credential rewrite, with
-# CARGO_NET_GIT_FETCH_WITH_CLI=true), or, for public source, a git insteadOf rewrite of
-# reth-private to its public mirror ethereum-optimism/reth.
 # Build dependencies - this is the caching Docker layer!
 RUN RUSTFLAGS="-C target-cpu=generic" cargo chef cook --package "${BIN_TARGET}" --bin "${BIN_TARGET}" --locked --profile "${BUILD_PROFILE}" --recipe-path recipe.json
 

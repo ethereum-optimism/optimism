@@ -73,12 +73,23 @@ build-kona-node-debug:
 alias build-node := build-kona-node
 
 # Build op-reth
-build-op-reth:
-  cargo build --release --bin op-reth
+build-op-reth *args='':
+  cargo build --release --bin op-reth {{args}}
 
 # Build op-reth in debug mode (faster compilation for local E2E test iteration)
 build-op-reth-debug:
   cargo build --bin op-reth
+
+# For builders without access to the private repositories: reth comes from its public
+# mirror, ethereum-optimism/reth (see ../ops/scripts/public-build.sh).
+# Run a recipe of this justfile as a build from the public mirrors
+public +args:
+  ../ops/scripts/public-build.sh just "$@"
+
+# Fails if Cargo.lock would change or a locked reth commit is missing from the mirror.
+# Fetch every locked dependency from the public mirrors, without building
+check-public-build:
+  ../ops/scripts/public-build.sh cargo fetch --locked
 
 # Build op-reth-test-engine, the execution engine the Go engine tests spawn (they find the build
 # in the target directory, or set RUST_BINARY_PATH_OP_RETH_TEST_ENGINE to it). The package is not
@@ -978,6 +989,7 @@ build-kona-reproducible-prestate:
       ${secret_args[@]+"${secret_args[@]}"} \
       --platform linux/amd64 \
       --target export-stage \
+      --build-arg PUBLIC_BUILD="${PUBLIC_BUILD:-}" \
       --build-arg KONA_CUSTOM_CONFIGS="${custom_configs_flag}" \
       --build-context kona-custom-configs="${custom_configs_context}" \
       --output "${export_dir}" \

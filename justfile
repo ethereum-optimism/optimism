@@ -73,6 +73,12 @@ sync-superchain-rust: update-superchain-registry-submodule
 # the submodule pointer and the committed artifacts can never drift out of sync.
 sync-superchain ref="": (update-superchain-registry-submodule ref) sync-superchain-go sync-superchain-rust
 
+# For builders without access to the private repositories (see ops/scripts/public-build.sh).
+# Runs a recipe as a build from the public mirrors: just public <recipe> [args]
+[positional-arguments]
+public +args:
+  ops/scripts/public-build.sh just "$@"
+
 # Builds Go components and contracts-bedrock.
 build: build-go build-contracts
 

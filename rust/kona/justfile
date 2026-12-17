@@ -104,6 +104,7 @@ build-kona-env:
   docker build \
     --platform linux/amd64 \
     --target kona-build-env \
+    --build-arg PUBLIC_BUILD="${PUBLIC_BUILD:-}" \
     --build-context kona-custom-configs="${EMPTY_CONFIGS_DIR}" \
     -t kona-cannon-env:local \
     -f "{{KONA_ROOT}}/docker/fpvm-prestates/cannon-repro.dockerfile" \
