@@ -84,7 +84,10 @@ func loadArtifacts(version MipsVersion) (*Artifacts, error) {
 }
 
 func NewEVMEnv(t testing.TB, contracts *ContractMetadata) (*vm.EVM, *state.StateDB) {
-	// Temporary hack until Cancun is activated on mainnet
+	// Pin the test EVM to Cancun rules, the fork the MIPS and PreimageOracle contracts are tested
+	// against. The header below sits shortly after this Cancun activation, so later forks
+	// (Prague, Osaka, ...) stay inactive. Do not remove: the preimage oracle tests need the
+	// EIP-4844 KZG point evaluation precompile, which only exists from Cancun.
 	cpy := *params.MainnetChainConfig
 	chainCfg := &cpy // don't modify the global chain config
 	// Activate Cancun for EIP-4844 KZG point evaluation precompile
@@ -123,9 +126,10 @@ func NewEVMEnv(t testing.TB, contracts *ContractMetadata) (*vm.EVM, *state.State
 	}
 	mipsDeploy := append(bytes.Clone(contracts.Artifacts.MIPS.Bytecode.Object), ctorArgs...)
 	startingGas := uint64(30_000_000)
-	retVal, deployedMipsAddr, leftOver, err := env.Create(contracts.Addresses.Sender, mipsDeploy, vm.NewGasBudget(startingGas, 0), common.U2560)
+	budget := vm.NewGasBudget(startingGas, 0)
+	retVal, deployedMipsAddr, leftOver, err := env.Create(contracts.Addresses.Sender, mipsDeploy, budget, common.U2560)
 	if err != nil {
-		t.Fatalf("failed to deploy MIPS contract. error: '%v'. return value: 0x%x. took %d gas.", err, retVal, startingGas-leftOver.ExecutionGas)
+		t.Fatalf("failed to deploy MIPS contract. error: '%v'. return value: 0x%x. took %d gas.", err, retVal, leftOver.Used(budget))
 	}
 	contracts.Addresses.MIPS = deployedMipsAddr
 
