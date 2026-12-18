@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/ethereum-optimism/optimism/op-chain-ops/interopbridge"
 	"github.com/ethereum-optimism/optimism/op-core/predeploys"
@@ -77,12 +78,22 @@ func (cfg *CheckInteropConfig) chain(name string) (*sources.EthClient, eth.Chain
 	return cfg.L2B, cfg.L2BChainID
 }
 
+// requireFunded fails if the account has no ETH on chain A or B.
+func (cfg *CheckInteropConfig) requireFunded(ctx context.Context) error {
+	return interopbridge.RequireFunded(ctx, crypto.PubkeyToAddress(cfg.Key.PublicKey),
+		interopbridge.FundedChain{Name: "A", ChainID: cfg.L2AChainID, Client: cfg.L2A},
+		interopbridge.FundedChain{Name: "B", ChainID: cfg.L2BChainID, Client: cfg.L2B})
+}
+
 // CheckRoundTrip bridges ETH A -> B and then B -> A through the
 // SuperchainETHBridge predeploy, relaying each message itself, repeated for the
 // given number of iterations.
 func CheckRoundTrip(ctx context.Context, cfg *CheckInteropConfig, iterations int) error {
 	if iterations < 1 {
 		return fmt.Errorf("iterations must be >= 1, got %d", iterations)
+	}
+	if err := cfg.requireFunded(ctx); err != nil {
+		return err
 	}
 	recipient := randomRecipient()
 	for i := 1; i <= iterations; i++ {
@@ -104,6 +115,9 @@ func CheckRoundTrip(ctx context.Context, cfg *CheckInteropConfig, iterations int
 func CheckFailsafe(ctx context.Context, cfg *CheckInteropConfig) error {
 	if len(cfg.FilterAdmins) == 0 {
 		return errors.New("failsafe check requires --filter.admin-rpc and --filter.jwt-secret")
+	}
+	if err := cfg.requireFunded(ctx); err != nil {
+		return err
 	}
 	recipient := randomRecipient()
 

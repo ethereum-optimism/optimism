@@ -179,8 +179,8 @@ func (u *remoteUser) plan() txplan.Option {
 		txplan.WithAgainstLatestBlock(u.chain.ethClient),
 		txplan.WithEstimator(u.chain.ethClient, true),
 		txplan.WithRetrySubmission(u.chain.ethClient, 5, retry.Exponential()),
-		txplan.WithRetryInclusion(u.chain.ethClient, 5, retry.Exponential()),
-		txplan.WithBlockInclusionInfo(u.chain.ethClient),
+		// The message tests run without a deadline, so the attempts bound the wait (about 3 minutes).
+		interopbridge.WithCanonicalInclusion(u.chain.ethClient, 20, retry.Exponential()),
 		txintent.WithInteropDependencyWait(u.waitForTime),
 	)
 }
@@ -418,6 +418,13 @@ func newSmokeEnv(ctx context.Context, stderr io.Writer, l2AURL, l2BURL, privateK
 	return env, cleanup, nil
 }
 
+// requireFunded fails if the smoke account has no ETH on chain A or B.
+func (env *smokeEnv) requireFunded() error {
+	return interopbridge.RequireFunded(env.ctx, env.userA.address,
+		interopbridge.FundedChain{Name: "A", ChainID: env.chainA.chainID, Client: env.chainA.ethClient},
+		interopbridge.FundedChain{Name: "B", ChainID: env.chainB.chainID, Client: env.chainB.ethClient})
+}
+
 func connectRemoteChain(ctx context.Context, logger log.Logger, name, url string) (*remoteChain, error) {
 	chainLogger := logger.New("chain", name, "rpc", url)
 	rpcCl, err := opclient.NewRPC(
@@ -486,10 +493,15 @@ func RunAll(ctx context.Context, stderr io.Writer, l2AURL, l2BURL, privateKey st
 	fmt.Fprintf(stderr, "Chain A RPC: %s (chain ID %s)\n", env.chainA.url, env.chainA.chainID)
 	fmt.Fprintf(stderr, "Chain B RPC: %s (chain ID %s)\n", env.chainB.url, env.chainB.chainID)
 	fmt.Fprintf(stderr, "Interop Sender Address: %s\n\n", env.userA.address)
+	if err := env.requireFunded(); err != nil {
+		return err
+	}
 	return smokeAll(env)
 }
 
-func withSmokeEnv(cliCtx *cli.Context, name string, fn func(env *smokeEnv) error) error {
+// withSmokeEnv runs fn against a fresh smoke environment. needsFunds is false only for tests
+// that send no transactions.
+func withSmokeEnv(cliCtx *cli.Context, name string, needsFunds bool, fn func(env *smokeEnv) error) error {
 	ctx := cliCtx.Context
 	stderr := cliCtx.App.ErrWriter
 	l2AURL := cliCtx.String(l2AURLFlagName)
@@ -507,6 +519,11 @@ func withSmokeEnv(cliCtx *cli.Context, name string, fn func(env *smokeEnv) error
 	fmt.Fprintf(stderr, "Chain A RPC: %s (chain ID %s)\n", env.chainA.url, env.chainA.chainID)
 	fmt.Fprintf(stderr, "Chain B RPC: %s (chain ID %s)\n", env.chainB.url, env.chainB.chainID)
 	fmt.Fprintf(stderr, "Smoke Sender Address: %s\n\n", env.userA.address)
+	if needsFunds {
+		if err := env.requireFunded(); err != nil {
+			return err
+		}
+	}
 
 	if err := fn(env); err != nil {
 		fmt.Fprintf(stderr, "\nFAIL: %s (%v)\n", name, err)
@@ -538,7 +555,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 			Usage: "run all smoke tests sequentially",
 			Flags: flags,
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "All Tests", smokeAll)
+				return withSmokeEnv(cliCtx, "All Tests", true, smokeAll)
 			},
 		},
 		{
@@ -546,7 +563,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 			Usage: "verify both chains have different chain IDs",
 			Flags: flags,
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "Chain Identity", smokeIdentity)
+				return withSmokeEnv(cliCtx, "Chain Identity", false, smokeIdentity)
 			},
 		},
 		{
@@ -554,7 +571,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 			Usage: "send ETH transfers on both chains",
 			Flags: flags,
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "ETH Transfers", smokeTransfer)
+				return withSmokeEnv(cliCtx, "ETH Transfers", true, smokeTransfer)
 			},
 		},
 		{
@@ -562,7 +579,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 			Usage: "bridge ETH from chain A to chain B via SuperchainETHBridge",
 			Flags: flags,
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "Cross-Chain ETH Bridge", smokeBridge)
+				return withSmokeEnv(cliCtx, "Cross-Chain ETH Bridge", true, smokeBridge)
 			},
 		},
 		{
@@ -570,7 +587,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 			Usage: "send a valid executing message and verify it stays in-chain",
 			Flags: flags,
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "Valid Exec Message", smokeValidMessage)
+				return withSmokeEnv(cliCtx, "Valid Exec Message", true, smokeValidMessage)
 			},
 		},
 		{
@@ -604,7 +621,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 				},
 			),
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "Invalid Exec Message (reorg)", func(env *smokeEnv) error {
+				return withSmokeEnv(cliCtx, "Invalid Exec Message (reorg)", true, func(env *smokeEnv) error {
 					env.invalidBlocks = cliCtx.Uint(invalidBlocksFlagName)
 					env.invalidTxPerBlock = cliCtx.Uint(invalidTxPerBlockFlagName)
 					env.direction = cliCtx.String(invalidDirectionFlagName)
@@ -630,7 +647,7 @@ func Subcommands(envPrefix string) []*cli.Command {
 				},
 			),
 			Action: func(cliCtx *cli.Context) error {
-				return withSmokeEnv(cliCtx, "Chained Invalid Exec Message (transitive reorg)", func(env *smokeEnv) error {
+				return withSmokeEnv(cliCtx, "Chained Invalid Exec Message (transitive reorg)", true, func(env *smokeEnv) error {
 					env.reorgTimeout = cliCtx.Duration(reorgTimeoutFlagName)
 					env.requireCascade = cliCtx.Bool(requireCascadeFlagName)
 					return smokeChainedInvalidMessage(env)
