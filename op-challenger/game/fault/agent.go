@@ -357,10 +357,7 @@ func (a *Agent) tryResolveClaims(ctx context.Context) error {
 	}
 	a.log.Info("Resolving claims", "numClaims", len(resolvableClaims))
 
-	if err := a.responder.ResolveClaims(resolvableClaims...); err != nil {
-		a.log.Error("Failed to resolve claims", "err", err)
-	}
-	return nil
+	return a.responder.ResolveClaims(resolvableClaims...)
 }
 
 func (a *Agent) resolveClaims(ctx context.Context) error {
