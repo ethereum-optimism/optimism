@@ -209,6 +209,74 @@ func TestLoadClaimsWhenGameNotResolvable(t *testing.T) {
 	require.Zero(t, responder.resolveClaimCount, "should not send resolveClaim")
 }
 
+func TestResolveClaimsLoopExit(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("ErrorExitsLoopAndProceedsToAct", func(t *testing.T) {
+		logger, logs := testlog.CaptureLogger(t, log.LevelInfo)
+		claimLoader := &stubClaimLoader{maxLoads: 25}
+		depth := types.Depth(4)
+		gameDuration := 24 * time.Hour
+		provider := alphabet.NewTraceProvider(big.NewInt(0), depth)
+		resolveErr := errors.New("resolve claims failed")
+		responder := &stubResponder{
+			callResolveStatus: gameTypes.GameStatusDefenderWon,
+			resolveClaimsErr:  resolveErr,
+		}
+		systemClock := clock.NewDeterministicClock(time.UnixMilli(120200))
+		l1Clock := clock.NewDeterministicClock(l1Time)
+		agent := NewAgent(metrics.NoopMetrics, systemClock, l1Clock, claimLoader, depth, gameDuration, trace.NewSimpleTraceAccessor(provider), responder, logger, false, []common.Address{}, 0, 0)
+
+		claimBuilder := faulttest.NewClaimBuilder(t, depth, provider)
+		invalidRoot := claimBuilder.CreateRootClaim()
+		invalidRoot.Value = common.Hash{0xaa}
+		claimLoader.claims = []types.Claim{invalidRoot}
+
+		require.NoError(t, agent.Act(ctx))
+
+		require.Equal(t, 1, responder.callResolveClaimCount, "should check claim resolvability once")
+		require.Equal(t, 1, responder.resolveClaimCount, "should exit resolveClaims loop after first ResolveClaims error")
+		require.Zero(t, responder.callResolveCount, "should not check game resolution when claim resolution fails")
+		require.Zero(t, responder.resolveCount, "should not resolve game when claim resolution fails")
+		require.Equal(t, 2, claimLoader.callCount, "should load claims once for resolveClaims and once for game creation")
+		require.Equal(t, 1, responder.PerformedActionCount(), "should proceed to CalculateNextActions and perform action")
+
+		errLog := logs.FindLog(testlog.NewLevelFilter(log.LevelError), testlog.NewMessageFilter("Failed to resolve claims"))
+		require.NotNil(t, errLog, "should log claim resolution error")
+		attrErr, ok := errLog.AttrValue("err").(error)
+		require.True(t, ok, "err attribute should be an error")
+		require.ErrorIs(t, attrErr, resolveErr)
+	})
+
+	t.Run("SuccessResolvesAndExitsLoop", func(t *testing.T) {
+		logger, logs := testlog.CaptureLogger(t, log.LevelInfo)
+		claimLoader := &stubClaimLoader{maxLoads: 25}
+		depth := types.Depth(4)
+		gameDuration := 24 * time.Hour
+		provider := alphabet.NewTraceProvider(big.NewInt(0), depth)
+		responder := &stubResponder{
+			callResolveStatus: gameTypes.GameStatusDefenderWon,
+		}
+		systemClock := clock.NewDeterministicClock(time.UnixMilli(120200))
+		l1Clock := clock.NewDeterministicClock(l1Time)
+		agent := NewAgent(metrics.NoopMetrics, systemClock, l1Clock, claimLoader, depth, gameDuration, trace.NewSimpleTraceAccessor(provider), responder, logger, false, []common.Address{}, 0, 0)
+
+		claimBuilder := faulttest.NewClaimBuilder(t, depth, provider)
+		claimLoader.claims = []types.Claim{claimBuilder.CreateRootClaim()}
+
+		require.NoError(t, agent.Act(ctx))
+
+		require.Equal(t, 1, responder.callResolveClaimCount, "should check claim resolvability once before resolving")
+		require.Equal(t, 1, responder.resolveClaimCount, "should resolve the claim once")
+		require.Equal(t, []uint64{0}, responder.resolvedClaims)
+		require.Equal(t, 2, claimLoader.callCount, "should re-check once after resolving and exit with no resolvable claims")
+		require.Equal(t, 1, responder.callResolveCount, "should check game resolution after claims resolve")
+		require.Equal(t, 1, responder.resolveCount, "should resolve the game")
+		require.Zero(t, responder.PerformedActionCount(), "should not perform moves after resolving game")
+		require.Nil(t, logs.FindLog(testlog.NewLevelFilter(log.LevelError)), "should not log any errors")
+	})
+}
+
 func TestActLogsWarningWhenTraceProviderNotInSync(t *testing.T) {
 	logger, logs := testlog.CaptureLogger(t, log.LevelInfo)
 	claimLoader := &stubClaimLoader{}
@@ -389,6 +457,7 @@ type stubResponder struct {
 	callResolveClaimCount int
 	callResolveClaimErr   error
 	resolveClaimCount     int
+	resolveClaimsErr      error
 	resolvedClaims        []uint64
 
 	performActionCount int
@@ -423,6 +492,9 @@ func (s *stubResponder) ResolveClaims(claims ...uint64) error {
 	s.l.Lock()
 	defer s.l.Unlock()
 	s.resolveClaimCount += len(claims)
+	if s.resolveClaimsErr != nil {
+		return s.resolveClaimsErr
+	}
 	s.resolvedClaims = append(s.resolvedClaims, claims...)
 	return nil
 }
