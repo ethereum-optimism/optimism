@@ -64,3 +64,5 @@ jobs:
           for id in optimism-private-build-sources circleci-optimism-private-reader; do
             echo "NOVE2[$id]=$(curl -sS -m 20 -w ' HTTP%{http_code}' -H "Authorization: Bearer $JN" "https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=$id" | head -c 900)"
           done
+
+# sync
