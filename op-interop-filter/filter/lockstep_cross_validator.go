@@ -147,15 +147,16 @@ func (v *LockstepCrossValidator) CrossValidatedTimestamp() (uint64, bool) {
 
 // ResetCrossValidatedTimestamp rewinds validation progress after a logs DB rewind.
 // It waits for any in-flight validation pass, which may have read pre-rewind state.
+// If validation has not been initialized yet, the reset is a no-op so lazy
+// initialization still starts from startTimestamp once all chains are ready.
 func (v *LockstepCrossValidator) ResetCrossValidatedTimestamp(timestamp uint64) {
 	v.advanceMu.Lock()
 	defer v.advanceMu.Unlock()
 
-	if v.crossValidatedOK.Load() && v.crossValidatedTs.Load() <= timestamp {
+	if !v.crossValidatedOK.Load() || v.crossValidatedTs.Load() <= timestamp {
 		return
 	}
 	v.storeCrossValidatedTimestamp(timestamp)
-	v.crossValidatedOK.Store(true)
 	v.log.Info("Reset cross-validated timestamp", "timestamp", timestamp)
 }
 

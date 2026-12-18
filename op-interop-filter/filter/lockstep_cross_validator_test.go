@@ -532,6 +532,43 @@ func TestAdvanceValidation_RecordsTimestampMetric(t *testing.T) {
 	require.Equal(t, uint64(101), m.ts, "rewind is reported")
 }
 
+func TestResetCrossValidatedTimestamp_UninitializedIsNoOp(t *testing.T) {
+	mock := newMockChainIngester()
+	mock.SetReady(false)
+	mock.SetLatestTimestamp(1260)
+
+	m := &validatedTsMetrics{Metricer: metrics.NoopMetrics}
+	cv := NewLockstepCrossValidator(
+		context.Background(),
+		testlog.Logger(t, log.LevelCrit),
+		m,
+		testExpiryWindow,
+		1200,
+		time.Hour,
+		map[eth.ChainID]ChainIngester{eth.ChainIDFromUInt64(testChainA): mock},
+	)
+
+	// Resetting above or below startTimestamp while uninitialized must not
+	// initialize or advance the watermark.
+	cv.ResetCrossValidatedTimestamp(1260)
+	_, ok := cv.CrossValidatedTimestamp()
+	require.False(t, ok, "reset above startTimestamp must not initialize watermark")
+	require.Equal(t, uint64(0), m.ts, "uninitialized reset must not record metric")
+
+	cv.ResetCrossValidatedTimestamp(1150)
+	_, ok = cv.CrossValidatedTimestamp()
+	require.False(t, ok, "reset below startTimestamp must not initialize watermark")
+	require.Equal(t, uint64(0), m.ts, "uninitialized reset must not record metric")
+
+	// Once ready, lazy initialization still starts at startTimestamp.
+	mock.SetReady(true)
+	cv.advanceValidation()
+	ts, ok := cv.CrossValidatedTimestamp()
+	require.True(t, ok)
+	require.Equal(t, uint64(1200), ts)
+	require.Equal(t, uint64(1200), m.ts)
+}
+
 func TestAdvanceValidation_StopsAtMinIngested(t *testing.T) {
 	mockA := newMockChainIngester()
 	mockB := newMockChainIngester()

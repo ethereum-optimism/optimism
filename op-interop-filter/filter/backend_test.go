@@ -243,6 +243,85 @@ func TestBackend_ReorgRecovery_DuringValidationPassDoesNotKeepStaleWatermark(t *
 	require.Equal(t, uint64(101), ts, "validation must resume from 100")
 }
 
+func TestBackend_ReorgRecovery_UninitializedValidatorDoesNotSkipWindow(t *testing.T) {
+	const (
+		startTs     = uint64(1200)
+		badTs       = uint64(1201)
+		finalizedTs = uint64(1260)
+	)
+
+	mockA := newMockChainIngester()
+	mockA.SetReady(true)
+	mockA.SetLatestTimestamp(finalizedTs)
+	validChecksum := messages.MessageChecksum{0x01}
+	mockA.AddLog(1205, 20, 0, validChecksum, messages.BlockSeal{})
+	mockA.SetLatestTimestamp(finalizedTs)
+
+	// Chain B is still backfilling and contains an invalid executing message at badTs.
+	mockB := newMockChainIngester()
+	mockB.SetReady(false)
+	mockB.AddExecMsg(IncludedMessage{
+		ExecutingMessage: &messages.ExecutingMessage{
+			ChainID:   eth.ChainIDFromUInt64(testChainA),
+			BlockNum:  999, // Non-existent initiating log
+			LogIdx:    0,
+			Timestamp: 1190,
+			Checksum:  messages.MessageChecksum{0xFF},
+		},
+		InclusionBlockNum:  11,
+		InclusionTimestamp: badTs,
+	})
+
+	chains := map[eth.ChainID]ChainIngester{
+		eth.ChainIDFromUInt64(testChainA): mockA,
+		eth.ChainIDFromUInt64(testChainB): mockB,
+	}
+	cv := newTestCrossValidator(chains, testExpiryWindow, startTs)
+	backend := NewBackend(context.Background(), BackendParams{
+		Logger:         testlog.Logger(t, log.LevelCrit),
+		Metrics:        metrics.NoopMetrics,
+		Chains:         chains,
+		CrossValidator: cv,
+	})
+
+	// Chain B is unready, so the validator stays uninitialized.
+	cv.advanceValidation()
+	_, ok := cv.CrossValidatedTimestamp()
+	require.False(t, ok)
+
+	// Chain A hits a reorg and recovers to finalizedTs (> startTs) while chain B is still unready.
+	mockA.SetError(ErrorReorg, "reorg")
+	backend.tryResolveReorgs(context.Background())
+	require.Equal(t, 1, mockA.rewindToFinalizedCount)
+	require.Nil(t, mockA.Error())
+	_, ok = cv.CrossValidatedTimestamp()
+	require.False(t, ok, "reorg recovery must not initialize/advance watermark past startTimestamp")
+
+	// Once chain B finishes backfilling, validation initializes at startTs and catches badTs.
+	mockA.SetLatestTimestamp(1300)
+	mockB.SetLatestTimestamp(1300)
+	mockB.SetReady(true)
+
+	cv.advanceValidation() // Lazy init to startTs
+	ts, ok := cv.CrossValidatedTimestamp()
+	require.True(t, ok)
+	require.Equal(t, startTs, ts)
+
+	cv.advanceValidation() // Must validate badTs=1201 rather than skipping to finalizedTs+1
+	require.NotNil(t, cv.Error(), "validator must catch invalid executing message at badTs")
+	require.Contains(t, cv.Error().Message, "1201")
+	require.True(t, backend.FailsafeEnabled())
+
+	ts, ok = cv.CrossValidatedTimestamp()
+	require.True(t, ok)
+	require.Equal(t, startTs, ts, "watermark must not advance past failed timestamp")
+
+	access := makeAccess(testChainA, 1205, 20, 0, validChecksum)
+	exec := makeExecDescriptor(testChainB, 1250, 0)
+	err := cv.ValidateAccessEntry(access, safety.CrossUnsafe, exec)
+	require.ErrorIs(t, err, interop.ErrOutOfScope)
+}
+
 func TestBackend_Ready(t *testing.T) {
 	// No chains = not ready
 	backend := newTestBackend()
