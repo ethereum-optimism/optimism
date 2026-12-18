@@ -20,7 +20,7 @@ use kona_gossip::{
 };
 use kona_peers::{OpStackEnr, peer_id_to_node_id};
 use libp2p::{PeerId, multiaddr::Protocol};
-use std::{net::IpAddr, str::FromStr, sync::Arc, time::Duration};
+use std::{collections::HashSet, net::IpAddr, str::FromStr, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
 use crate::{OpP2PApiServer, plain_error::plain_error};
@@ -154,6 +154,8 @@ impl OpP2PApiServer for P2pRpc {
             None => Vec::new(),
         };
         let pings = &gossip.pings;
+        let blocked_peers = gossip.blocked_peers.iter().copied().collect::<HashSet<_>>();
+        let score_banned_peers = gossip.score_banned_peers.iter().copied().collect::<HashSet<_>>();
         let node_to_peer_id = peer_ids.into_iter().filter_map(|id| {
             let Ok(pubkey) = libp2p::identity::PublicKey::try_decode_protobuf(&id.to_bytes()[2..]) else {
                 error!(target: "p2p::rpc", peer_id = ?id, "Failed to decode public key from peer ID");
@@ -202,9 +204,7 @@ impl OpP2PApiServer for P2pRpc {
                     .unwrap_or_default();
                 let connectedness = if gossip.connected_peers.contains(peer_id) {
                     Connectedness::Connected
-                } else if gossip.blocked_peers.contains(peer_id)
-                    || gossip.score_banned_peers.contains(peer_id)
-                {
+                } else if blocked_peers.contains(peer_id) || score_banned_peers.contains(peer_id) {
                     Connectedness::CannotConnect
                 } else {
                     Connectedness::NotConnected
