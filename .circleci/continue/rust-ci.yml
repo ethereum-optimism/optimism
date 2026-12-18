@@ -171,7 +171,6 @@ jobs:
       - notify-failures-on-develop:
           mentions: "@protocol-oncall"
 
-  # Advisories change without a repo change, so they run daily, off the PR gate (#23365).
   kona-online-tests:
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
@@ -191,6 +190,7 @@ jobs:
           mentions: "@protocol-oncall"
       - rust-save-build-cache: *kona-online-cache-args
 
+  # Advisories change without a repo change, so they run daily, off the PR gate (#23365).
   rust-deny-advisories:
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
