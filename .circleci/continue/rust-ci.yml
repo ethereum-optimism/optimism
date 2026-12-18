@@ -33,6 +33,9 @@ parameters:
   c-run_scheduled_rust_advisories:
     type: boolean
     default: false
+  c-run_scheduled_kona_online_tests:
+    type: boolean
+    default: false
   # Setup dispatch flag, declared so continuation validation accepts it.
   rust_advisories_dispatch:
     type: boolean
@@ -168,6 +171,25 @@ jobs:
       # Ping @protocol-oncall if it fails on develop.
       - notify-failures-on-develop:
           mentions: "@protocol-oncall"
+
+  kona-online-tests:
+    docker:
+      - image: <<pipeline.parameters.c-rust_base_image>>
+    resource_class: xlarge.gen2
+    steps:
+      - checkout-with-mise:
+          checkout-method: blobless
+      - rust-prepare-and-restore-cache: &kona-online-cache-args
+          directory: rust
+          profile: release
+      - run:
+          name: Run Kona online bootnode tests
+          working_directory: rust
+          no_output_timeout: 40m
+          command: just --justfile kona/justfile test-online
+      - notify-failures-on-develop:
+          mentions: "@protocol-oncall"
+      - rust-save-build-cache: *kona-online-cache-args
 
   # Advisories change without a repo change, so they run daily, off the PR gate (#23365).
   rust-deny-advisories:
@@ -1316,4 +1338,13 @@ workflows:
       - rust-deny-advisories:
           context:
             - circleci-repo-readonly-authenticated-github-token
+            - slack
+
+  scheduled-kona-online-tests:
+    when: << pipeline.parameters.c-run_scheduled_kona_online_tests >>
+    jobs:
+      - kona-online-tests:
+          context:
+            - circleci-repo-readonly-authenticated-github-token
+            - sccache-gcs-optimism
             - slack

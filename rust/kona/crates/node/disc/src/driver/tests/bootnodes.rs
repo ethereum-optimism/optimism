@@ -1,7 +1,6 @@
 //! Tests for bootstrapping from bootnodes, and which of them the driver contacts and keeps.
 
 use super::*;
-use enr::CombinedPublicKey;
 use rstest::rstest;
 
 /// An enode bootnode is contacted only if the table filter accepts its address, and it is in the
@@ -249,6 +248,17 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
 
     // There are no ENRs for `OP_SEPOLIA_CHAIN_ID` in the bootstore.
     // If an ENR is added, this check will fail.
+    let testnet: Vec<_> = BootNodes::testnet()
+        .iter()
+        .filter_map(|node| match node {
+            BootNode::Enode(enode) => Some((
+                NodeContact::try_from_multiaddr(enode.clone()).unwrap().public_key(),
+                format!("{node:?}"),
+            )),
+            BootNode::Enr(_) => None,
+        })
+        .collect();
+
     Discv5Driver::bootstrap_peers(
         &mut discovery.bootstore,
         BootNodes::testnet(),
@@ -257,59 +267,38 @@ async fn test_online_discv5_driver_bootstrap_testnet() {
         &discovery.disc,
     )
     .await;
-    assert!(
-        discovery.disc.table_entries_enr().len() >= 5,
-        "Discovery table should have at least 5 ENRs"
-    );
 
-    // It should have the same number of entries as the testnet table.
-    let testnet = BootNodes::testnet();
-
-    // Filter out testnet ENRs that are not valid.
-    let testnet: Vec<CombinedPublicKey> = testnet
+    let disc_enrs = discovery.disc.table_entries_enr();
+    let missing: Vec<_> = testnet
         .iter()
-        .filter_map(|node| {
-            if let BootNode::Enr(enr) = node {
-                // Check that the ENR is valid for the testnet.
-                if EnrValidation::validate(enr, OP_SEPOLIA_CHAIN_ID).is_invalid() {
-                    return None;
-                }
-            }
-            let node_contact =
-                NodeContact::try_from_multiaddr(node.to_multiaddr().unwrap()).unwrap();
-
-            Some(node_contact.public_key())
+        .filter_map(|(public_key, address)| {
+            (!disc_enrs.iter().any(|enr| enr.public_key() == *public_key))
+                .then_some(address.clone())
         })
         .collect();
-
-    // There should be 8 valid ENRs for the testnet.
-    assert_eq!(testnet.len(), 8);
-
-    // Those 8 ENRs should be in the discovery table.
-    let disc_enrs = discovery.disc.table_entries_enr();
-    for public_key in testnet {
-        assert!(
-            disc_enrs.iter().any(|enr| enr.public_key() == public_key),
-            "Discovery table does not contain testnet ENR: {public_key:?}"
-        );
-    }
+    assert!(
+        missing.is_empty(),
+        "Unresponsive Sepolia bootnodes: {}",
+        missing.join(", ")
+    );
 }
 
 #[tokio::test]
 async fn test_online_discv5_driver_bootstrap_mainnet() {
     kona_cli::init_test_tracing();
 
-    // Every bootnode goes into the table, those of other chains too.
-    let mainnet: Vec<CombinedPublicKey> = BootNodes::mainnet()
+    // Static ENRs are inserted without contacting their advertised addresses. Only check
+    // enode bootnodes here, as bootstrap must fetch their records from the network.
+    let mainnet: Vec<_> = BootNodes::mainnet()
         .iter()
-        .map(|node| match node {
-            BootNode::Enr(enr) => enr.public_key(),
-            BootNode::Enode(enode) => {
-                NodeContact::try_from_multiaddr(enode.clone()).unwrap().public_key()
-            }
+        .filter_map(|node| match node {
+            BootNode::Enode(enode) => Some((
+                NodeContact::try_from_multiaddr(enode.clone()).unwrap().public_key(),
+                format!("{node:?}"),
+            )),
+            BootNode::Enr(_) => None,
         })
         .collect();
-    assert_eq!(mainnet.len(), 24);
 
     let socket = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
@@ -318,7 +307,7 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
     };
 
     let mut discovery = Discv5Driver::builder(
-        LocalNode::new(secret_key, IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0, 0),
+        LocalNode::new(secret_key, IpAddr::V4(IpAddr::UNSPECIFIED), 0, 0),
         OP_MAINNET_CHAIN_ID,
         ConfigBuilder::new(socket.into()).build(),
     )
@@ -336,17 +325,18 @@ async fn test_online_discv5_driver_bootstrap_mainnet() {
         &discovery.disc,
     )
     .await;
-    assert!(
-        discovery.disc.table_entries_enr().len() >= 10,
-        "Discovery table should have at least 10 ENRs"
-    );
 
-    // Those ENRs should be in the mainnet bootnodes.
     let disc_enrs = discovery.disc.table_entries_enr();
-    for enr in disc_enrs {
-        assert!(
-            mainnet.iter().any(|pub_key| pub_key == &enr.public_key()),
-            "Discovery table does not contain mainnet ENR: {enr:?}"
-        );
-    }
+    let missing: Vec<_> = mainnet
+        .iter()
+        .filter_map(|(public_key, address)| {
+            (!disc_enrs.iter().any(|enr| enr.public_key() == *public_key))
+                .then_some(address.clone())
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Unresponsive mainnet bootnodes: {}",
+        missing.join(", ")
+    );
 }
