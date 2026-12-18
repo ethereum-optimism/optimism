@@ -68,6 +68,15 @@ ENV MISE_GLOBAL_CONFIG_FILE="/app/mise.toml"
 COPY rust/justfile /app/rust/justfile
 RUN cd /app/rust && just install-nightly
 
+# PUBLIC_BUILD=1 fetches reth from its public mirror (see ops/scripts/public-build.sh).
+# Unset, kona-client-elfs below reads reth-private through the github_token build secret.
+# This stage is also kona-cannon-env, so the `docker run` recipes in rust/kona/justfile get both.
+ARG PUBLIC_BUILD=""
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ -n "$PUBLIC_BUILD" ]; then \
+      git config --system url.https://github.com/ethereum-optimism/reth.insteadOf https://github.com/ethereum-optimism/reth-private; \
+    fi
+
 # --- Layer 3: Rust workspace source ---
 COPY rust/Cargo.toml rust/Cargo.lock /app/rust/
 COPY rust/.cargo/ /app/rust/.cargo/
@@ -110,6 +119,12 @@ FROM kona-build-env AS kona-client-elfs
 # cache mount, which does not outlive this layer.
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/app/rust/target \
+    --mount=type=secret,id=github_token,required=false \
+    if [ -s /run/secrets/github_token ]; then \
+      export GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0=http.https://github.com/ethereum-optimism/reth-private.extraheader \
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$(cat /run/secrets/github_token)" | base64 | tr -d '\n')"; \
+    fi && \
     cd /app/rust && \
     if [ "$KONA_CUSTOM_CONFIGS" = "true" ]; then \
       export KONA_CUSTOM_CONFIGS_DIR=/usr/local/kona-custom-configs; \

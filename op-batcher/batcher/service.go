@@ -191,6 +191,7 @@ func (bs *BatcherService) initFromCLIConfig(ctx context.Context, closeApp contex
 	}
 
 	bs.Metrics.RecordInfo(bs.Version)
+	bs.Metrics.RecordBatcherConfig(cfg.MaxChannelDuration, cfg.TxMgrConfig.NumConfirmations)
 	bs.Metrics.RecordUp()
 	return nil
 }

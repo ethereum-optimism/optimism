@@ -9,6 +9,7 @@ needs:
     - build-base
     - busybox
     - cargo-auditable
+    - git
     - rust
 
 inputs:
@@ -73,6 +74,50 @@ inputs:
 pipeline:
   - runs: |
       set -e
+
+      source_tar=/home/build/.source-artifact/private-sources.tar
+      if [ -f "$source_tar" ]; then
+        private_root=/home/build/.private-sources
+        listing_errors="$(tar -tf "$source_tar" 2>&1 >/dev/null)"
+        if [ -n "$listing_errors" ]; then
+          echo "private sources archive has an unsafe path" >&2
+          exit 1
+        fi
+        if tar -tf "$source_tar" | grep -E '^/|(^|/)\.\.(/|$)' >/dev/null; then
+          echo "private sources archive has an unsafe path" >&2
+          exit 1
+        fi
+        if tar -tvf "$source_tar" | cut -c1 | grep -v -E '^[-d]$' >/dev/null; then
+          echo "private sources archive has a link or special entry" >&2
+          exit 1
+        fi
+        rm -rf "$private_root"
+        mkdir -p "$private_root"
+        tar -xf "$source_tar" -C "$private_root" --no-same-owner
+        manifest="$private_root/manifest.tsv"
+        if [ -s "$manifest" ]; then
+          tab=$(printf '\t')
+          idx=0
+          while IFS="$tab" read -r url dir; do
+            if ! printf '%s\n' "$url" | grep -E '^https://github\.com/ethereum-optimism/[A-Za-z0-9._-]+$' >/dev/null; then
+              echo "private sources manifest has an unexpected url" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "$dir" | grep -E '^[A-Za-z0-9._-]+\.git$' >/dev/null; then
+              echo "private sources manifest has an unexpected directory" >&2
+              exit 1
+            fi
+            for u in "$url" "$url.git"; do
+              key="url.file://$private_root/$dir.insteadOf"
+              eval "export GIT_CONFIG_KEY_$idx='$key'"
+              eval "export GIT_CONFIG_VALUE_$idx='$u'"
+              idx=$((idx + 1))
+            done
+          done < "$manifest"
+          export GIT_CONFIG_COUNT=$idx
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+        fi
+      fi
 
       export CARGO_HOME="${CARGO_HOME:-/var/cache/melange/cargo}"
       mkdir -p "$CARGO_HOME"

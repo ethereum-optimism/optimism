@@ -69,6 +69,14 @@ just build-op-reth          # op-reth
 just build-lokahi   # lokahi
 ```
 
+### Building from the public mirrors
+
+`rust/Cargo.toml` pins reth from the private canonical fork, `ethereum-optimism/reth-private`.
+Builders without access to it run recipes as `just public <recipe> [args]`; the commands per
+component are in [CONTRIBUTING.md](../../CONTRIBUTING.md#building-from-the-public-mirrors). A new
+Rust Dockerfile, or a recipe that builds one, must take `PUBLIC_BUILD` as a build arg and apply
+the rewrite the way the existing Rust Dockerfiles do.
+
 ### superchain-registry submodule (op-reth)
 
 The `reth-optimism-chainspec` crate's `build.rs` materializes its chain-config archive (`res/superchain-configs.tar`, gitignored) from the `superchain-registry` submodule at the repo root. Any op-reth build that enables the `superchain-configs` feature (the `op-reth` binary, `clippy --all-features`, the chainspec tests) needs that submodule checked out, or the build fails. Initialize it from the repo root with `just update-superchain-registry-submodule` (or `just sync-superchain`, which also does it). Once `res/` holds the archive, later builds reuse it without touching the submodule (default mode mirrors kona's `KONA_SYNC_SUPERCHAIN`); set `OP_RETH_SYNC_SUPERCHAIN=1` to force a regeneration.

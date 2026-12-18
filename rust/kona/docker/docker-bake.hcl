@@ -54,6 +54,12 @@ variable "BIN_TARGET" {
   default = "kona-host"
 }
 
+// Set by `just public ...`: fetch reth from its public mirror
+// (ops/scripts/public-build.sh). Empty is a private build.
+variable "PUBLIC_BUILD" {
+  default = ""
+}
+
 // The cargo build profile to use when building the binary in the kona-app-generic target.
 variable "BUILD_PROFILE" {
   default = "release-perf"
@@ -70,6 +76,7 @@ target "generic" {
     TAG = "${GIT_REF_NAME}"
     BIN_TARGET = "${BIN_TARGET}"
     BUILD_PROFILE = "${BUILD_PROFILE}"
+    PUBLIC_BUILD = "${PUBLIC_BUILD}"
   }
   platforms = split(",", PLATFORMS)
 }

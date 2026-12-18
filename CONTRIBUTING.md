@@ -121,6 +121,42 @@ Packages built on one branch may not be compatible with packages on a different 
 **You should rebuild the monorepo whenever you move from one branch to another.**
 Use the above command to rebuild the monorepo.
 
+#### Building from the public mirrors
+
+The Rust workspace pins reth from the private canonical fork, `ethereum-optimism/reth-private`.
+Its public mirror, `ethereum-optimism/reth`, has the same commits and tags. Without access to the
+private repositories, run a recipe through `just public <recipe> [args]`, from the repo root or
+from `rust/`. It runs `ops/scripts/public-build.sh`, which applies a git `insteadOf` rewrite from
+the reth-private URL to the mirror, so `Cargo.lock` is unchanged. Every Rust build needs it, kona
+included, because Cargo resolves the whole workspace. Go recipes run unchanged.
+
+| Component | Command |
+| --- | --- |
+| op-reth | `cd rust && just public build-op-reth --locked` |
+| kona-node | `cd rust && just public build-kona-node` |
+| kona-node, kona-host, op-reth (release) | `just public build-rust-release` |
+| kona prestates (Docker) | `just public reproducible-prestate-kona` |
+| Rust images (op-reth, kona-*, op-challenger) | `PUBLIC_BUILD=1 docker buildx bake -f docker-bake.hcl <target>` |
+| Fetch check, no build | `cd rust && just check-public-build` |
+| Any other command | `ops/scripts/public-build.sh <command>` |
+
+The script also exports `PUBLIC_BUILD=1`, which the Docker recipes and `docker-bake.hcl` pass as a
+build arg, so the Rust Dockerfiles apply the same rewrite. Without it, a Docker build is a private
+build and needs read access to reth-private.
+
+A public build gets the code as last published. During a security embargo the public mirrors
+may lag the private ones, so a public build then lacks the embargoed changes. A published
+monorepo commit never pins reth ahead of the public reth mirror (the mirroring process enforces
+that), so a public build of it can always fetch its reth.
+
+A project outside the monorepo that depends on its crates by git URL needs the same rewrite:
+`CARGO_NET_GIT_FETCH_WITH_CLI=true` plus the git setting
+`url.https://github.com/ethereum-optimism/reth.insteadOf=https://github.com/ethereum-optimism/reth-private`
+(in its git config, or through `GIT_CONFIG_*` variables as `ops/scripts/public-build.sh` sets
+it). If it also uses reth crates directly, it must name the same `reth-private` URL and tag as
+`rust/Cargo.toml`; a different reth URL is a second copy of every reth crate, whose types do
+not match the monorepo's.
+
 ### Running tests
 
 Before running tests: **follow the above instructions to get everything built**.

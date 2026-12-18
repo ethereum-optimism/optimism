@@ -1,0 +1,64 @@
+name: Private sources
+
+on:
+  workflow_call:
+    outputs:
+      artifact:
+        description: Name of the artifact holding private-sources.tar
+        value: ${{ jobs.private-sources.outputs.artifact }}
+      sha256:
+        description: sha256 of private-sources.tar
+        value: ${{ jobs.private-sources.outputs.sha256 }}
+
+jobs:
+  private-sources:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.build.outputs.artifact }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2
+        with:
+          egress-policy: audit
+
+      - name: Checkout caller commit
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          path: src
+          persist-credentials: false
+
+      - name: Checkout reusable workflow commit
+        uses: actions/checkout@71cf2267d89c5cb81562390fa70a37fa40b1305e # v6
+        with:
+          repository: ethereum-optimism/optimism-private
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+
+      - name: Build private sources archive
+        id: build
+        env:
+          PRIVATE_SOURCES_ROOT: ${{ github.workspace }}/src
+          PRIVATE_SOURCES_DIR: ${{ runner.temp }}/private-sources
+        run: bash "$GITHUB_WORKSPACE/tooling/ops/scripts/private-sources.sh"
+
+      - name: Upload private sources archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: private-sources
+          path: ${{ runner.temp }}/private-sources/private-sources.tar
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Revoke read token
+        if: always() && steps.build.outputs.revoke_token != ''
+        env:
+          REVOKE_TOKEN: ${{ steps.build.outputs.revoke_token }}
+        run: |
+          curl --fail --silent --show-error -X DELETE \
+            -H "Authorization: Bearer $REVOKE_TOKEN" \
+            https://api.github.com/installation/token

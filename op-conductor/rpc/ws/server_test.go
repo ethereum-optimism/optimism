@@ -348,6 +348,68 @@ func TestClientTimeout(t *testing.T) {
 	waitForClientCount(t, tracker, 0, 5*time.Second, "Client cleanup after timeout")
 }
 
+// TestIdleClientStaysConnected tests that a client that never sends data
+// messages stays connected. A per-Read timeout used to close such connections
+// every 30 seconds.
+func TestIdleClientStaysConnected(t *testing.T) {
+	t.Parallel()
+
+	handler, tracker, server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	client, err := newTestClient(ctx, wsURL)
+	if err != nil {
+		t.Fatalf("Failed to create test client: %v", err)
+	}
+	defer client.Close()
+
+	waitForClientCount(t, tracker, 1, 2*time.Second, "Initial connection")
+
+	select {
+	case <-tracker.clientUnregistered:
+		t.Fatal("Idle client was disconnected")
+	case <-time.After(32 * time.Second):
+	}
+
+	handler.BroadcastMessage([]byte("still-connected"))
+	waitForMessage(t, client, "still-connected", 2*time.Second, "Idle client should still receive messages")
+}
+
+// TestUnresponsiveClientUnregistered tests that a client that stops answering
+// pings is unregistered once the ping times out.
+func TestUnresponsiveClientUnregistered(t *testing.T) {
+	t.Parallel()
+
+	_, tracker, server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), pingInterval+pongTimeout+10*time.Second)
+	defer cancel()
+
+	// Never read from the connection, so pings from the server go unanswered
+	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("Failed to create test client: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("Expected status code %d, got %d", http.StatusSwitchingProtocols, resp.StatusCode)
+	}
+	defer func() {
+		_ = conn.CloseNow()
+	}()
+
+	waitForClientCount(t, tracker, 1, 2*time.Second, "Initial connection")
+	waitForClientCount(t, tracker, 0, pingInterval+pongTimeout+5*time.Second, "Client cleanup after ping timeout")
+}
+
 // TestMultipleClientsBroadcast tests broadcast functionality with multiple clients
 func TestMultipleClientsBroadcast(t *testing.T) {
 	handler, tracker, server, cleanup := setupTestServer(t)

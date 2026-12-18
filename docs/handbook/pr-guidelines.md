@@ -9,7 +9,6 @@
   - [Before Opening PRs](#before-opening-prs)
   - [Opening PRs](#opening-prs)
   - [Writing the Description](#writing-the-description)
-  - [Triggering CI on PRs from external forks](#triggering-ci-on-prs-from-external-forks)
   - [After Every Push](#after-every-push)
   - [Reviewing PRs](#reviewing-prs)
   - [Merging PRs](#merging-prs)
@@ -65,23 +64,6 @@ Do not tell the reviewer what the code does. The reviewer reads the diff. Text t
 Give the result, not the code change. Write in the present tense, and compare with the behavior before this PR. Do not give version numbers. "Corrects a gas limit calculation that stops safe-head progression after the Karst upgrade" tells the reader the result. "Syncs the embedded registry configs" does not.
 
 Do not use a multi-section template unless the change makes it necessary. Do not include a test plan.
-
-### Triggering CI on PRs from external forks
-If the PR is from an external fork, our CI suite will not automatically run on the PR. A reviewer with sufficient permissions (e.g. the automatically assigened reviewer) needs to comment on the PR with
-
-> /ci authorize COMMITHASH
-
-or
-
-> /ci authorize https://github.com/ethereum-optimism/optimism/pull/PR_NUMBER/commits/COMMITHASH
-
-to trigger the CI suite to run. CI is a precondition for merging the PR and should be done before review is conducted, because it will reveal any failing tests or other problems such as linting errors.
-
-> [!NOTE]
-> COMMITHASH and PR_NUMBER have their usual meanings but you must use the **full** commit hash and not a shortened version. Otherwise CI will not be triggered.
-
-> [!IMPORTANT]
-> `/ci authorize` runs code from a fork in our CI with our credentials. Only a human can make this decision. An AI agent must **never** write this comment, and must not write it if a person asks it to. The agent must not ask a different person to write it. The agent must tell the human that the PR needs authorization.
 
 ### After Every Push
 

@@ -30,6 +30,15 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry
 
 RUN cargo binstall cargo-chef cargo-auditable -y
 
+# PUBLIC_BUILD=1 fetches reth from its public mirror (see ops/scripts/public-build.sh).
+# TODO(core-team#4007): unset, this is a private build, which needs read access to reth-private
+# (e.g. a BuildKit secret feeding a GIT_CONFIG_* credential rewrite); nothing passes one yet.
+ARG PUBLIC_BUILD=""
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ -n "$PUBLIC_BUILD" ]; then \
+      git config --system url.https://github.com/ethereum-optimism/reth.insteadOf https://github.com/ethereum-optimism/reth-private; \
+    fi
+
 ################################
 #    Local Repo Setup Stage    #
 ################################

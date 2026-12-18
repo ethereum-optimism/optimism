@@ -4,6 +4,7 @@ pragma solidity 0.8.15;
 // Libraries
 import { LibString } from "@solady/utils/LibString.sol";
 import { GameType, Claim, GameTypes, Hash } from "src/dispute/lib/Types.sol";
+import { Constants } from "src/libraries/Constants.sol";
 import { Predeploys } from "src/libraries/Predeploys.sol";
 import { Features } from "src/libraries/Features.sol";
 import { DevFeatures } from "src/libraries/DevFeatures.sol";
@@ -48,8 +49,8 @@ import { IBigStepper } from "interfaces/dispute/IBigStepper.sol";
 /// after an upgrade. It expects the chain to already run this release's contracts.
 contract OPContractsManagerStandardValidator is ISemver {
     /// @notice The semantic version of the OPContractsManagerStandardValidator contract.
-    /// @custom:semver 6.1.0
-    string public constant version = "6.1.0";
+    /// @custom:semver 6.2.0
+    string public constant version = "6.2.0";
 
     /// @notice The SuperchainConfig contract.
     ISuperchainConfig public superchainConfig;
@@ -1106,8 +1107,14 @@ contract OPContractsManagerStandardValidator is ISemver {
             args.maxProveDuration == EXPECTED_ZK_MAX_PROVE_DURATION, string.concat(_errorPrefix, "-100"), _errors
         );
         _errors = internalRequire(args.challengerBond > 0, string.concat(_errorPrefix, "-110"), _errors);
+        // The permissioned placeholder has no known super root preimage for a ZK proof.
         (Hash anchorRoot,) = IAnchorStateRegistry(args.anchorStateRegistry).getAnchorRoot();
-        _errors = internalRequire(Hash.unwrap(anchorRoot) != bytes32(0), string.concat(_errorPrefix, "-120"), _errors);
+        _errors = internalRequire(
+            Hash.unwrap(anchorRoot) != bytes32(0)
+                && Hash.unwrap(anchorRoot) != Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT,
+            string.concat(_errorPrefix, "-120"),
+            _errors
+        );
         _errors = standardValidatorUtils.assertValidDelayedWETH(
             _errors,
             _sysCfg,

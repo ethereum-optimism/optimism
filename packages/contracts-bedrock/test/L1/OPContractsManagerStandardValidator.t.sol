@@ -13,6 +13,7 @@ import { GameType, Hash } from "src/dispute/lib/LibUDT.sol";
 import { GameTypes, Duration, Claim } from "src/dispute/lib/Types.sol";
 import { ForgeArtifacts } from "scripts/libraries/ForgeArtifacts.sol";
 import { Features } from "src/libraries/Features.sol";
+import { Constants } from "src/libraries/Constants.sol";
 import { Config } from "scripts/libraries/Config.sol";
 
 // Interfaces
@@ -1430,6 +1431,17 @@ contract OPContractsManagerStandardValidator_FaultDisputeGame_Test is OPContract
         assertEq("CKDG-NOSHAPE,CKDG-10", _validate(true));
     }
 
+    /// @notice Tests that the validate function returns CKDG-120 when the anchor root is the
+    ///         placeholder. PERMISSIONED_CANNON shares the registry and accepts the placeholder.
+    function test_validate_faultDisputeGamePlaceholderAnchorRoot_succeeds() public {
+        vm.mockCall(
+            address(anchorStateRegistry),
+            abi.encodeCall(IAnchorStateRegistry.getAnchorRoot, ()),
+            abi.encode(Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT, 1)
+        );
+        assertEq("CKDG-120", _validate(true));
+    }
+
     /// @notice Tests that the validate function successfully returns the right error when the
     ///         FaultDisputeGame (permissionless) version is invalid.
     function test_validate_faultDisputeGameInvalidVersion_succeeds() public {
@@ -2068,7 +2080,8 @@ contract OPContractsManagerStandardValidator_SuperPermissionedDisputeGame_Test i
         vm.mockCall(
             badASR, abi.encodeCall(IAnchorStateRegistry.ethLockbox, ()), abi.encode(expectedETHLockboxFor(sysCfg))
         );
-        vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(proxyAdmin));
+        IProxyAdmin sharedProxyAdmin = IProxyAdminOwnedBase(address(dgf)).proxyAdmin();
+        vm.mockCall(badASR, abi.encodeCall(IProxyAdminOwnedBase.proxyAdmin, ()), abi.encode(sharedProxyAdmin));
         vm.mockCall(badASR, abi.encodeCall(IAnchorStateRegistry.retirementTimestamp, ()), abi.encode(uint64(100)));
         vm.mockCall(
             badASR,
@@ -2109,6 +2122,18 @@ contract OPContractsManagerStandardValidator_SuperPermissionlessDisputeGame_Test
         // SCKDG-150 fires because overwriting the expected implementation address also makes the
         // registered implementation address mismatch.
         assertEq("SCKDG-20,SCKDG-150", _validate(true));
+    }
+
+    /// @notice Tests SCKDG-120 when the anchor root is the placeholder. SUPER_PERMISSIONED shares the
+    ///         registry and accepts the placeholder.
+    function test_validate_superPermissionlessDisputeGamePlaceholderAnchorRoot_succeeds() public {
+        address spdgASR = DisputeGames.superPermissionedGameAnchorStateRegistry(dgf);
+        vm.mockCall(
+            spdgASR,
+            abi.encodeCall(IAnchorStateRegistry.getAnchorRoot, ()),
+            abi.encode(Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT, uint256(0))
+        );
+        assertEq("SCKDG-120", _validate(true));
     }
 
     /// @notice Tests SCKDG-150 when the registered SUPER_CANNON_KONA implementation is a different
@@ -2491,6 +2516,19 @@ contract OPContractsManagerStandardValidator_ZKValidation_Test is OPContractsMan
             abi.encode(Hash.wrap(bytes32(0)), uint256(0))
         );
         assertEq("SPDG-120,SCKDG-120,ZKDG-120", _validate(true));
+    }
+
+    /// @notice Tests ZKDG-120 when the AnchorStateRegistry the ZK game args point at has the
+    ///         placeholder anchor root. SUPER_CANNON_KONA shares that registry and reports it too;
+    ///         SUPER_PERMISSIONED accepts the placeholder.
+    function test_validate_zkDisputeGamePlaceholderAnchorRoot_succeeds() public {
+        IOptimismPortal2 portal = IOptimismPortal2(payable(systemConfig.optimismPortal()));
+        vm.mockCall(
+            address(portal.anchorStateRegistry()),
+            abi.encodeCall(IAnchorStateRegistry.getAnchorRoot, ()),
+            abi.encode(Hash.wrap(Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT), uint256(0))
+        );
+        assertEq("SCKDG-120,ZKDG-120", _validate(true));
     }
 
     /// @notice Tests that respecting ZK_DISPUTE_GAME is valid. It is a super game type that the ZK

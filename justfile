@@ -73,6 +73,12 @@ sync-superchain-rust: update-superchain-registry-submodule
 # the submodule pointer and the committed artifacts can never drift out of sync.
 sync-superchain ref="": (update-superchain-registry-submodule ref) sync-superchain-go sync-superchain-rust
 
+# For builders without access to the private repositories (see ops/scripts/public-build.sh).
+# Runs a recipe as a build from the public mirrors: just public <recipe> [args]
+[positional-arguments]
+public +args:
+  ops/scripts/public-build.sh just "$@"
+
 # Builds Go components and contracts-bedrock.
 build: build-go build-contracts
 
@@ -88,9 +94,24 @@ build-customlint:
   cd linter && just build
 
 # Lints Go code with specific linters.
-lint-go: build-customlint build-superchain-go
+lint-go: check-no-op-geth build-customlint build-superchain-go
   ./linter/bin/op-golangci-lint run ./...
   go mod tidy -diff
+
+# Fails if any go.mod depends on op-geth. Go imports look the same on the fork
+# and on upstream go-ethereum, so only go.mod can show it.
+[script('bash')]
+check-no-op-geth:
+  set -euo pipefail
+  # Submodules (e.g. superchain-registry/ops) have their own go.mod and aren't part of this build.
+  rc=0
+  git grep --no-recurse-submodules -n 'ethereum-optimism/op-geth' -- ':(glob)**/go.mod' || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "error: depends on github.com/ethereum-optimism/op-geth; build against upstream go-ethereum instead." >&2
+    exit 1
+  fi
+  # git grep exits 1 for no match; anything higher is a git error, not a pass.
+  [ "$rc" -eq 1 ] || exit "$rc"
 
 # Lints Go code with specific linters and fixes reported issues.
 lint-go-fix: build-customlint build-superchain-go

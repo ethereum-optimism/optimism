@@ -41,8 +41,8 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     }
 
     /// @notice Semantic version.
-    /// @custom:semver 1.0.0
-    string public constant version = "1.0.0";
+    /// @custom:semver 1.2.0
+    string public constant version = "1.2.0";
 
     /// @notice The OptimismPortal this module is the hook for.
     IOptimismPortal2 public portal;
@@ -67,8 +67,8 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     mapping(bytes32 => Record) internal _items;
 
     /// @notice Total escrowed amount held for each L1 token across all L2 token pairs.
-    ///         Includes held deposits and withdrawals. Excludes mintable tokens, which the
-    ///         bridge burns instead of transferring here.
+    ///         Includes held deposits and withdrawals. Excludes mintable tokens, which the bridge
+    ///         burns on deposit and mints on withdrawal, so only their message is held.
     mapping(address l1Token => uint256 amount) public heldTokensTotal;
 
     /// @notice Thrown when the caller is not the Portal.
@@ -110,6 +110,9 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
 
     /// @notice Thrown when any caller tries to renounce ownership.
     error ComplianceModule_OwnershipNotRenounceable();
+
+    /// @notice Thrown when the policy is bound to a different module.
+    error ComplianceModule_PolicyModuleMismatch();
 
     /// @notice Emitted when an item is held.
     /// @param id   The item identifier.
@@ -156,7 +159,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     ///         The module owner manages the policy and screening bypass, separately from proxy
     ///         upgrades. The Portal does not need to be initialized first.
     /// @param _owner                  The nonzero address that will own the module.
-    /// @param _policy                 The nonzero address of the initial policy.
+    /// @param _policy                 The initial policy, bound to this module.
     /// @param _portal                 The Portal that will use this module as its bridge hook.
     /// @param _l1CrossDomainMessenger The L1CrossDomainMessenger for the same chain.
     /// @param _l1StandardBridge       The L1StandardBridge for the same chain.
@@ -177,6 +180,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
             _owner == address(0) || address(_policy) == address(0) || address(_portal) == address(0)
                 || address(_l1CrossDomainMessenger) == address(0) || address(_l1StandardBridge) == address(0)
         ) revert ComplianceModule_ZeroAddress();
+        _assertPolicyModule(_policy);
 
         _transferOwnership(_owner);
         policy = _policy;
@@ -240,7 +244,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
         _assertOnlyActiveHook();
         if (disabled && _item.nonce >= cutoffL2Nonce) return true;
 
-        bytes32 id = BridgeHookHashing.hashItem(_item);
+        bytes32 id = BridgeHookHashing.hashCalldataItem(_item);
         pass_ = policy.screenWithdrawal(_item, _parties(_item), _items[id].expiresAt, _finalizableAt);
     }
 
@@ -290,9 +294,10 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     }
 
     /// @notice Sets the policy. Only the owner can call.
-    /// @param _policy The new policy.
+    /// @param _policy The new policy, bound to this module.
     function setPolicy(IPolicy _policy) external onlyOwner {
         if (address(_policy) == address(0)) revert ComplianceModule_ZeroAddress();
+        _assertPolicyModule(_policy);
 
         IPolicy previousPolicy = policy;
         policy = _policy;
@@ -333,6 +338,12 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
         if (msg.sender != address(policy)) revert ComplianceModule_CallerNotPolicy();
     }
 
+    /// @notice Reverts unless the policy is bound to this module.
+    /// @param _policy The policy to check.
+    function _assertPolicyModule(IPolicy _policy) internal view {
+        if (_policy.module() != address(this)) revert ComplianceModule_PolicyModuleMismatch();
+    }
+
     /// @notice Records a hold without changing any recorded verdict. For escrowed tokens, adds
     ///         the item's amount to heldTokensTotal for its L1 token and reverts if the module's
     ///         balance cannot cover the updated total.
@@ -341,7 +352,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
         _assertOnlyActiveHook();
         if (msg.value != _item.ethAmount) revert ComplianceModule_ETHAmountMismatch();
 
-        bytes32 id = BridgeHookHashing.hashItem(_item);
+        bytes32 id = BridgeHookHashing.hashCalldataItem(_item);
         _items[id].heldAt = uint64(block.timestamp);
 
         (bool escrowed, address l1Token, uint256 amount) = _escrowedTransfer(_item, id);
@@ -361,7 +372,7 @@ contract ComplianceModule is Initializable, Ownable2Step, ISemver {
     /// @param _item The deposit or withdrawal item.
     /// @return id_ The item identifier.
     function _release(BridgeHookTypes.Item calldata _item) internal returns (bytes32 id_) {
-        id_ = BridgeHookHashing.hashItem(_item);
+        id_ = BridgeHookHashing.hashCalldataItem(_item);
         Record memory record = _items[id_];
         if (record.heldAt == 0) revert ComplianceModule_ItemNotHeld();
         if (record.expiresAt == 0) revert ComplianceModule_ItemNotCleared();

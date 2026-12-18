@@ -1,8 +1,6 @@
 //! [`PrecompileProvider`] for FPVM-accelerated OP Stack precompiles.
 
-use crate::fpvm_evm::precompiles::{
-    ecrecover::ECRECOVER_ADDR, kzg_point_eval::KZG_POINT_EVAL_ADDR,
-};
+use crate::fpvm_evm::precompiles::kzg_point_eval::KZG_POINT_EVAL_ADDR;
 use alloc::{string::String, vec, vec::Vec};
 use alloy_primitives::{Address, Bytes};
 use kona_preimage::{HintWriterClient, PreimageOracleClient};
@@ -179,13 +177,13 @@ where
     H: HintWriterClient + Send + Sync,
     O: PreimageOracleClient + Send + Sync,
 {
-    vec![
-        AcceleratedPrecompile::new(ECRECOVER_ADDR, super::ecrecover::fpvm_ec_recover::<H, O>),
-        AcceleratedPrecompile::new(
-            bn254::pair::ADDRESS,
-            super::bn128_pair::fpvm_bn128_pair::<H, O>,
-        ),
-    ]
+    // ecrecover (0x01) is deliberately not accelerated: under EIP-8151, L1's 0x01 depends on the
+    // recovered account's L1 code, so the oracle's answer can differ from L2 execution
+    // (ethereum-optimism/optimism#24500).
+    vec![AcceleratedPrecompile::new(
+        bn254::pair::ADDRESS,
+        super::bn128_pair::fpvm_bn128_pair::<H, O>,
+    )]
 }
 
 /// The accelerated precompiles for the ecotone spec.
@@ -355,6 +353,29 @@ mod test {
 
     type TestContext = OpEvmContext<EmptyDB>;
 
+    /// Every [`OpSpecId`], in activation order.
+    const SPECS: [OpSpecId; 11] = [
+        OpSpecId::BEDROCK,
+        OpSpecId::REGOLITH,
+        OpSpecId::CANYON,
+        OpSpecId::ECOTONE,
+        OpSpecId::FJORD,
+        OpSpecId::GRANITE,
+        OpSpecId::HOLOCENE,
+        OpSpecId::ISTHMUS,
+        OpSpecId::JOVIAN,
+        OpSpecId::KARST,
+        OpSpecId::LAGOON,
+    ];
+
+    /// An ecrecover call: message hash, v = 28, r and s.
+    const ECRECOVER_INPUT: [u8; 128] = hex!(
+        "456e9aea5e197a1f1af7a3e85a3212fa4049a3ba34c2289b4c860fc0b0c64ef3000000000000000000000000000000000000000000000000000000000000001c9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac80388256084f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada"
+    );
+    /// The address [`ECRECOVER_INPUT`] recovers, left-padded to 32 bytes.
+    const ECRECOVER_OUTPUT: [u8; 32] =
+        hex!("0000000000000000000000007156526fbd7a3c72969b54f64e42c10fbb768c8a");
+
     fn create_call_inputs(address: Address, input: Bytes, gas_limit: u64) -> CallInputs {
         create_call_inputs_with_reservoir(address, input, gas_limit, 0)
     }
@@ -417,10 +438,13 @@ mod test {
         let mut precompiles =
             OpFpvmPrecompiles::new_with_spec(OpSpecId::BEDROCK, hint_writer, oracle_reader);
 
-        // Override the ecrecover accelerated precompile with our mock
-        precompiles.accelerated_precompiles.insert(ECRECOVER_ADDR, mock_accelerated_precompile);
+        // Override the bn254 pairing accelerated precompile with our mock
+        precompiles
+            .accelerated_precompiles
+            .insert(bn254::pair::ADDRESS, mock_accelerated_precompile);
 
-        let call_inputs = create_call_inputs(ECRECOVER_ADDR, Bytes::from_static(b"test"), 1000);
+        let call_inputs =
+            create_call_inputs(bn254::pair::ADDRESS, Bytes::from_static(b"test"), 1000);
 
         let result = precompiles.run(&mut ctx, &call_inputs).unwrap();
         assert!(result.is_some());
@@ -465,9 +489,10 @@ mod test {
         // revm's `EthPrecompiles::run`, rather than panicking the fault-proof program.
         precompiles
             .accelerated_precompiles
-            .insert(ECRECOVER_ADDR, overspending_accelerated_precompile);
+            .insert(bn254::pair::ADDRESS, overspending_accelerated_precompile);
 
-        let call_inputs = create_call_inputs(ECRECOVER_ADDR, Bytes::from_static(b"test"), 1000);
+        let call_inputs =
+            create_call_inputs(bn254::pair::ADDRESS, Bytes::from_static(b"test"), 1000);
 
         let result = precompiles.run(&mut ctx, &call_inputs).unwrap().unwrap();
         assert_eq!(result.result, InstructionResult::PrecompileOOG);
@@ -505,9 +530,12 @@ mod test {
 
         // A halted precompile must consume all gas, matching revm's
         // `precompile_output_to_interpreter_result`, rather than leaving gas refundable.
-        precompiles.accelerated_precompiles.insert(ECRECOVER_ADDR, halting_accelerated_precompile);
+        precompiles
+            .accelerated_precompiles
+            .insert(bn254::pair::ADDRESS, halting_accelerated_precompile);
 
-        let call_inputs = create_call_inputs(ECRECOVER_ADDR, Bytes::from_static(b"test"), 1000);
+        let call_inputs =
+            create_call_inputs(bn254::pair::ADDRESS, Bytes::from_static(b"test"), 1000);
 
         let result = precompiles.run(&mut ctx, &call_inputs).unwrap().unwrap();
         assert_eq!(result.result, InstructionResult::PrecompileOOG);
@@ -598,6 +626,47 @@ mod test {
         }
     }
 
+    /// No spec accelerates ecrecover (0x01), and its result matches the wrapped provider; see
+    /// `accelerated_bedrock`.
+    #[test]
+    fn test_ecrecover_is_not_accelerated() {
+        let (hint_chan, preimage_chan) = (
+            kona_preimage::BidirectionalChannel::new().unwrap(),
+            kona_preimage::BidirectionalChannel::new().unwrap(),
+        );
+        let hint_writer = kona_preimage::HintWriter::new(hint_chan.client);
+        let oracle_reader = kona_preimage::OracleReader::new(preimage_chan.client);
+
+        let mut ctx = create_test_context();
+        let ecrecover = *revm::precompile::secp256k1::ECRECOVER.address();
+        let call_inputs =
+            create_call_inputs(ecrecover, Bytes::from_static(&ECRECOVER_INPUT), 100_000);
+
+        for spec in SPECS {
+            let mut precompiles =
+                OpFpvmPrecompiles::new_with_spec(spec, hint_writer.clone(), oracle_reader.clone());
+            // Checked before the call: an accelerated ecrecover would block on the oracle, which
+            // has no host here.
+            assert!(
+                !precompiles.accelerated_precompiles.contains_key(&ecrecover),
+                "ecrecover (0x01) is accelerated at {spec:?}: L1's ecrecover can depend on L1 \
+                 state (EIP-8151), see ethereum-optimism/optimism#24500"
+            );
+
+            let mut wrapped = op_revm::precompiles::OpPrecompiles::new_with_spec(spec);
+            let ours = precompiles.run(&mut ctx, &call_inputs).unwrap();
+            let theirs =
+                PrecompileProvider::<TestContext>::run(&mut wrapped, &mut ctx, &call_inputs)
+                    .unwrap();
+            assert_eq!(ours, theirs, "ecrecover at {spec:?}: diverged from the wrapped provider");
+            assert_eq!(
+                ours.expect("0x01 is a precompile at every spec").output.as_ref(),
+                ECRECOVER_OUTPUT,
+                "ecrecover at {spec:?}: recovered the wrong address"
+            );
+        }
+    }
+
     /// A call that passes every check an accelerated precompile makes itself, gas and length, but
     /// whose input the host rejects. The client learns of the failure only from the host's answer.
     struct HostRejectedCall {
@@ -608,9 +677,7 @@ mod test {
         input: Vec<u8>,
     }
 
-    /// One host-rejected call for each accelerated precompile whose host can reject an input.
-    /// ecrecover is not one: revm returns no output for a bad signature instead of failing, and
-    /// the client maps any host failure to the same empty output.
+    /// One host-rejected call for each accelerated precompile.
     fn host_rejected_calls() -> Vec<HostRejectedCall> {
         let mut kzg_wrong_evaluation = VALID_KZG_EVALUATION;
         kzg_wrong_evaluation[31] ^= 1;
@@ -690,19 +757,6 @@ mod test {
     async fn test_host_rejected_input_matches_wrapped_provider() {
         use crate::fpvm_evm::precompiles::test_utils::test_accelerated_precompile;
 
-        const SPECS: [OpSpecId; 11] = [
-            OpSpecId::BEDROCK,
-            OpSpecId::REGOLITH,
-            OpSpecId::CANYON,
-            OpSpecId::ECOTONE,
-            OpSpecId::FJORD,
-            OpSpecId::GRANITE,
-            OpSpecId::HOLOCENE,
-            OpSpecId::ISTHMUS,
-            OpSpecId::JOVIAN,
-            OpSpecId::KARST,
-            OpSpecId::LAGOON,
-        ];
         const GAS_LIMIT: u64 = 1_000_000;
 
         test_accelerated_precompile(|hint_writer, oracle_reader| {
@@ -760,19 +814,14 @@ mod test {
                 }
             }
 
-            // Every accelerated precompile but ecrecover has a case, so a newly accelerated one
-            // fails here until it gets one.
+            // Every accelerated precompile has a case, so a newly accelerated one fails here
+            // until it gets one.
             let lagoon = OpFpvmPrecompiles::new_with_spec(
                 OpSpecId::LAGOON,
                 hint_writer.clone(),
                 oracle_reader.clone(),
             );
-            let mut accelerated: Vec<_> = lagoon
-                .accelerated_precompiles
-                .keys()
-                .copied()
-                .filter(|address| *address != ECRECOVER_ADDR)
-                .collect();
+            let mut accelerated: Vec<_> = lagoon.accelerated_precompiles.keys().copied().collect();
             accelerated.sort();
             let mut covered: Vec<_> = host_rejected_calls().iter().map(|c| c.address).collect();
             covered.sort();

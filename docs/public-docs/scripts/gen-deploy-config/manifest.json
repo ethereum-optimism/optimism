@@ -1,6 +1,6 @@
 {
   "deploy-config": {
-    "tag": "op-deployer/v0.7.1",
-    "sha256": "a06e30b6e8b31905a52654a2ebda70c8f113d5f2bb4234139a57c816da2d32b5"
+    "tag": "op-deployer/v0.10.1",
+    "sha256": "357ec694c2b97ba69ac35d72602309168648e8157a10db1cda34f383a0559942"
   }
 }

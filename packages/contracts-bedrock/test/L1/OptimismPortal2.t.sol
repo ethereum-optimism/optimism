@@ -15,6 +15,7 @@ import { DisputeGames } from "test/setup/DisputeGames.sol";
 // Scripts
 import { ForgeArtifacts, StorageSlot } from "scripts/libraries/ForgeArtifacts.sol";
 import { DeployUtils } from "scripts/libraries/DeployUtils.sol";
+import { Config } from "scripts/libraries/Config.sol";
 
 // Libraries
 import { Types } from "src/libraries/Types.sol";
@@ -45,6 +46,14 @@ import { IProxyAdminOwnedBase } from "interfaces/universal/IProxyAdminOwnedBase.
 import { ICrossDomainMessenger } from "interfaces/universal/ICrossDomainMessenger.sol";
 import { IStandardBridge } from "interfaces/universal/IStandardBridge.sol";
 import { IL1StandardBridge } from "interfaces/L1/IL1StandardBridge.sol";
+
+/// @title OptimismPortal2_GasKeepingTarget_Harness
+/// @notice Withdrawal target that uses almost all the gas it gets and then returns normally.
+contract OptimismPortal2_GasKeepingTarget_Harness {
+    fallback() external payable {
+        while (gasleft() > 2_000) { }
+    }
+}
 
 /// @title OptimismPortal2_Reentrancy_TestInit
 /// @notice Gives the test contract hook and bridge callbacks that can re-enter the Portal.
@@ -844,8 +853,7 @@ contract OptimismPortal2_migrateToSharedDisputeGame_Test is OptimismPortal2_Test
     function _deployLockbox(bool _authorizePortal) internal returns (IETHLockbox lockbox_) {
         address proxyAdminAddr = address(proxyAdmin);
 
-        vm.prank(proxyAdminAddr);
-        address impl = Proxy(payable(address(ethLockbox))).implementation();
+        address impl = EIP1967Helper.getImplementation(address(ethLockbox));
 
         address newProxy = address(new Proxy(proxyAdminAddr));
         IOptimismPortal[] memory portals = new IOptimismPortal[](_authorizePortal ? 1 : 0);
@@ -864,8 +872,7 @@ contract OptimismPortal2_migrateToSharedDisputeGame_Test is OptimismPortal2_Test
     function _deployAnchorStateRegistry(IETHLockbox _ethLockbox) internal returns (IAnchorStateRegistry registry_) {
         address proxyAdminAddr = address(proxyAdmin);
 
-        vm.prank(proxyAdminAddr);
-        address impl = Proxy(payable(address(anchorStateRegistry))).implementation();
+        address impl = EIP1967Helper.getImplementation(address(anchorStateRegistry));
 
         address newProxy = address(new Proxy(proxyAdminAddr));
         Proposal memory startingAnchorRoot =
@@ -3375,6 +3382,13 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
 
     event DepositHeld(bytes32 indexed id);
 
+    /// @notice Tests that a fork test starts after the fork block, whose deposits already count
+    ///         toward maxResourceLimit.
+    function test_setUp_afterForkBlock_succeeds() external {
+        skipIfNotForkTest("only a fork block holds earlier deposits");
+        assertGt(block.number, Config.forkBlockNumber());
+    }
+
     /// @notice Tests that `depositTransaction` reverts when the destination address is non-zero
     ///         for a contract creation deposit.
     function test_depositTransaction_contractCreation_reverts() external {
@@ -3496,6 +3510,45 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         } else {
             assertEq(address(optimismPortal2).balance, balanceBefore + _mint);
         }
+    }
+
+    /// @notice Tests that the hook screens a deposit from an EOA with 7702 delegation, sent through a
+    ///         relayer, as unaliased from the EOA itself.
+    function test_depositTransaction_hookEoa7702ViaRelayer_succeeds() external {
+        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
+        forceSetBridgeHook(hook);
+        vm.etch(depositor, abi.encodePacked(hex"EF0100", address(0xbeef)));
+        BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
+            direction: BridgeHookTypes.Direction.Deposit,
+            asset: BridgeHookTypes.Asset.ETH,
+            from: depositor,
+            aliased: false,
+            to: bob,
+            ethAmount: 0,
+            l2Value: 0,
+            gasLimit: 100_000,
+            isCreation: false,
+            data: hex"",
+            nonce: 0
+        });
+        vm.mockCall(hook, abi.encodeCall(IBridgeHook.screenDeposit, (item)), abi.encode(true));
+        vm.expectCall(hook, abi.encodeCall(IBridgeHook.screenDeposit, (item)), 1);
+
+        vm.expectEmit(address(optimismPortal2));
+        emitTransactionDeposited(depositor, bob, 0, 0, 100_000, false, hex"");
+
+        vm.prank(depositor, address(0x0420));
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
+    }
+
+    /// @notice Tests that a deposit without ETH does not call the ETHLockbox.
+    function test_depositTransaction_zeroValueWithLockbox_succeeds() external {
+        address dummyLockbox = address(0xdeadbeef);
+        forceEnableLockbox(dummyLockbox);
+        vm.expectCall(address(dummyLockbox), abi.encodeCall(ethLockbox.lockETH, ()), 0);
+
+        vm.prank(depositor, depositor);
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
     }
 
     /// @notice Tests that `depositTransaction` succeeds for an EOA using 7702 delegation.
@@ -3718,7 +3771,6 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         emit DepositHeld(BridgeHookHashing.hashItem(item));
 
         vm.deal(depositor, _mint);
-        vm.roll(block.number + 1);
         // On Amsterdam, each ETH transfer also emits a log (EIP-7708). Count only the Portal's logs.
         vm.recordLogs();
         vm.prank(depositor, depositor);
@@ -3864,6 +3916,21 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
     }
 
+    /// @notice Tests that a deposit filling the block's published gas exactly to the limit succeeds.
+    function test_depositTransaction_atPublishedLimit_succeeds() external {
+        skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
+        forceSetBridgeHook(hook);
+        vm.mockCall(hook, abi.encodePacked(IBridgeHook.screenDeposit.selector), abi.encode(true));
+        uint64 max = systemConfig.resourceConfig().maxResourceLimit;
+        StorageSlot memory slot = ForgeArtifacts.getSlot("OptimismPortal2", "_publishedParams");
+        vm.store(address(optimismPortal2), bytes32(slot.slot), bytes32(block.number << 64 | (max - 100_000)));
+
+        vm.prank(depositor, depositor);
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
+
+        assertEq(optimismPortal2.publishedParams().prevPublishedGas, max);
+    }
+
     /// @notice Tests that after the hook is removed, deposits are counted only until the block ends.
     function test_depositTransaction_countAfterRemoval_succeeds() external {
         skipIfSysFeatureEnabled(Features.CUSTOM_GAS_TOKEN);
@@ -3943,7 +4010,6 @@ contract OptimismPortal2_DepositTransaction_Test is OptimismPortal2_Reentrancy_T
         );
         vm.expectCall(address(l1StandardBridge), holdCall);
 
-        vm.roll(block.number + 1);
         vm.startStateDiffRecording();
         vm.prank(address(l1CrossDomainMessenger));
         optimismPortal2.depositTransaction(Predeploys.L2_CROSS_DOMAIN_MESSENGER, 0, 500_000, false, data);
@@ -4914,6 +4980,34 @@ contract OptimismPortal2_CompleteWithdrawalTransaction_Test is OptimismPortal2_R
         assertTrue(optimismPortal2.heldWithdrawals(BridgeHookHashing.hashItem(item)));
     }
 
+    /// @notice Tests that a completion with 100 KB of data to a target that keeps its gas succeeds
+    ///         with 2M gas. The Portal keeps only 1/64 of its gas through the call, which is not
+    ///         enough to hash that data after the call.
+    function test_completeWithdrawalTransaction_targetKeepsGas_succeeds() external {
+        BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
+            direction: BridgeHookTypes.Direction.Withdrawal,
+            asset: BridgeHookTypes.Asset.ETH,
+            from: alice,
+            aliased: false,
+            to: address(new OptimismPortal2_GasKeepingTarget_Harness()),
+            ethAmount: 0,
+            l2Value: 0,
+            gasLimit: 100_000,
+            isCreation: false,
+            data: new bytes(100_000),
+            nonce: 0
+        });
+        stdstore.target(address(optimismPortal2))
+            .sig(optimismPortal2.heldWithdrawals.selector)
+            .with_key(BridgeHookHashing.hashItem(item))
+            .checked_write(true);
+
+        vm.prank(hook);
+        optimismPortal2.completeWithdrawalTransaction{ gas: 2_000_000 }(item);
+
+        assertFalse(optimismPortal2.heldWithdrawals(BridgeHookHashing.hashItem(item)));
+    }
+
     /// @notice Tests that a completion whose call fails reverts and the withdrawal stays held.
     function test_completeWithdrawalTransaction_targetFails_reverts() external {
         vm.etch(bob, hex"fe");
@@ -5258,6 +5352,37 @@ contract OptimismPortal2_BridgeHook_Test is OptimismPortal2_TestInit {
 
         IResourceMetering.PublishedParams memory published = optimismPortal2.publishedParams();
         assertEq(published.prevPublishedGas, boughtGas);
+        assertEq(published.prevBlockNum, block.number);
+    }
+
+    /// @notice Tests that setting a hook in a later block than the last deposit starts the count at zero.
+    function test_initialize_boughtInEarlierBlock_succeeds() external {
+        vm.prank(depositor, depositor);
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
+        vm.roll(block.number + 1);
+
+        _allowReinitialize();
+        _initialize(hook);
+
+        IResourceMetering.PublishedParams memory published = optimismPortal2.publishedParams();
+        assertEq(published.prevPublishedGas, 0);
+        assertEq(published.prevBlockNum, block.number);
+    }
+
+    /// @notice Tests that removing the hook in a later block than the last deposit starts the count at
+    ///         zero.
+    function test_removeHook_boughtInEarlierBlock_succeeds() external {
+        forceSetBridgeHook(hook);
+        vm.mockCall(hook, abi.encodePacked(IBridgeHook.screenDeposit.selector), abi.encode(false));
+        vm.prank(depositor, depositor);
+        optimismPortal2.depositTransaction(bob, 0, 100_000, false, hex"");
+        vm.roll(block.number + 1);
+
+        vm.prank(proxyAdminOwner);
+        optimismPortal2.removeHook();
+
+        IResourceMetering.PublishedParams memory published = optimismPortal2.publishedParams();
+        assertEq(published.prevPublishedGas, 0);
         assertEq(published.prevBlockNum, block.number);
     }
 

@@ -10,6 +10,7 @@ import { GameType, GameTypes, Claim, Proposal } from "src/dispute/lib/Types.sol"
 import { Hash } from "src/dispute/lib/LibUDT.sol";
 import { LibGameArgs } from "src/dispute/lib/LibGameArgs.sol";
 import { DevFeatures } from "src/libraries/DevFeatures.sol";
+import { Constants } from "src/libraries/Constants.sol";
 import { Features } from "src/libraries/Features.sol";
 import { StandardConstants } from "scripts/deploy/StandardConstants.sol";
 
@@ -665,6 +666,17 @@ contract OPContractsManagerMigrationValidator_SCKDG_Test is OPContractsManagerMi
             abi.encode(uint64(99))
         );
         assertEq("MIG-SCKDG-110", _validateMigration(true));
+    }
+
+    /// @notice MIG-SCKDG-120: Anchor root is the placeholder. SPDG shares the registry and accepts
+    ///         the placeholder.
+    function test_validate_sckdg120PlaceholderAnchorRoot_succeeds() public {
+        vm.mockCall(
+            _spdgASR(),
+            abi.encodeCall(IAnchorStateRegistry.getAnchorRoot, ()),
+            abi.encode(Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT, uint256(0))
+        );
+        assertEq("MIG-SCKDG-120", _validateMigration(true));
     }
 
     /// @notice MIG-SCKDG-70: l2SequenceNumber != 0 on SCKDG game impl.

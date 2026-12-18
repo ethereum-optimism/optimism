@@ -80,12 +80,6 @@
   },
   {
     "dependencies": {
-      "957": {}
-    },
-    "overrideMessageExpiryWindow": null
-  },
-  {
-    "dependencies": {
       "1301": {},
       "11155420": {}
     },
@@ -106,6 +100,18 @@
   {
     "dependencies": {
       "1868": {}
+    },
+    "overrideMessageExpiryWindow": null
+  },
+  {
+    "dependencies": {
+      "1874": {}
+    },
+    "overrideMessageExpiryWindow": null
+  },
+  {
+    "dependencies": {
+      "1875": {}
     },
     "overrideMessageExpiryWindow": null
   },
@@ -267,13 +273,6 @@
   },
   {
     "dependencies": {
-      "420130019": {},
-      "420130020": {}
-    },
-    "overrideMessageExpiryWindow": null
-  },
-  {
-    "dependencies": {
       "420130021": {}
     },
     "overrideMessageExpiryWindow": null
@@ -282,6 +281,12 @@
     "dependencies": {
       "420130023": {},
       "420130024": {}
+    },
+    "overrideMessageExpiryWindow": null
+  },
+  {
+    "dependencies": {
+      "420130026": {}
     },
     "overrideMessageExpiryWindow": null
   },

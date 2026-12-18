@@ -15,7 +15,75 @@ diataxis: reference
 
 **op-contracts** contains the L1 and L2 smart contracts for the OP Stack. See the [contract reference](https://devdocs.optimism.io/contracts-bedrock) for interface documentation and architecture details.
 
-<Update label="August 13, 2026" description="v8.0.0-rc.3" tags={["Release Candidate"]}>
+<Update label="November 25, 2026" description="v10.0.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is the `op-contracts` release for Upgrade 22 (U22). It contains per-chain withdrawal delays, the ZK dispute game, the contracts for Lagoon interop and several safety fixes.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v10.0.0)
+
+</Update>
+
+<Update label="November 6, 2026" description="v9.0.0+allowlist" tags={["Release Candidate"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a variant of [op-contracts/v9.0.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts%2Fv9.0.0) ([Upgrade 21](https://gov.optimism.io/t/upgrade-21-interop-readiness/10948)). It is intended ONLY for use by a specific fork OP chain which restrict L1 deposits and withdrawals to an allowlist. It is identical to v9.0.0 except for `OptimismPortal2`, which enforces the allowlist. Other chains should not use this release.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v9.0.0%2Ballowlist)
+
+</Update>
+
+<Update label="November 5, 2026" description="v10.0.0-rc.1" tags={["Release Candidate"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a release candidate of the op-contracts for Upgrade 22. It contains per-chain withdrawal delays, the ZK dispute game, the contracts for Lagoon interop and several safety fixes.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v10.0.0-rc.1)
+
+</Update>
+
+<Update label="November 4, 2026" description="v9.0.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is the `op-contracts` release for [Upgrade 21](https://gov.optimism.io/t/upgrade-21-interop-readiness/10948) (U21). It contains the Glamsterdam gas-constant changes to `OptimismPortal2`, `SafeCall` and the cross-domain messengers, ETHLockbox on every chain with lockbox-based pause resolution, interop migration through OPCM `migrate()`, and ZK dispute game hardening.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v9.0.0)
+
+</Update>
+
+<Update label="October 30, 2026" description="v9.0.0-rc.1" tags={["Release Candidate"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a release candidate of the op-contracts release for Upgrade 21 (U21). It contains the Glamsterdam gas-constant changes to `OptimismPortal2`, `SafeCall` and the cross-domain messengers, ETHLockbox on every chain with lockbox-based pause resolution, interop migration through OPCM `migrate()`, and ZK dispute game hardening.
+
+This is a pre-release. Contracts and addresses may change before `op-contracts/v9.0.0`.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v9.0.0-rc.1)
+
+</Update>
+
+<Update label="October 7, 2026" description="v8.0.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is the op-contracts release for [Upgrade 20](https://gov.optimism.io/t/upgrade-20-super-root-dispute-games-opcm-v8-0-0/10856). It moves chains from Output Root to Super Root Dispute Games, removes deprecated `SystemConfig` functions and the `ProtocolVersions` contract, and tightens OPCM and `StandardValidator` checks.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v8.0.0)
+
+</Update>
+
+<Update label="August 14, 2026" description="v8.0.0-rc.3" tags={["Release Candidate"]}>
 
 ## Overview
 
@@ -27,7 +95,9 @@ Changes new since `op-contracts/v8.0.0-rc.2` are marked **[new in rc.3]**.
 
 </Update>
 
-<Update label="August 2, 2026" description="v8.0.0-rc.2" tags={["Release Candidate"]}>
+<Update label="August 3, 2026" description="v8.0.0-rc.2" tags={["Release Candidate"]}>
+
+## Overview
 
 This is a release candidate of the OP Stack smart contracts for Upgrade 20 (U20). Note that U20 does not include a hard fork so L2 predeploy changes will not be deployed.
 
@@ -35,7 +105,7 @@ This is a release candidate of the OP Stack smart contracts for Upgrade 20 (U20)
 
 </Update>
 
-<Update label="June 25, 2026" description="v7.0.0" tags={["Latest", "Stable"]}>
+<Update label="June 25, 2026" description="v7.0.0" tags={["Stable"]}>
 
 This is the op-contracts release associated with [Upgrade 19](https://gov.optimism.io/t/upgrade-19b-karst-hardfork/10713).
 
@@ -223,92 +293,12 @@ Deployment operations should be executed using the associated `op-deployer` rele
 
 </Update>
 
-<Update label="May 8, 2025" description="v3.0.0" tags={["Stable"]}>
+<Update label="May 9, 2025" description="v3.0.0" tags={["Stable"]}>
 
 # Overview
 
 This release upgrades the fault proof to use multithreaded Cannon64 and introduces operator fee pricing. It updates the addresses for the EIP-2935 predeploys.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v3.0.0)
-
-</Update>
-
-<Update label="March 7, 2025" description="v3.0.0-rc.1" tags={["Release Candidate"]}>
-
-# Overview
-
-This release candidate upgrades the fault proof to use multithreaded Cannon64 and introduces operator fee pricing.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v3.0.0-rc.1)
-
-</Update>
-
-<Update label="April 2, 2025" description="v2.0.0" tags={["Stable"]}>
-
-# Overview
-
-This contracts release updates all of the L1 contracts as part of [Upgrade 13](https://gov.optimism.io/t/upgrade-proposal-13-opcm-and-incident-response-improvements/9739), the first OP Contracts Manager upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v2.0.0)
-
-</Update>
-
-<Update label="February 25, 2025" description="v2.0.0-rc.1" tags={["Release Candidate"]}>
-
-# Overview
-
-This release candidates updates all of the L1 contracts as part of the first OP Contracts Manager upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v2.0.0-rc.1)
-
-</Update>
-
-<Update label="January 10, 2025" description="v1.8.0" tags={["Stable"]}>
-
-# Overview
-
-This release is suitable for the L1 contracts as part of the Holocene network upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v1.8.0)
-
-</Update>
-
-<Update label="November 25, 2024" description="v1.8.0-rc.3" tags={["Release Candidate"]}>
-
-# Overview
-
-This release is suitable for the L1 contracts as part of the Holocene network upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v1.8.0-rc.3)
-
-</Update>
-
-<Update label="November 19, 2024" description="v1.8.0-rc.2" tags={["Release Candidate"]}>
-
-# Overview
-
-This release is suitable for the L1 contracts as part of the Holocene network upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v1.8.0-rc.2)
-
-</Update>
-
-<Update label="November 7, 2024" description="v1.8.0-rc.1" tags={["Release Candidate"]}>
-
-# Overview
-
-This release is suitable for the L1 contracts as part of the Holocene network upgrade.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v1.8.0-rc.1)
-
-</Update>
-
-<Update label="September 16, 2024" description="v.1.7.0-beta.1+l2-contracts" tags={["Release Candidate"]}>
-
-# Overview
-
-This release is suitable for generating L2 genesis. The L1 contract deployments should be done with another release.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-contracts/v.1.7.0-beta.1%2Bl2-contracts)
 
 </Update>

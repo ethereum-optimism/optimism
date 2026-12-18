@@ -25,8 +25,9 @@ var NoopMetrics Metricer = new(noopMetrics)
 
 func (*noopMetrics) Document() []opmetrics.DocumentedMetric { return nil }
 
-func (*noopMetrics) RecordInfo(version string) {}
-func (*noopMetrics) RecordUp()                 {}
+func (*noopMetrics) RecordInfo(version string)          {}
+func (*noopMetrics) RecordUp()                          {}
+func (*noopMetrics) RecordBatcherConfig(uint64, uint64) {}
 
 func (*noopMetrics) RecordLatestL1Block(l1ref eth.L1BlockRef)               {}
 func (*noopMetrics) RecordL2BlocksLoaded(eth.L2BlockRef)                    {}

@@ -1117,6 +1117,11 @@
   },
   {
     "inputs": [],
+    "name": "ComplianceModule_PolicyModuleMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "ComplianceModule_PolicyRefused",
     "type": "error"
   },

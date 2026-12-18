@@ -34,6 +34,36 @@ crane() {
   timeout 10m "$CRANE_DIR/crane" "$@"
 }
 
+REGISTRY_LOGIN_AT=0
+registry_login() {
+  local fed_token sa_token
+  fed_token=$(jq -n \
+    --arg audience "//iam.googleapis.com/projects/${GCP_PROJECT_ID:?}/locations/global/workloadIdentityPools/${GCP_WIP_ID:?}/providers/${GCP_WIP_PROVIDER_ID:?}" \
+    --arg subject "${CIRCLE_OIDC_TOKEN:?}" \
+    '{grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", audience: $audience, scope: "https://www.googleapis.com/auth/cloud-platform", requested_token_type: "urn:ietf:params:oauth:token-type:access_token", subject_token: $subject, subject_token_type: "urn:ietf:params:oauth:token-type:jwt"}' \
+    | curl -fsS --max-time 30 -H 'Content-Type: application/json' --data-binary @- https://sts.googleapis.com/v1/token \
+    | jq -er .access_token)
+  sa_token=$(printf 'Authorization: Bearer %s\n' "$fed_token" \
+    | curl -fsS --max-time 30 -X POST -H @- -H 'Content-Type: application/json' \
+      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${IMAGES_REGISTRY_SERVICE_ACCOUNT}:generateAccessToken" \
+      -d '{"scope":["https://www.googleapis.com/auth/cloud-platform"]}' \
+    | jq -er .accessToken)
+  printf '%s' "$sa_token" | crane auth login "${REGISTRY%%/*}" -u oauth2accesstoken --password-stdin
+  REGISTRY_LOGIN_AT=$SECONDS
+}
+
+registry_login_refresh() {
+  if [ -n "${IMAGES_REGISTRY_SERVICE_ACCOUNT:-}" ] && ((SECONDS - REGISTRY_LOGIN_AT > 45 * 60)); then
+    registry_login
+  fi
+}
+
+if [ -n "${IMAGES_REGISTRY_SERVICE_ACCOUNT:-}" ]; then
+  DOCKER_CONFIG=$(mktemp -d)
+  export DOCKER_CONFIG
+  registry_login
+fi
+
 # A missing tag only means a failed image build if the image has tags for
 # recent develop commits. A renamed or retired image has none, so it pages.
 published_recently() {
@@ -77,11 +107,13 @@ digests=()
 tmp=$(mktemp -d)
 deadline=$((SECONDS + WAIT_MINUTES * 60))
 for bin in "${BINARIES[@]}"; do
+  registry_login_refresh
   until digest=$(crane digest "$REGISTRY/$bin:$TAG" 2> "$tmp/err"); do
     cat "$tmp/err" >&2
     if ((SECONDS > deadline)); then
       # The registry answers MANIFEST_UNKNOWN for a tag it doesn't have. Any
       # other error (5xx, timeout, network) could hide a real problem, so it pages.
+      registry_login_refresh
       if grep -q MANIFEST_UNKNOWN "$tmp/err" && published_recently "$bin"; then
         echo "No $REGISTRY/$bin:$TAG after $WAIT_MINUTES minutes." >&2
         skip_run "$bin"
@@ -91,6 +123,7 @@ for bin in "${BINARIES[@]}"; do
     fi
     echo "Waiting for $REGISTRY/$bin:$TAG"
     sleep 60
+    registry_login_refresh
   done
   digests+=("$digest")
 done
@@ -98,6 +131,7 @@ done
 mkdir -p "$BIN_DIR"
 for i in "${!BINARIES[@]}"; do
   bin=${BINARIES[$i]}
+  registry_login_refresh
   # Pin the digest so the export, the log and the binary all match.
   ref="$REGISTRY/$bin@${digests[$i]}"
   revision=$(crane manifest "$ref" | jq -r '.annotations["org.opencontainers.image.revision"]')

@@ -42,7 +42,6 @@ derive_more = { workspace = true, features = ["display"] }
 # Compression
 brotli-decompressor.workspace = true
 miniz_oxide.workspace = true
-alloc-no-stdlib.workspace = true
 
 # `arbitrary` feature
 arbitrary = { workspace = true, features = ["derive"], optional = true }

@@ -183,7 +183,7 @@ class Mirror:
 
 
 def normalized_repo(url: str) -> str:
-    match = re.fullmatch(r"https://github\.com/([\w.-]+/reth)(?:\.git)?/?", url)
+    match = re.fullmatch(r"https://github\.com/([\w.-]+/reth(?:-private)?)(?:\.git)?/?", url)
     if match is None:
         raise ConfigError(f"unsupported reth git source {url!r}")
     return match.group(1)
@@ -272,7 +272,7 @@ def reth_pin(manifest_path: Path | None = None) -> tuple[str, str]:
         if not isinstance(dependency, dict) or "git" not in dependency:
             continue
         git = dependency["git"]
-        if not re.search(r"/reth(?:\.git)?/?$", git):
+        if not re.search(r"/reth(?:-private)?(?:\.git)?/?$", git):
             continue
 
         refs = [key for key in ("tag", "rev") if key in dependency]
@@ -316,7 +316,9 @@ def tracked_lockfiles(root: Path | None = None) -> list[Path]:
 def locked_reth_sources(lock_path: Path) -> dict[str, int]:
     """Crate count per reth git source in a lockfile, keyed by the source without its commit.
 
-    A reth source is any `git+` source whose path ends in `/reth`, whatever its host or scheme.
+    A reth source is any `git+` source whose path ends in `/reth` or `/reth-private` (the
+    private canonical fork, which public builds rewrite to its mirror), whatever its host or
+    scheme.
     """
     with lock_path.open("rb") as lock_file:
         packages = tomllib.load(lock_file).get("package", [])
@@ -328,7 +330,7 @@ def locked_reth_sources(lock_path: Path) -> dict[str, int]:
             continue
         source = source.split("#", 1)[0]
         path = urlsplit(source.removeprefix("git+")).path.removesuffix("/")
-        if path.removesuffix(".git").endswith("/reth"):
+        if path.removesuffix(".git").endswith(("/reth", "/reth-private")):
             sources[source] = sources.get(source, 0) + 1
     return sources
 

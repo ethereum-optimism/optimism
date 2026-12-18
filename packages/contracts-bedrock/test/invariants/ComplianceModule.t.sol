@@ -286,6 +286,11 @@ contract ComplianceModule_Invariant is ComplianceModule_TestInit {
     function setUp() public override {
         super.setUp();
 
+        IPolicy secondPolicy = IPolicy(makeAddr("secondPolicy"));
+        IPolicy thirdPolicy = IPolicy(makeAddr("thirdPolicy"));
+        _mockPolicyModule(secondPolicy, module);
+        _mockPolicyModule(thirdPolicy, module);
+
         actor = new ComplianceModule_User(
             vm,
             module,
@@ -295,7 +300,7 @@ contract ComplianceModule_Invariant is ComplianceModule_TestInit {
             address(L1Token),
             [address(L2Token), address(LegacyL2Token)],
             moduleOwner,
-            [policy, IPolicy(makeAddr("secondPolicy")), IPolicy(makeAddr("thirdPolicy"))]
+            [policy, secondPolicy, thirdPolicy]
         );
 
         targetContract(address(actor));

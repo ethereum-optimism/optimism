@@ -108,10 +108,11 @@ jobs:
     steps:
       - checkout-with-mise:
           checkout-method: blobless
+      - github-auth-for-cargo
       - run:
           name: Check reth is pinned by tag
           working_directory: rust
-          command: python3 scripts/upstream-mirrors.py --check-tag-pin
+          command: GITHUB_TOKEN="${RETH_PRIVATE_GITHUB_TOKEN}" python3 scripts/upstream-mirrors.py --check-tag-pin
 
   # Shared clippy lint job
   rust-ci-clippy:
@@ -207,6 +208,7 @@ jobs:
             fi
       - checkout-with-mise:
           checkout-method: blobless
+      - github-auth-for-cargo
       - run:
           name: Check RustSec advisories
           working_directory: rust

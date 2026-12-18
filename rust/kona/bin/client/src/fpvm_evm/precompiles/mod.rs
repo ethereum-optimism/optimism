@@ -14,7 +14,6 @@ mod bls12_map_fp;
 mod bls12_map_fp2;
 mod bls12_pair;
 mod bn128_pair;
-mod ecrecover;
 mod kzg_point_eval;
 mod utils;
 

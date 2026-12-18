@@ -48,6 +48,12 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     /// @notice Emitted by the module when it holds an item.
     event Held(bytes32 indexed id, BridgeHookTypes.Item item);
 
+    /// @notice Emitted by the module when it completes an item.
+    event Completed(bytes32 indexed id);
+
+    /// @notice Emitted by the policy when a batch skips an item.
+    event CompletionFailed(bytes32 indexed id);
+
     /// @notice Topic of the Portal's TransactionDeposited event.
     bytes32 internal constant TRANSACTION_DEPOSITED = keccak256("TransactionDeposited(address,address,uint256,bytes)");
 
@@ -57,6 +63,9 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     uint64 internal constant VERDICT_VALIDITY = 1 days;
     uint64 internal constant DEPOSIT_GAS_LIMIT = 100_000;
     uint32 internal constant MESSAGE_GAS_LIMIT = 200_000;
+
+    /// @notice Gas limit cap of one L1 transaction (EIP-7825).
+    uint256 internal constant MAX_TX_GAS = 2 ** 24;
 
     /// @notice Admin of the module's proxy, and so custodian of held value.
     address internal custodian = makeAddr("custodian");
@@ -199,6 +208,14 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
         return uint64(block.timestamp) + VERDICT_VALIDITY;
     }
 
+    /// @notice One expiry per item, for clearAndCompleteBatch.
+    function _expiries(uint256 _count) internal view returns (uint64[] memory expiries_) {
+        expiries_ = new uint64[](_count);
+        for (uint256 i; i < _count; i++) {
+            expiries_[i] = _expiry();
+        }
+    }
+
     function _one(address _account) internal pure returns (address[] memory accounts_) {
         accounts_ = new address[](1);
         accounts_[0] = _account;
@@ -302,7 +319,7 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
         address _emitter,
         bytes32 _topic
     )
-        private
+        internal
         pure
         returns (uint256 count_, Vm.Log memory last_)
     {
@@ -458,10 +475,42 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     /// @notice Proves a withdrawal and funds the ETH it pays. Several withdrawals can be proven
     ///         against the same game.
     function _prove(Types.WithdrawalTransaction memory _tx) internal returns (bytes32 withdrawalHash_) {
+        (bytes32 stateRoot, bytes32 storageRoot,,, bytes[] memory withdrawalProof) =
+            ffi.getProveWithdrawalTransactionInputs(_tx);
+        withdrawalHash_ = _proveWithStorageProof(_tx, stateRoot, storageRoot, withdrawalProof);
+    }
+
+    /// @notice Proves a withdrawal like `_prove`, but builds the storage proof here, because FFI
+    ///         cannot take the data of a large withdrawal as an argument. The proof is of a
+    ///         message passer whose only slot is the withdrawal's.
+    function _proveWithoutFFI(Types.WithdrawalTransaction memory _tx) internal returns (bytes32 withdrawalHash_) {
+        bytes32 slot = keccak256(abi.encode(Hashing.hashWithdrawal(_tx), uint256(0)));
+        // The RLP of a leaf with the whole 64-nibble path (hex prefix 0x20) and the value 0x01.
+        bytes[] memory withdrawalProof = new bytes[](1);
+        withdrawalProof[0] = abi.encodePacked(hex"e3a120", keccak256(abi.encode(slot)), hex"01");
+        withdrawalHash_ = _proveWithStorageProof(_tx, bytes32(0), keccak256(withdrawalProof[0]), withdrawalProof);
+    }
+
+    /// @notice Proves a withdrawal against the game, whose root claim is mocked to commit to the
+    ///         given roots, and funds the ETH it pays.
+    function _proveWithStorageProof(
+        Types.WithdrawalTransaction memory _tx,
+        bytes32 _stateRoot,
+        bytes32 _storageRoot,
+        bytes[] memory _withdrawalProof
+    )
+        private
+        returns (bytes32 withdrawalHash_)
+    {
         vm.deal(_ethVault(), _ethVault().balance + _tx.value);
 
-        (bytes32 stateRoot, bytes32 storageRoot, bytes32 outputRoot,, bytes[] memory withdrawalProof) =
-            ffi.getProveWithdrawalTransactionInputs(_tx);
+        Types.OutputRootProof memory outputRootProof = Types.OutputRootProof({
+            version: bytes32(0),
+            stateRoot: _stateRoot,
+            messagePasserStorageRoot: _storageRoot,
+            latestBlockhash: bytes32(0)
+        });
+        bytes32 outputRoot = Hashing.hashOutputRootProof(outputRootProof);
         if (DisputeGames.isSuperGame(game.gameType())) {
             vm.mockCall(
                 address(game),
@@ -472,17 +521,7 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
             vm.mockCall(address(game), abi.encodeCall(game.rootClaim, ()), abi.encode(outputRoot));
         }
 
-        optimismPortal2.proveWithdrawalTransaction(
-            _tx,
-            _proposedGameIndex,
-            Types.OutputRootProof({
-                version: bytes32(0),
-                stateRoot: stateRoot,
-                messagePasserStorageRoot: storageRoot,
-                latestBlockhash: bytes32(0)
-            }),
-            withdrawalProof
-        );
+        optimismPortal2.proveWithdrawalTransaction(_tx, _proposedGameIndex, outputRootProof, _withdrawalProof);
         withdrawalHash_ = Hashing.hashWithdrawal(_tx);
     }
 
@@ -510,6 +549,17 @@ abstract contract ComplianceIntegration_TestInit is OptimismPortal2_TestInit {
     {
         withdrawalHash_ = _prove(_tx);
         vm.warp(_warpToFinalizable(withdrawalHash_) + HOLD_DELAY);
+    }
+
+    /// @notice Calls `_target` with the gas an EOA's transaction carrying `_callData` has left for
+    ///         execution under the EIP-7825 cap, after the intrinsic cost.
+    /// @return success_ Whether the call succeeded.
+    function _callWithinTxCap(address _target, bytes memory _callData) internal returns (bool success_) {
+        uint256 intrinsicGas = 21_000;
+        for (uint256 i; i < _callData.length; i++) {
+            intrinsicGas += _callData[i] == 0 ? 4 : 16;
+        }
+        (success_,) = _target.call{ gas: MAX_TX_GAS - intrinsicGas }(_callData);
     }
 
     ////////////////////////////////////////////////////////////////

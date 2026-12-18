@@ -507,7 +507,14 @@ contract StandardValidatorUtils {
             string.concat(errorPrefix, "-110"),
             errors_
         );
-        errors_ = internalRequire(Hash.unwrap(anchorRoot) != bytes32(0), string.concat(errorPrefix, "-120"), errors_);
+        // The permissioned placeholder has no known preimage for a fault proof.
+        errors_ = internalRequire(
+            Hash.unwrap(anchorRoot) != bytes32(0)
+                && (_args.gameType.raw() == GameTypes.PERMISSIONED_CANNON.raw()
+                    || Hash.unwrap(anchorRoot) != Constants.PLACEHOLDER_STARTING_ANCHOR_ROOT),
+            string.concat(errorPrefix, "-120"),
+            errors_
+        );
 
         errors_ = assertValidDelayedWETH(
             errors_, _args.sysCfg, game.weth, _args.admin, _cfg.l1PAOMultisig, _impls.delayedWETHImpl, errorPrefix

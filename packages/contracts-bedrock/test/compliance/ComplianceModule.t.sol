@@ -72,6 +72,7 @@ abstract contract ComplianceModule_TestInit is CommonTest {
         );
 
         module = _newProxy();
+        _mockPolicyModule(policy, module);
         vm.prank(address(moduleProxyAdmin));
         module.initialize(moduleOwner, policy, optimismPortal2, l1CrossDomainMessenger, l1StandardBridge);
 
@@ -80,6 +81,9 @@ abstract contract ComplianceModule_TestInit is CommonTest {
             bytes32(ForgeArtifacts.getSlot("OptimismPortal2", "bridgeHook").slot),
             bytes32(uint256(uint160(address(module))))
         );
+
+        // Move the timestamp away from the block number so tests catch one used in place of the other.
+        vm.warp(block.timestamp + 1 days);
     }
 
     /// @notice Creates a proxy with the module implementation installed, but leaves module state
@@ -95,6 +99,11 @@ abstract contract ComplianceModule_TestInit is CommonTest {
         );
         vm.prank(custodian);
         moduleProxyAdmin.upgrade(payable(address(proxy_)), address(impl));
+    }
+
+    /// @notice Makes a policy address report the module it is bound to.
+    function _mockPolicyModule(IPolicy _policy, IComplianceModule _module) internal {
+        vm.mockCall(address(_policy), abi.encodeCall(IPolicy.module, ()), abi.encode(_module));
     }
 
     /// @notice Sets heldTokensTotal for an L1 token directly in module storage.
@@ -128,6 +137,7 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
     /// @notice Tests that initialize sets the owner, policy and addresses and emits both events.
     function test_initialize_succeeds() external {
         IComplianceModule proxy = _newProxy();
+        _mockPolicyModule(policy, proxy);
 
         vm.expectEmit(address(proxy));
         emit OwnershipTransferred(address(0), moduleOwner);
@@ -162,6 +172,7 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
                 _args: DeployUtils.encodeConstructor(abi.encodeCall(IProxy.__constructor__, (custodian)))
             })
         );
+        _mockPolicyModule(policy, IComplianceModule(address(proxy)));
 
         vm.prank(custodian);
         proxy.upgradeToAndCall(
@@ -231,6 +242,15 @@ contract ComplianceModule_Initialize_Test is ComplianceModule_TestInit {
                 IL1StandardBridge(payable(args[i][2]))
             );
         }
+    }
+
+    /// @notice Tests that initialize reverts for a policy bound to another module.
+    function test_initialize_wrongModule_reverts() external {
+        IComplianceModule proxy = _newProxy();
+
+        vm.expectRevert(IComplianceModule.ComplianceModule_PolicyModuleMismatch.selector);
+        vm.prank(address(moduleProxyAdmin));
+        proxy.initialize(moduleOwner, policy, optimismPortal2, l1CrossDomainMessenger, l1StandardBridge);
     }
 }
 
@@ -1220,6 +1240,7 @@ contract ComplianceModule_RecordVerdict_Test is ComplianceModule_TestInit {
     /// @notice Tests that only the current policy can record a verdict after a policy change.
     function test_recordVerdict_replacedPolicy_succeeds() external {
         IPolicy newPolicy = IPolicy(makeAddr("newPolicy"));
+        _mockPolicyModule(newPolicy, module);
         bytes32 id = keccak256("item");
         uint64 expiresAt = uint64(block.timestamp + 1 days);
         vm.prank(moduleOwner);
@@ -1288,6 +1309,9 @@ contract ComplianceModule_SetPolicy_Test is ComplianceModule_TestInit {
     /// @notice Tests that setPolicy sets the policy, emits PolicySet and keeps item records.
     function testFuzz_setPolicy_succeeds(IPolicy _newPolicy) external {
         vm.assume(address(_newPolicy) != address(0));
+        assumeNotPrecompile(address(_newPolicy));
+        assumeNotForgeAddress(address(_newPolicy));
+        _mockPolicyModule(_newPolicy, module);
         bytes32 id = keccak256("item");
         uint64 heldAt = uint64(block.timestamp);
         uint64 expiresAt = uint64(block.timestamp + 1 days);
@@ -1308,6 +1332,23 @@ contract ComplianceModule_SetPolicy_Test is ComplianceModule_TestInit {
         vm.expectRevert(IComplianceModule.ComplianceModule_ZeroAddress.selector);
         vm.prank(moduleOwner);
         module.setPolicy(IPolicy(address(0)));
+    }
+
+    /// @notice Tests that setPolicy reverts for a policy bound to another module.
+    function test_setPolicy_wrongModule_reverts() external {
+        IPolicy newPolicy = IPolicy(makeAddr("newPolicy"));
+        _mockPolicyModule(newPolicy, IComplianceModule(makeAddr("otherModule")));
+
+        vm.expectRevert(IComplianceModule.ComplianceModule_PolicyModuleMismatch.selector);
+        vm.prank(moduleOwner);
+        module.setPolicy(newPolicy);
+    }
+
+    /// @notice Tests that setPolicy reverts for a policy address without code.
+    function test_setPolicy_noCode_reverts() external {
+        vm.expectRevert(bytes(""));
+        vm.prank(moduleOwner);
+        module.setPolicy(IPolicy(makeAddr("newPolicy")));
     }
 }
 
@@ -1873,6 +1914,7 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
             .sig(IOptimismPortal2.heldDeposits.selector)
             .with_key(id)
             .checked_write(true);
+        _mockPolicyModule(IPolicy(address(this)), module);
         vm.prank(moduleOwner);
         module.setPolicy(IPolicy(address(this)));
         reentry = abi.encodeCall(IComplianceModule.completeDeposit, (item));
@@ -1885,7 +1927,35 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
     /// @notice Tests that the token's transferFrom cannot complete the same deposit again.
     function test_completeDeposit_reentryFromToken_reverts() external {
         ComplianceModule_ReentrantERC20_Harness token = new ComplianceModule_ReentrantERC20_Harness();
-        BridgeHookTypes.Item memory item = BridgeHookTypes.Item({
+        BridgeHookTypes.Item memory item = _storeClearedTokenDeposit(token);
+        token.setReentry(address(module), abi.encodeCall(IComplianceModule.completeDeposit, (item)));
+
+        module.completeDeposit(item);
+
+        assertEq(token.reentryReturnData(), bytes.concat(IComplianceModule.ComplianceModule_ItemNotHeld.selector));
+    }
+
+    /// @notice Tests that the token's approve still sees the released amount in heldTokensTotal,
+    ///         which drops only after the approval.
+    function test_completeDeposit_tokenApproveSeesHeldTotal_succeeds() external {
+        ComplianceModule_ReentrantERC20_Harness token = new ComplianceModule_ReentrantERC20_Harness();
+        BridgeHookTypes.Item memory item = _storeClearedTokenDeposit(token);
+        token.setWatchedModule(module);
+
+        module.completeDeposit(item);
+
+        assertEq(token.heldTotalSeenOnApprove(), 100);
+        assertEq(module.heldTokensTotal(address(token)), 0);
+    }
+
+    /// @notice Stores a cleared, held deposit of 100 tokens that the module escrows.
+    /// @param _token The L1 token of the deposit.
+    /// @return item_ The held deposit.
+    function _storeClearedTokenDeposit(ComplianceModule_ReentrantERC20_Harness _token)
+        internal
+        returns (BridgeHookTypes.Item memory item_)
+    {
+        item_ = BridgeHookTypes.Item({
             direction: BridgeHookTypes.Direction.Deposit,
             asset: BridgeHookTypes.Asset.ERC20,
             from: AddressAliasHelper.applyL1ToL2Alias(address(l1CrossDomainMessenger)),
@@ -1904,13 +1974,13 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
                     0,
                     100_000,
                     abi.encodeCall(
-                        IStandardBridge.finalizeBridgeERC20, (address(L2Token), address(token), alice, bob, 100, hex"")
+                        IStandardBridge.finalizeBridgeERC20, (address(L2Token), address(_token), alice, bob, 100, hex"")
                     )
                 )
             ),
             nonce: 1
         });
-        bytes32 id = BridgeHookHashing.hashItem(item);
+        bytes32 id = BridgeHookHashing.hashItem(item_);
         _storeRecord(id, uint64(block.timestamp), uint64(block.timestamp + 1 days));
         stdstore.target(address(optimismPortal2))
             .sig(IOptimismPortal2.heldDeposits.selector)
@@ -1920,14 +1990,9 @@ contract ComplianceModule_CompleteDeposit_Test is ComplianceModule_TestInit {
             .sig(IL1StandardBridge.heldTokenKinds.selector)
             .with_key(id)
             .checked_write(uint256(BridgeHookTypes.TokenKind.Escrowed));
-        _storeHeldTokensTotal(address(token), 100);
-        deal(address(token), address(module), 100);
+        _storeHeldTokensTotal(address(_token), 100);
+        deal(address(_token), address(module), 100);
         vm.mockCall(address(policy), abi.encodePacked(IPolicy.screenRelease.selector), abi.encode(true));
-        token.setReentry(address(module), abi.encodeCall(IComplianceModule.completeDeposit, (item)));
-
-        module.completeDeposit(item);
-
-        assertEq(token.reentryReturnData(), bytes.concat(IComplianceModule.ComplianceModule_ItemNotHeld.selector));
     }
 }
 
@@ -2539,12 +2604,31 @@ contract ComplianceModule_ReentrantERC20_Harness is ERC20 {
     /// @notice Return data of the call.
     bytes public reentryReturnData;
 
+    /// @notice Module whose heldTokensTotal for this token approve reads. Zero means no read.
+    IComplianceModule internal watchedModule;
+
+    /// @notice The module's heldTokensTotal for this token seen during the last approve.
+    uint256 public heldTotalSeenOnApprove;
+
     constructor() ERC20("Reentrant Token", "RT") { }
 
     /// @notice Sets the call that the next transferFrom makes.
     function setReentry(address _target, bytes calldata _data) external {
         reentryTarget = _target;
         reentry = _data;
+    }
+
+    /// @notice Sets the module whose heldTokensTotal for this token approve reads.
+    function setWatchedModule(IComplianceModule _module) external {
+        watchedModule = _module;
+    }
+
+    /// @notice Records the watched module's heldTokensTotal before approving.
+    function approve(address _spender, uint256 _amount) public override returns (bool) {
+        if (address(watchedModule) != address(0)) {
+            heldTotalSeenOnApprove = watchedModule.heldTokensTotal(address(this));
+        }
+        return super.approve(_spender, _amount);
     }
 
     /// @notice Executes any configured callback once before transferring tokens.

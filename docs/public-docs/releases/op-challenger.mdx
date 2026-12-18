@@ -15,7 +15,51 @@ diataxis: reference
 
 **op-challenger** is a modular dispute game agent that monitors and challenges invalid fault proof games on-chain. See the [fault proof specs](https://specs.optimism.io/fault-proof/index.html).
 
-<Update label="September 25, 2026" description="v1.10.0" tags={["Latest", "Stable"]}>
+<Update label="December 2, 2026" description="v1.13.0" tags={["Latest", "Stable"]}>
+
+## Overview
+
+> [!CAUTION]
+> This is a required release for operators playing super-root (`super-cannon-kona`) games with the built-in `--network` configs for OP Mainnet, Unichain, Ink, Soneium, OP Sepolia, Unichain Sepolia, Ink Sepolia or Soneium Minato, and a recommended one for everyone else. It contains the Lagoon activation times and interop dependency sets for chains in the embedded superchain registry, removes sunset chains from `--network`, moves op-challenger to upstream go-ethereum, and fixes websocket response limits and several crash and hang cases.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.13.0)
+
+</Update>
+
+<Update label="November 13, 2026" description="v1.12.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-challenger operators. It updates dependencies, the Go toolchain and the image's base packages to fix vulnerabilities that image scanners can report against v1.11.0, including CVE-2026-116591, CVE-2026-84243 and GHSA-53rm-773f-4q8c. None of the vulnerable code is reachable in op-challenger, cannon or kona-host, and there are no other operator-visible changes.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.12.0)
+
+</Update>
+
+<Update label="October 26, 2026" description="v1.11.0" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a recommended release for all op-challenger operators, and a strongly recommended one for operators still on v1.10.0 or earlier, because it also contains the eMudhra certificate authority fixes from v1.10.1. It contains a fix for resolved games holding back `op_challenger_highest_acted_l1_block`, quieter logging while the local node catches up, corrected CLI output for super-root games, and the bundled kona-host v1.9.0.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.11.0)
+
+</Update>
+
+<Update label="October 22, 2026" description="v1.10.1" tags={["Stable"]}>
+
+## Overview
+
+> [!IMPORTANT]
+> This is a strongly recommended release for all op-challenger operators. It contains security fixes for the compromised eMudhra certificate authority (CVE-2026-111943) in op-challenger, cannon and the bundled kona-host, and other Go standard-library security fixes.
+
+[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.10.1)
+
+</Update>
+
+<Update label="September 25, 2026" description="v1.10.0" tags={["Stable"]}>
 
 ## Overview
 
@@ -62,7 +106,7 @@ Note: ZK dispute games and super dispute games (interop) are not yet live in pro
 
 </Update>
 
-<Update label="May 26, 2026" description="v1.9.3" tags={["Stable"]}>
+<Update label="May 27, 2026" description="v1.9.3" tags={["Stable"]}>
 
 ## Overview
 
@@ -134,7 +178,7 @@ This is a minor release of op-challenger that includes important bug fixes. It i
 
 </Update>
 
-<Update label="June 4, 2025" description="v1.5.0" tags={["Stable"]}>
+<Update label="June 5, 2025" description="v1.5.0" tags={["Stable"]}>
 
 ## Overview
 
@@ -181,68 +225,5 @@ This is a minor release of op-challenger that includes important bug fixes. It i
 This is a minor release of op-challenger includes support for the Pectra hard fork on L1. It is a **required** upgrade for all users prior to Pectra activating on the L1 chain.
 
 [View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.3.1)
-
-</Update>
-
-<Update label="December 10, 2024" description="v1.3.0" tags={["Stable"]}>
-
-## Overview
-
-This is a minor release of op-challenger that includes minor new features and bug fixes. It is an optional upgrade for all users.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.3.0)
-
-</Update>
-
-<Update label="November 5, 2024" description="v1.2.0" tags={["Stable"]}>
-
-## Overview
-
-This is a minor release of op-challenger that includes minor new features and bug fixes. It is an optional upgrade for all users.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.2.0)
-
-</Update>
-
-<Update label="September 27, 2024" description="v1.1.2" tags={["Stable"]}>
-
-## Overview
-
-This is a minor release of op-challenger with minor new features.  It is an optional upgrade for all users.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.1.2)
-
-</Update>
-
-<Update label="September 11, 2024" description="v1.1.0" tags={["Stable"]}>
-
-## Overview
-
-This is a minor release of op-challenger that includes support for the Granite hard fork changes and bug fixes. It is a required upgrade for all users.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.1.0)
-
-</Update>
-
-<Update label="June 15, 2024" description="v1.0.1" tags={["Stable"]}>
-
-## Overview
-
-This is a minor release of op-challenger that includes minor new features. It is an optional upgrade for all users.
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.0.1)
-
-</Update>
-
-<Update label="June 10, 2024" description="v1.0.0" tags={["Stable"]}>
-
-## Overview
-
-This is the 1.0 release of op-challenger, an implementation of the honest actor algorithm for fault dispute games. To learn more about dispute games, visit the [fault proof specs](https://specs.optimism.io/fault-proof/index.html).
-
-**🚢 Docker Image:**
-- https://us-docker.pkg.dev/oplabs-tools-artifacts/images/op-challenger:v1.0.0
-
-[View full release on GitHub →](https://github.com/ethereum-optimism/optimism/releases/tag/op-challenger/v1.0.0)
 
 </Update>

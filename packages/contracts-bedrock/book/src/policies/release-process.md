@@ -22,10 +22,16 @@ First select a tag string based on the guidance in [Monorepo Contracts Release V
 1. Checkout the commit
 2. Run `git tag <tag-string>`
 3. Run `git push origin <tag-string>`
-   Repo [rules](https://github.com/ethereum-optimism/optimism/rules/8196346?ref=refs%2Ftags%2Fop-contracts) require this is done by someone who is a [release-manager](https://github.com/orgs/ethereum-optimism/teams/release-managers). Once pushed a tag cannot be deleted, so please be sure it is correct.
+   Tags are created in `ethereum-optimism/optimism-private`, so check first that `git remote get-url origin` points there.
+   Never push a tag to the public `ethereum-optimism/optimism` repository: it is a mirror, and tags reach it only when they are mirrored out.
+   Organization tag rules limit tag creation to allowed teams, such as the [release-managers](https://github.com/orgs/ethereum-optimism/teams/release-managers). Once pushed a tag cannot be deleted, so please be sure it is correct.
+   Push one tag per `git push`. No workflow depends on contract tags today, but GitHub sends no push event when one push creates more than three tags, so a workflow added later would not run for them.
 1. Create release notes in GitHub:
-   - Go to the [Releases page](https://github.com/ethereum-optimism/optimism/releases), enter or select `<tag-string>`
+   - Go to the [Releases page](https://github.com/ethereum-optimism/optimism-private/releases), enter or select `<tag-string>`
      from the dropdown.
+   - The tag and the release are not visible in the public repository until they are mirrored out
+     (see [mirror-ops](https://github.com/ethereum-optimism/mirror-ops)).
+     The public copy of the notes must not link to `optimism-private` pull requests or commits, which are not visible to the public.
 1. Populate the release notes in the house style. The `release-notes` skill in `.claude/skills/release-notes/` describes the style and the tools.
    If the tag is a release candidate, check the `Set as a pre-release`  option, and uncheck the
    `Set as the latest release` option.
@@ -67,6 +73,9 @@ The process is as follows:
 1. Cherry pick the fixes from `develop` into the release branch, and increment the semver as normal. If this increment results in any of the modified contracts' semver being equal to or greater than it is on `develop`, then the semver should immediately be increased on `develop` to be greater than on the release branch. This avoids a situation where a given contract has two different implementations with the same version.
 1. After merging the changes into the new release branch, tag the resulting commit on the proposal branch as `<namespace>/vX.Y.Z-rc.n` (e.g., `op-contracts/vX.Y.Z-rc.n` or `op-safe-contracts/vX.Y.Z-rc.n`).
    Create a new release for this tag per the instructions above.
+1. Only mirrored branches reach the public repository, so the proposal branch and its tags stay private until the branch is
+   declared in `mirror-ops`. Declare it when its first release should go public, following
+   [Mirror a new branch](https://github.com/ethereum-optimism/mirror-ops#mirror-a-new-branch).
 
 ## Regarding L2 contract releases
 

@@ -104,7 +104,7 @@
             "SuperchainConfig": null,
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0xe5965ab5962edc7477c8520243a95517cd252fa9",
+            "DisputeGameFactoryProxy": "0xeab7de19b50083c1a7b95e01ff19ace614c83536",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -198,7 +198,7 @@
             "SuperchainConfig": null,
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0x2f12d621a16e2d3285929c9996f478508951dfe4",
+            "DisputeGameFactoryProxy": "0xeab7de19b50083c1a7b95e01ff19ace614c83536",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -963,90 +963,6 @@
           }
         },
         {
-          "Name": "Lyra Chain",
-          "PublicRPC": "https://rpc.lyra.finance",
-          "SequencerRPC": "https://rpc.lyra.finance",
-          "Explorer": "https://explorer.lyra.finance",
-          "GovernedByOptimism": false,
-          "SuperchainTime": null,
-          "DataAvailabilityType": "alt-da",
-          "l2_chain_id": 957,
-          "batch_inbox_address": "0x5f7f7f6db967f0ef10bda0678964dba185d16c50",
-          "block_time": 2,
-          "seq_window_size": 3600,
-          "max_sequencer_drift": 600,
-          "GasPayingToken": null,
-          "hardfork_configuration": {
-            "canyon_time": 1704992401,
-            "delta_time": 1708560000,
-            "ecotone_time": 1710374401,
-            "fjord_time": 1720627201,
-            "granite_time": 1726070401,
-            "holocene_time": 1736445601,
-            "isthmus_time": 1746806401
-          },
-          "optimism": {
-            "eip1559Elasticity": 6,
-            "eip1559Denominator": 50,
-            "eip1559DenominatorCanyon": 250
-          },
-          "alt_da": null,
-          "genesis": {
-            "l1": {
-              "number": 18574841,
-              "hash": "0x00b06b23108483a0b6af8ff726b5ed3f508b7986f72c12679b10d72c05839716"
-            },
-            "l2": {
-              "number": 0,
-              "hash": "0x047f535b3da7ad4f96d353b5a439740b7591413daee0e2f27dd3aabb24581af2"
-            },
-            "l2_time": 1700021615,
-            "system_config": {
-              "batcherAddr": "0x14e4e97bdc195d399ad8e7fc14451c279fe04c8e",
-              "overhead": "0x00000000000000000000000000000000000000000000000000000000000000bc",
-              "scalar": "0x00000000000000000000000000000000000000000000000000000000000a6fe0",
-              "gasLimit": 30000000,
-              "baseFeeScalar": null,
-              "blobBaseFeeScalar": null,
-              "eip1559Denominator": null,
-              "eip1559Elasticity": null,
-              "operatorFeeScalar": null,
-              "operatorFeeConstant": null,
-              "minBaseFee": null,
-              "daFootprintGasScalar": null
-            }
-          },
-          "Roles": {
-            "SystemConfigOwner": null,
-            "ProxyAdminOwner": "0x4a4962275df8c60a80d3a25faec5aa7de116a746",
-            "Guardian": null,
-            "Challenger": null,
-            "Proposer": null,
-            "UnsafeBlockSigner": null,
-            "BatchSubmitter": null
-          },
-          "Addresses": {
-            "AddressManager": null,
-            "L1CrossDomainMessengerProxy": null,
-            "L1Erc721BridgeProxy": null,
-            "L1StandardBridgeProxy": "0x61e44dc0dae6888b5a301887732217d5725b0bff",
-            "L2OutputOracleProxy": null,
-            "OptimismMintableErc20FactoryProxy": null,
-            "OptimismPortalProxy": "0x85ea9c11cf3d4786027f7fd08f4406b15777e5f8",
-            "SystemConfigProxy": "0x0e4c4cdd01cecb01070e9fdfe7600871e4ae996e",
-            "ProxyAdmin": null,
-            "SuperchainConfig": null,
-            "AnchorStateRegistryProxy": null,
-            "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0x87daff495b5f6c4f79ceeaaf85f1ef3df3b30d21",
-            "FaultDisputeGame": null,
-            "Mips": null,
-            "PermissionedDisputeGame": null,
-            "PreimageOracle": null,
-            "DataAvailabilityChallenge": null
-          }
-        },
-        {
           "Name": "Metal L2",
           "PublicRPC": "https://rpc.metall2.com",
           "SequencerRPC": "https://rpc.metall2.com",
@@ -1213,6 +1129,92 @@
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
             "DisputeGameFactoryProxy": "0x512a3d2c7a43bd9261d2b8e8c9c70d4bd4d503c0",
+            "FaultDisputeGame": null,
+            "Mips": null,
+            "PermissionedDisputeGame": null,
+            "PreimageOracle": null,
+            "DataAvailabilityChallenge": null
+          }
+        },
+        {
+          "Name": "Whitechain",
+          "PublicRPC": "https://rpc.whitechain.io",
+          "SequencerRPC": "https://rpc.whitechain.io",
+          "Explorer": "https://explorer.whitechain.io",
+          "GovernedByOptimism": false,
+          "SuperchainTime": null,
+          "DataAvailabilityType": "eth-da",
+          "l2_chain_id": 1875,
+          "batch_inbox_address": "0x00aaa63a0af768749a569dfda5fead3438091ba1",
+          "block_time": 1,
+          "seq_window_size": 3600,
+          "max_sequencer_drift": 600,
+          "GasPayingToken": null,
+          "hardfork_configuration": {
+            "canyon_time": 0,
+            "delta_time": 0,
+            "ecotone_time": 0,
+            "fjord_time": 0,
+            "granite_time": 0,
+            "holocene_time": 0,
+            "isthmus_time": 0,
+            "jovian_time": 0,
+            "karst_time": 0
+          },
+          "optimism": {
+            "eip1559Elasticity": 6,
+            "eip1559Denominator": 100,
+            "eip1559DenominatorCanyon": 250
+          },
+          "alt_da": null,
+          "genesis": {
+            "l1": {
+              "number": 26274053,
+              "hash": "0x9e975f39d0588309514bfcc7c45708a959fb91114a00cc3b5d1de18e42ea96ec"
+            },
+            "l2": {
+              "number": 50961390,
+              "hash": "0x060f646fa8dc5962e7a96434c01c7c1c17f610d41dbcf91c8b55c0ca6e14d529"
+            },
+            "l2_time": 1792983863,
+            "system_config": {
+              "batcherAddr": "0x681fcc4272c14f70203ea655b1eaf9a20557a473",
+              "overhead": "0x0000000000000000000000000000000000000000000000000000000000000000",
+              "scalar": "0x010000000000000000000000000000000000000000000000000c3c9d00000558",
+              "gasLimit": 40000000,
+              "baseFeeScalar": null,
+              "blobBaseFeeScalar": null,
+              "eip1559Denominator": null,
+              "eip1559Elasticity": null,
+              "operatorFeeScalar": null,
+              "operatorFeeConstant": null,
+              "minBaseFee": 5000000000,
+              "daFootprintGasScalar": null
+            }
+          },
+          "Roles": {
+            "SystemConfigOwner": null,
+            "ProxyAdminOwner": "0x568440132075d4e1c3e42111ef561636f4956ead",
+            "Guardian": null,
+            "Challenger": null,
+            "Proposer": null,
+            "UnsafeBlockSigner": null,
+            "BatchSubmitter": null
+          },
+          "Addresses": {
+            "AddressManager": null,
+            "L1CrossDomainMessengerProxy": null,
+            "L1Erc721BridgeProxy": null,
+            "L1StandardBridgeProxy": "0x7e954f20f24b7988ea966c4e7880fe6d21dcc2d9",
+            "L2OutputOracleProxy": null,
+            "OptimismMintableErc20FactoryProxy": null,
+            "OptimismPortalProxy": "0x0665f74e013b7fccfda6daf8951baf3c982a3864",
+            "SystemConfigProxy": "0x1d761826ad3098d10f6ddfbd143957aaf2b6e50c",
+            "ProxyAdmin": null,
+            "SuperchainConfig": null,
+            "AnchorStateRegistryProxy": null,
+            "DelayedWethProxy": null,
+            "DisputeGameFactoryProxy": "0x1de4f415dc5bf6e458cf32d13452c24a35ec90e3",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -2436,7 +2438,7 @@
             "SuperchainConfig": null,
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0xeff73e5aa3b9aec32c659aa3e00444d20a84394b",
+            "DisputeGameFactoryProxy": "0x284272472e1340b69e51c118a264da686205c43d",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -2531,6 +2533,92 @@
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
             "DisputeGameFactoryProxy": "0xd9a68f90b2d2debe18a916859b672d70f79eebe3",
+            "FaultDisputeGame": null,
+            "Mips": null,
+            "PermissionedDisputeGame": null,
+            "PreimageOracle": null,
+            "DataAvailabilityChallenge": null
+          }
+        },
+        {
+          "Name": "Whitechain Sepolia",
+          "PublicRPC": "https://rpc.testnet.whitechain.io",
+          "SequencerRPC": "https://rpc.testnet.whitechain.io",
+          "Explorer": "https://explorer.testnet.whitechain.io",
+          "GovernedByOptimism": false,
+          "SuperchainTime": null,
+          "DataAvailabilityType": "eth-da",
+          "l2_chain_id": 1874,
+          "batch_inbox_address": "0x00be0e81141c6fb68542d5f4b29900c42ad8d43e",
+          "block_time": 1,
+          "seq_window_size": 3600,
+          "max_sequencer_drift": 600,
+          "GasPayingToken": null,
+          "hardfork_configuration": {
+            "canyon_time": 0,
+            "delta_time": 0,
+            "ecotone_time": 0,
+            "fjord_time": 0,
+            "granite_time": 0,
+            "holocene_time": 0,
+            "isthmus_time": 0,
+            "jovian_time": 0,
+            "karst_time": 1795176000
+          },
+          "optimism": {
+            "eip1559Elasticity": 6,
+            "eip1559Denominator": 100,
+            "eip1559DenominatorCanyon": 250
+          },
+          "alt_da": null,
+          "genesis": {
+            "l1": {
+              "number": 11071328,
+              "hash": "0x6a6d405dd0870380b008eb3eb5a7408c6062acf3038395dd1d20815af1ef6f5b"
+            },
+            "l2": {
+              "number": 0,
+              "hash": "0xb92575f4a11271b5fe065eb8289be17906302e1c23218c5a67c2871a99e6f0d5"
+            },
+            "l2_time": 1781596368,
+            "system_config": {
+              "batcherAddr": "0x7d451299ab21bfa7132c690b91d749756ec1dbb7",
+              "overhead": "0x0000000000000000000000000000000000000000000000000000000000000000",
+              "scalar": "0x010000000000000000000000000000000000000000000000000c3c9d00000558",
+              "gasLimit": 40000000,
+              "baseFeeScalar": null,
+              "blobBaseFeeScalar": null,
+              "eip1559Denominator": null,
+              "eip1559Elasticity": null,
+              "operatorFeeScalar": null,
+              "operatorFeeConstant": null,
+              "minBaseFee": 5000000000,
+              "daFootprintGasScalar": null
+            }
+          },
+          "Roles": {
+            "SystemConfigOwner": null,
+            "ProxyAdminOwner": "0x044a91b182c3b4c1b645421d9a3c498dfa7ccb85",
+            "Guardian": null,
+            "Challenger": null,
+            "Proposer": null,
+            "UnsafeBlockSigner": null,
+            "BatchSubmitter": null
+          },
+          "Addresses": {
+            "AddressManager": null,
+            "L1CrossDomainMessengerProxy": null,
+            "L1Erc721BridgeProxy": null,
+            "L1StandardBridgeProxy": "0x0c50be539ab5d72d226038928f2eb25100899ded",
+            "L2OutputOracleProxy": null,
+            "OptimismMintableErc20FactoryProxy": null,
+            "OptimismPortalProxy": "0xff9b597b0781457ae6aa7256ca5ed5839bf7d0c3",
+            "SystemConfigProxy": "0x9328ea869949f33c57b7b680b6edb58769e2181c",
+            "ProxyAdmin": null,
+            "SuperchainConfig": null,
+            "AnchorStateRegistryProxy": null,
+            "DelayedWethProxy": null,
+            "DisputeGameFactoryProxy": "0xfaa2faa8912c069c01abc169c33713c79027c833",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -3721,7 +3809,7 @@
             "SuperchainConfig": null,
             "AnchorStateRegistryProxy": null,
             "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0x05f9613adb30026ffd634f38e5c4dfd30a197fa1",
+            "DisputeGameFactoryProxy": "0x284272472e1340b69e51c118a264da686205c43d",
             "FaultDisputeGame": null,
             "Mips": null,
             "PermissionedDisputeGame": null,
@@ -4123,208 +4211,6 @@
       ]
     },
     {
-      "name": "sepolia-devnet-4-5",
-      "config": {
-        "name": "sepolia-devnet-4-5",
-        "l1": {
-          "chain_id": 11155111,
-          "public_rpc": "https://ethereum-sepolia-rpc.publicnode.com",
-          "explorer": ""
-        },
-        "hardforks": {},
-        "superchain_config_addr": "0x289d2a1b1ae6e0470d8b72e53b6e3f485f251dbb",
-        "op_contracts_manager_proxy_addr": null
-      },
-      "chains": [
-        {
-          "Name": "sepolia-devnet-4",
-          "PublicRPC": "https://sepolia-devnet-4.optimism.io/rpc",
-          "SequencerRPC": "",
-          "Explorer": "",
-          "GovernedByOptimism": false,
-          "SuperchainTime": 0,
-          "DataAvailabilityType": "eth-da",
-          "l2_chain_id": 420130019,
-          "batch_inbox_address": "0x005cf804ab8bb0f6901683b591d90b7eb7f9e30f",
-          "block_time": 2,
-          "seq_window_size": 3600,
-          "max_sequencer_drift": 600,
-          "GasPayingToken": null,
-          "hardfork_configuration": {
-            "canyon_time": 0,
-            "delta_time": 0,
-            "ecotone_time": 0,
-            "fjord_time": 0,
-            "granite_time": 0,
-            "holocene_time": 0,
-            "isthmus_time": 0,
-            "jovian_time": 0,
-            "karst_time": 0,
-            "lagoon_time": 1794603601
-          },
-          "optimism": {
-            "eip1559Elasticity": 2,
-            "eip1559Denominator": 250,
-            "eip1559DenominatorCanyon": 250
-          },
-          "alt_da": null,
-          "genesis": {
-            "l1": {
-              "number": 12050477,
-              "hash": "0x8de8b7a1c0fff4f2c53b805434e1d380aaec039abe0e30257ef4672659f3569d"
-            },
-            "l2": {
-              "number": 0,
-              "hash": "0xdc8bca0b5bf31a180ac84596fe9e89ba26e6a7d5fe0fb36d90bba860ce6745c4"
-            },
-            "l2_time": 1793672244,
-            "system_config": {
-              "batcherAddr": "0x8c61c15192c59c039b2dfac6015970f62d58028c",
-              "overhead": "0x0000000000000000000000000000000000000000000000000000000000000000",
-              "scalar": "0x010000000000000000000000000000000000000000000000000c3c9d00000558",
-              "gasLimit": 40000000,
-              "baseFeeScalar": null,
-              "blobBaseFeeScalar": null,
-              "eip1559Denominator": null,
-              "eip1559Elasticity": null,
-              "operatorFeeScalar": null,
-              "operatorFeeConstant": null,
-              "minBaseFee": null,
-              "daFootprintGasScalar": null
-            }
-          },
-          "Roles": {
-            "SystemConfigOwner": null,
-            "ProxyAdminOwner": "0xe934dc97e347c6acef74364b50125bb8689c40ff",
-            "Guardian": null,
-            "Challenger": null,
-            "Proposer": null,
-            "UnsafeBlockSigner": null,
-            "BatchSubmitter": null
-          },
-          "Addresses": {
-            "AddressManager": null,
-            "L1CrossDomainMessengerProxy": null,
-            "L1Erc721BridgeProxy": null,
-            "L1StandardBridgeProxy": "0x7a98eccccbb91639b9b173fea33570bf6654db22",
-            "L2OutputOracleProxy": null,
-            "OptimismMintableErc20FactoryProxy": null,
-            "OptimismPortalProxy": "0x9ca37b2e7c76509363b9b487e80cfde6b34c730f",
-            "SystemConfigProxy": "0xa15b902f86a60cafe43034eee86a5c19db931e59",
-            "ProxyAdmin": null,
-            "SuperchainConfig": null,
-            "AnchorStateRegistryProxy": null,
-            "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0x2d232e4b21447abfd47c8edfa30700a9bffde1c4",
-            "FaultDisputeGame": null,
-            "Mips": null,
-            "PermissionedDisputeGame": null,
-            "PreimageOracle": null,
-            "DataAvailabilityChallenge": null
-          },
-          "interop": {
-            "dependencies": {
-              "420130019": {},
-              "420130020": {}
-            }
-          }
-        },
-        {
-          "Name": "sepolia-devnet-5",
-          "PublicRPC": "https://sepolia-devnet-5.optimism.io/rpc",
-          "SequencerRPC": "",
-          "Explorer": "",
-          "GovernedByOptimism": false,
-          "SuperchainTime": 0,
-          "DataAvailabilityType": "eth-da",
-          "l2_chain_id": 420130020,
-          "batch_inbox_address": "0x00a6c5c31c17f1136afb82e5a3bc89fd5529d628",
-          "block_time": 1,
-          "seq_window_size": 3600,
-          "max_sequencer_drift": 600,
-          "GasPayingToken": null,
-          "hardfork_configuration": {
-            "canyon_time": 0,
-            "delta_time": 0,
-            "ecotone_time": 0,
-            "fjord_time": 0,
-            "granite_time": 0,
-            "holocene_time": 0,
-            "isthmus_time": 0,
-            "jovian_time": 0,
-            "karst_time": 0,
-            "lagoon_time": 1794603601
-          },
-          "optimism": {
-            "eip1559Elasticity": 12,
-            "eip1559Denominator": 50,
-            "eip1559DenominatorCanyon": 250
-          },
-          "alt_da": null,
-          "genesis": {
-            "l1": {
-              "number": 12058911,
-              "hash": "0xc6c29fa419be8c3889eeb1ca3798152f1231a96f65e8cb8d68d38efe3b032e2e"
-            },
-            "l2": {
-              "number": 0,
-              "hash": "0x7264e49acd5cef5405a88db9c0b948932964a9802d59502b76810b7e3ce6c32d"
-            },
-            "l2_time": 1793774388,
-            "system_config": {
-              "batcherAddr": "0xe21844d5c116405df458b6dee702288f26bc0123",
-              "overhead": "0x0000000000000000000000000000000000000000000000000000000000000000",
-              "scalar": "0x010000000000000000000000000000000000000000000000000c3c9d00000558",
-              "gasLimit": 60000000,
-              "baseFeeScalar": null,
-              "blobBaseFeeScalar": null,
-              "eip1559Denominator": null,
-              "eip1559Elasticity": null,
-              "operatorFeeScalar": null,
-              "operatorFeeConstant": null,
-              "minBaseFee": null,
-              "daFootprintGasScalar": null
-            }
-          },
-          "Roles": {
-            "SystemConfigOwner": null,
-            "ProxyAdminOwner": "0xe934dc97e347c6acef74364b50125bb8689c40ff",
-            "Guardian": null,
-            "Challenger": null,
-            "Proposer": null,
-            "UnsafeBlockSigner": null,
-            "BatchSubmitter": null
-          },
-          "Addresses": {
-            "AddressManager": null,
-            "L1CrossDomainMessengerProxy": null,
-            "L1Erc721BridgeProxy": null,
-            "L1StandardBridgeProxy": "0x5afa10ac383a050d749150160725976a8ae3f101",
-            "L2OutputOracleProxy": null,
-            "OptimismMintableErc20FactoryProxy": null,
-            "OptimismPortalProxy": "0x688a54b8735bcad8fa16898e9d19f9795490994d",
-            "SystemConfigProxy": "0x1b68cdfdd4ae9985f21033169735e5c4a6200f2c",
-            "ProxyAdmin": null,
-            "SuperchainConfig": null,
-            "AnchorStateRegistryProxy": null,
-            "DelayedWethProxy": null,
-            "DisputeGameFactoryProxy": "0x200f546563cc5ca1fd81f4f220f753d301b256db",
-            "FaultDisputeGame": null,
-            "Mips": null,
-            "PermissionedDisputeGame": null,
-            "PreimageOracle": null,
-            "DataAvailabilityChallenge": null
-          },
-          "interop": {
-            "dependencies": {
-              "420130019": {},
-              "420130020": {}
-            }
-          }
-        }
-      ]
-    },
-    {
       "name": "sepolia-devnet-6",
       "config": {
         "name": "sepolia-devnet-6",
@@ -4629,6 +4515,97 @@
             "dependencies": {
               "420130023": {},
               "420130024": {}
+            }
+          }
+        },
+        {
+          "Name": "compliance-0",
+          "PublicRPC": "https://compliance-0.optimism.io/rpc",
+          "SequencerRPC": "",
+          "Explorer": "",
+          "GovernedByOptimism": false,
+          "SuperchainTime": null,
+          "DataAvailabilityType": "eth-da",
+          "l2_chain_id": 420130026,
+          "batch_inbox_address": "0x00805559a5004f93129eff8a620ffd072e86b538",
+          "block_time": 2,
+          "seq_window_size": 3600,
+          "max_sequencer_drift": 600,
+          "GasPayingToken": null,
+          "hardfork_configuration": {
+            "canyon_time": 0,
+            "delta_time": 0,
+            "ecotone_time": 0,
+            "fjord_time": 0,
+            "granite_time": 0,
+            "holocene_time": 0,
+            "isthmus_time": 0,
+            "jovian_time": 0,
+            "karst_time": 0
+          },
+          "optimism": {
+            "eip1559Elasticity": 6,
+            "eip1559Denominator": 250,
+            "eip1559DenominatorCanyon": 250
+          },
+          "alt_da": null,
+          "genesis": {
+            "l1": {
+              "number": 12344067,
+              "hash": "0x89a5f6518aee8e289cc194b352677100dc98af82418824822e5bfa659bbe8d0f"
+            },
+            "l2": {
+              "number": 0,
+              "hash": "0x2496e019a116c06b6cf7ed38726f58de99aebc70bbef416f7eeed2ea4357cd3b"
+            },
+            "l2_time": 1797353664,
+            "system_config": {
+              "batcherAddr": "0x1817ad82703dcf8ddc3d435bfeaa5b52b300e9d3",
+              "overhead": "0x0000000000000000000000000000000000000000000000000000000000000000",
+              "scalar": "0x010000000000000000000000000000000000000000000000000c3c9d00000558",
+              "gasLimit": 30000000,
+              "baseFeeScalar": null,
+              "blobBaseFeeScalar": null,
+              "eip1559Denominator": null,
+              "eip1559Elasticity": null,
+              "operatorFeeScalar": null,
+              "operatorFeeConstant": null,
+              "minBaseFee": null,
+              "daFootprintGasScalar": null
+            }
+          },
+          "Roles": {
+            "SystemConfigOwner": null,
+            "ProxyAdminOwner": "0xe934dc97e347c6acef74364b50125bb8689c40ff",
+            "Guardian": null,
+            "Challenger": null,
+            "Proposer": null,
+            "UnsafeBlockSigner": null,
+            "BatchSubmitter": null
+          },
+          "Addresses": {
+            "AddressManager": null,
+            "L1CrossDomainMessengerProxy": null,
+            "L1Erc721BridgeProxy": null,
+            "L1StandardBridgeProxy": "0x362c55d92fa57ffa2a8ad38e59f605ef041e59ba",
+            "L2OutputOracleProxy": null,
+            "OptimismMintableErc20FactoryProxy": null,
+            "OptimismPortalProxy": "0x1d7e75ce053341a455ef3eb1192c50da0d690cd2",
+            "SystemConfigProxy": "0x3642a95392d85205e958706b428f0ed0df87efdb",
+            "ProxyAdmin": null,
+            "SuperchainConfig": null,
+            "AnchorStateRegistryProxy": null,
+            "DelayedWethProxy": null,
+            "DisputeGameFactoryProxy": "0x55982c340a9f81aa81ec02719d9a6cfe65e83442",
+            "FaultDisputeGame": null,
+            "Mips": null,
+            "PermissionedDisputeGame": null,
+            "PreimageOracle": null,
+            "DataAvailabilityChallenge": null
+          },
+          "interop": {
+            "dependencies": {
+              "420130026": {}
             }
           }
         }
