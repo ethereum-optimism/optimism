@@ -495,9 +495,9 @@ func (envelope *ExecutionPayloadEnvelope) UnmarshalSSZ(version BlockVersion, sco
 	}
 
 	data := make([]byte, common.HashLength)
-	n, err := r.Read(data)
-	if err != nil || n != common.HashLength {
-		return err
+	_, err := io.ReadFull(r, data)
+	if err != nil {
+		return fmt.Errorf("failed to read parent beacon block root: %w", err)
 	}
 
 	envelope.ParentBeaconBlockRoot = &common.Hash{}

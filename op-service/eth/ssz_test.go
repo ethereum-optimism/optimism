@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"testing/iotest"
 	"unsafe"
 
 	"github.com/google/go-cmp/cmp"
@@ -631,4 +632,25 @@ func TestFailsWrongVersionWithWithdrawalRoot(t *testing.T) {
 	var payload ExecutionPayloadEnvelope
 	err = payload.UnmarshalSSZ(BlockV3, uint32(len(data)), bytes.NewReader(data))
 	require.ErrorContains(t, err, ErrBadExtraDataOffset.Error())
+}
+
+func TestExecutionPayloadEnvelopeUnmarshalSSZ_ShortReads(t *testing.T) {
+	hash := common.HexToHash("0x123")
+	envelope := &ExecutionPayloadEnvelope{
+		ParentBeaconBlockRoot: &hash,
+		ExecutionPayload:      createPayloadWithWithdrawals(&types.Withdrawals{}, BlockV4, &hash),
+	}
+
+	var buf bytes.Buffer
+	_, err := envelope.MarshalSSZ(&buf)
+	require.NoError(t, err)
+	data := buf.Bytes()
+
+	var output ExecutionPayloadEnvelope
+	err = output.UnmarshalSSZ(BlockV4, uint32(len(data)), iotest.OneByteReader(bytes.NewReader(data)))
+	require.NoError(t, err)
+
+	require.NotNil(t, output.ParentBeaconBlockRoot)
+	assert.Equal(t, hash, *output.ParentBeaconBlockRoot)
+	require.NotNil(t, output.ExecutionPayload)
 }
