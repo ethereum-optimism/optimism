@@ -343,6 +343,30 @@ fn test_jovian_da_footprint_estimation_maxed_out_da_footprint() {
     assert!(result.blob_gas_used > result.gas_used);
 }
 
+/// reth's `eth_simulateV1` executes each call with an empty envelope so it pays no L1 cost. The DA
+/// footprint must still come from the transaction's own encoding.
+#[test]
+fn test_jovian_da_footprint_ignores_empty_envelope() {
+    const GAS_LIMIT: u64 = 1_000_000;
+
+    // Incompressible calldata, so the footprint is above the minimum.
+    let input: Bytes = (0u8..32).flat_map(|i| keccak256([i])).collect();
+    let tx = recovered_legacy(TxLegacy { gas_limit: GAS_LIMIT, input, ..Default::default() });
+
+    let mut fixture =
+        JovianExecutorFixture::new(DEFAULT_DA_FOOTPRINT_GAS_SCALAR, GAS_LIMIT, JOVIAN_TIMESTAMP);
+    let mut executor = fixture.executor();
+    let encoded_footprint = executor.jovian_da_footprint_estimation(&tx.to_tx_env(), &tx).unwrap();
+    assert!(
+        encoded_footprint > encoded_tx_da_footprint(&[], DEFAULT_DA_FOOTPRINT_GAS_SCALAR.into())
+    );
+
+    executor
+        .execute_transaction(WithEncoded::new(Bytes::new(), tx))
+        .expect("tx with an empty envelope executes");
+    assert_eq!(executor.da_footprint_used, encoded_footprint);
+}
+
 /// Asserts that `err` is a `TransactionGasLimitMoreThanAvailableBlockGas` with the expected fields.
 fn assert_gas_limit_exceeded(
     err: BlockExecutionError,

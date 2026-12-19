@@ -684,7 +684,9 @@ where
             .into();
 
         // Use the cached enveloped tx bytes if available, otherwise encode the transaction.
-        Ok(tx_env.encoded_bytes().map_or_else(
+        // An empty envelope (as in `eth_simulateV1`) only waives the L1 cost, so treat it as
+        // absent.
+        Ok(tx_env.encoded_bytes().filter(|encoded| !encoded.is_empty()).map_or_else(
             || tx_da_footprint(tx.tx(), da_footprint_gas_scalar),
             |encoded| encoded_tx_da_footprint(encoded, da_footprint_gas_scalar),
         ))
