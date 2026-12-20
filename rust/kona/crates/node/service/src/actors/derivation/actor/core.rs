@@ -47,12 +47,37 @@ where
     pub(crate) finalizer: L2Finalizer,
     /// Records the safe head reached as of each locally derived L1 block.
     safe_db: Option<Arc<dyn SafeDb>>,
+    /// Outcome handles, registered on the first actual write.
+    safe_db_write_metrics: Option<SafeDbWriteMetrics>,
     /// Genesis is safe from L1 block zero, even when the configured L1 genesis is later.
     l1_block_zero: BlockNumHash,
     /// The attributes sent to the engine and not yet confirmed as a safe head.
     pub(super) attributes_awaiting_confirmation: Option<OpAttributesWithParent>,
     /// A pipeline reset that has not yet succeeded. Derivation must not resume before it does.
     pending_reset: Option<PendingReset>,
+}
+
+#[derive(Debug)]
+struct SafeDbWriteMetrics {
+    success: metrics::Counter,
+    error: metrics::Counter,
+}
+
+impl SafeDbWriteMetrics {
+    fn register() -> Self {
+        Self {
+            success: metrics::counter!(Metrics::SAFEDB_DERIVED_HEAD_WRITES, "outcome" => "success"),
+            error: metrics::counter!(Metrics::SAFEDB_DERIVED_HEAD_WRITES, "outcome" => "error"),
+        }
+    }
+
+    fn record(&self, result: &Result<(), SafeDbError>) {
+        if result.is_ok() {
+            self.success.increment(1);
+        } else {
+            self.error.increment(1);
+        }
+    }
 }
 
 /// A pipeline reset that has not yet succeeded.
@@ -119,6 +144,7 @@ where
             derivation_state_machine: DerivationStateMachine::default(),
             finalizer: L2Finalizer::default(),
             safe_db,
+            safe_db_write_metrics: None,
             l1_block_zero,
             attributes_awaiting_confirmation: None,
             pending_reset: None,
@@ -416,7 +442,10 @@ where
         }
         if let (Some(database), Some(derived_from)) = (&self.safe_db, attributes.derived_from) {
             debug!(target: "derivation", l1_block = derived_from.number, safe_head = safe_head.block_info.number, "Recording safe head");
-            database.safe_head_updated(safe_head, derived_from.id()).inspect_err(|error| {
+            let result = database.safe_head_updated(safe_head, derived_from.id());
+            let metrics = self.safe_db_write_metrics.get_or_insert_with(SafeDbWriteMetrics::register);
+            metrics.record(&result);
+            result.inspect_err(|error| {
                 error!(target: "derivation", %error, l1_block = derived_from.number, safe_head = safe_head.block_info.number, "Failed to record safe head");
             })?;
             debug!(target: "derivation", l1_block = derived_from.number, safe_head = safe_head.block_info.number, "Recorded safe head");
