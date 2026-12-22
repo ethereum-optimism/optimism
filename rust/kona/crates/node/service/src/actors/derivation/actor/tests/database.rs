@@ -91,6 +91,76 @@ fn a_failed_write_is_returned_without_retry_or_finalization() {
 }
 
 #[rstest]
+#[case::success(Ok(()), "success")]
+#[case::failure(Err(SafeDbError::InvalidEntry), "error")]
+fn reports_only_the_completed_write_outcome(
+    #[case] write_result: Result<(), SafeDbError>,
+    #[case] outcome: &str,
+) {
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    let should_succeed = write_result.is_ok();
+    let mut database = MockSafeDatabase::new();
+    database.expect_safe_head_updated().once().return_once(|_, _| write_result);
+    let mut actor = actor_with_database(Some(Arc::new(database)));
+    actor.attributes_awaiting_confirmation = Some(derived_attributes());
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let result = metrics::with_local_recorder(&recorder, || {
+        actor.settle_derived_attributes(l2_block(DERIVED_HEAD))
+    });
+
+    assert_eq!(result.is_ok(), should_succeed);
+    let outcomes: Vec<_> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == crate::Metrics::SAFEDB_DERIVED_HEAD_WRITES)
+        .collect();
+    let mut total = 0;
+    let mut expected = 0;
+    for (key, _, _, value) in outcomes {
+        let DebugValue::Counter(value) = value else { panic!("expected an outcome counter") };
+        total += value;
+        if key.key().labels().any(|label| label.key() == "outcome" && label.value() == outcome) {
+            expected += value;
+        }
+    }
+    assert_eq!((expected, total), (1, 1));
+}
+
+#[rstest]
+#[case::database_disabled(false, true)]
+#[case::no_l1_source(true, false)]
+fn skips_metrics_when_no_write_occurs(#[case] db_enabled: bool, #[case] has_source: bool) {
+    use metrics_util::debugging::DebuggingRecorder;
+
+    let database = db_enabled.then(|| Arc::new(MockSafeDatabase::new()) as Arc<dyn SafeDb>);
+    let mut actor = actor_with_database(database);
+    let mut attributes = derived_attributes();
+    if !has_source {
+        attributes.derived_from = None;
+    }
+    actor.attributes_awaiting_confirmation = Some(attributes);
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, || {
+        actor.settle_derived_attributes(l2_block(DERIVED_HEAD))
+    })
+    .unwrap();
+
+    assert!(
+        !snapshotter
+            .snapshot()
+            .into_vec()
+            .iter()
+            .any(|(key, ..)| { key.key().name() == crate::Metrics::SAFEDB_DERIVED_HEAD_WRITES })
+    );
+}
+
+#[rstest]
 #[case::empty_history(Err(SafeDbError::NotFound))]
 #[case::tip_at_resume_head(tip_record(RESUME_HEAD))]
 #[case::tip_above_resume_head(tip_record(RESUME_HEAD + 10))]

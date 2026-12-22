@@ -23,6 +23,9 @@ impl Metrics {
     /// Identifier for the counter of critical derivation errors (strictly for alerting.)
     pub const DERIVATION_CRITICAL_ERROR: &str = "kona_node_derivation_critical_errors";
 
+    /// Confirmed derived-head persistence attempts, by outcome.
+    pub const SAFEDB_DERIVED_HEAD_WRITES: &str = "kona_node_safedb_derived_head_writes_total";
+
     /// Gauge of failed attempts of the pipeline reset awaiting a retry, zero when none is.
     pub const DERIVATION_PENDING_RESET_ATTEMPTS: &str =
         "kona_node_derivation_pending_reset_attempts";
@@ -89,6 +92,11 @@ impl Metrics {
         metrics::describe_counter!(
             Self::DERIVATION_CRITICAL_ERROR,
             "Critical errors in the derivation pipeline"
+        );
+
+        metrics::describe_counter!(
+            Self::SAFEDB_DERIVED_HEAD_WRITES,
+            "Confirmed derived-head persistence attempts by outcome"
         );
 
         // Derivation pending reset attempts
