@@ -151,9 +151,13 @@ fn skips_metrics_when_no_write_occurs(#[case] db_enabled: bool, #[case] has_sour
     })
     .unwrap();
 
-    assert!(!snapshotter.snapshot().into_vec().iter().any(|(key, ..)| {
-        key.key().name() == crate::Metrics::SAFEDB_DERIVED_HEAD_WRITES
-    }));
+    assert!(
+        !snapshotter
+            .snapshot()
+            .into_vec()
+            .iter()
+            .any(|(key, ..)| { key.key().name() == crate::Metrics::SAFEDB_DERIVED_HEAD_WRITES })
+    );
 }
 
 #[rstest]

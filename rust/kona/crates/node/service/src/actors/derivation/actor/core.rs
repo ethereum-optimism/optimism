@@ -443,7 +443,8 @@ where
         if let (Some(database), Some(derived_from)) = (&self.safe_db, attributes.derived_from) {
             debug!(target: "derivation", l1_block = derived_from.number, safe_head = safe_head.block_info.number, "Recording safe head");
             let result = database.safe_head_updated(safe_head, derived_from.id());
-            let metrics = self.safe_db_write_metrics.get_or_insert_with(SafeDbWriteMetrics::register);
+            let metrics =
+                self.safe_db_write_metrics.get_or_insert_with(SafeDbWriteMetrics::register);
             metrics.record(&result);
             result.inspect_err(|error| {
                 error!(target: "derivation", %error, l1_block = derived_from.number, safe_head = safe_head.block_info.number, "Failed to record safe head");
