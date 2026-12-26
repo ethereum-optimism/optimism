@@ -67,18 +67,11 @@ func (v *VirtualCLI) String(name string) string {
 		return val
 	}
 	cName := v.chainName(name)
-	if s := v.inner.String(cName); s != "" {
-		return s
+	if v.inner.IsSet(cName) {
+		return v.inner.String(cName)
 	}
 	gName := v.globalName(name)
-	if s := v.inner.String(gName); s != "" {
-		return s
-	}
-	// if there is generic content, return it as a string
-	if g := v.inner.Generic(gName); g != nil {
-		return fmt.Sprintf("%v", g)
-	}
-	return ""
+	return v.inner.String(gName)
 }
 
 func (v *VirtualCLI) Bool(name string) bool {
