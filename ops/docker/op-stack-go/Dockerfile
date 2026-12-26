@@ -5,9 +5,11 @@
 # TARGETPLATFORM
 # BUILDPLATFORM
 
-# All target images use this as base image, and add the final build results.
-# It will default to the target platform.
+# Default runtime base for statically linked binaries on the target platform.
 ARG TARGET_BASE_IMAGE=chainguard/static:latest
+
+# Use Alpine for Cannon's musl-linked embeds and op-deployer's Alpine build of Foundry.
+ARG ALPINE_TARGET_BASE_IMAGE=alpine:3.23
 
 # op-challenger runs on Wolfi: glibc for kona-host, busybox for the chart's
 # /bin/sh entrypoint, plus a bundled musl loader for the musl-linked cannon embeds.
@@ -286,7 +288,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
   RUSTFLAGS="-C target-cpu=generic" cargo build --locked --bin kona-host --profile release-perf --target "$RUST_TARGET" && \
   cp "/rust/target/$RUST_TARGET/release-perf/kona-host" /kona-host
 
-FROM dhi.io/alpine-base:3.23 AS cannon-target
+FROM $ALPINE_TARGET_BASE_IMAGE AS cannon-target
 USER 0
 COPY --from=cannon-builder /app/cannon/bin/cannon /usr/local/bin/
 COPY --from=cannon-builder /app/cannon/multicannon/embeds/* /usr/local/bin/
@@ -361,7 +363,7 @@ USER 0
 COPY --from=op-test-sequencer-builder /app/op-test-sequencer/bin/op-test-sequencer /usr/local/bin/
 CMD ["op-test-sequencer"]
 
-FROM dhi.io/alpine-base:3.23 AS op-deployer-target
+FROM $ALPINE_TARGET_BASE_IMAGE AS op-deployer-target
 USER 0
 COPY --from=builder_foundry /usr/local/bin/forge /usr/local/bin/anvil /usr/local/bin/
 COPY --from=op-deployer-builder /app/op-deployer/bin/op-deployer /usr/local/bin/
