@@ -10,6 +10,7 @@ import (
 	"github.com/urfave/cli/v2"
 
 	opnodeflags "github.com/ethereum-optimism/optimism/op-node/flags"
+	"github.com/ethereum-optimism/optimism/op-service/cliapp"
 )
 
 func newTestContext(t *testing.T, flags []cli.Flag, args []string) *cli.Context {
@@ -127,7 +128,7 @@ func TestFullDynamicFlags_ClonesAllFlagsForChainsAndGlobal(t *testing.T) {
 func TestVirtualCLI_Precedence_String(t *testing.T) {
 	flags := []cli.Flag{
 		&cli.StringFlag{Name: VNFlagGlobalPrefix + "color", Value: "blue"},
-		&cli.StringFlag{Name: "vn.1.color"}, // no default
+		&cli.StringFlag{Name: "vn.1.color", Value: "blue"},
 	}
 
 	// only defaults
@@ -159,6 +160,27 @@ func TestVirtualCLI_Precedence_String(t *testing.T) {
 	if got := v.String("color"); got != "orange" {
 		t.Fatalf("override precedence failed: got %q want %q", got, "orange")
 	}
+}
+
+func TestVirtualCLI_ExplicitEmptyString(t *testing.T) {
+	flags := []cli.Flag{
+		&cli.StringFlag{Name: "vn.all.color"},
+		&cli.StringFlag{Name: "vn.1.color"},
+	}
+	ctx := newTestContext(t, flags, []string{"--vn.all.color=green", "--vn.1.color="})
+	require.Empty(t, NewVirtualCLI(ctx, 1).String("color"))
+}
+
+func TestVirtualCLI_Precedence_SyncMode(t *testing.T) {
+	// Clone the generic flag values independently, as op-supernode does at startup.
+	flags := cliapp.ProtectFlags(FullDynamicFlags([]uint64{1, 2}))
+	ctx := newTestContext(t, flags, []string{
+		"--vn.all.syncmode=execution-layer",
+		"--vn.2.syncmode=consensus-layer",
+	})
+
+	require.Equal(t, "execution-layer", NewVirtualCLI(ctx, 1).String(opnodeflags.SyncModeFlag.Name))
+	require.Equal(t, "consensus-layer", NewVirtualCLI(ctx, 2).String(opnodeflags.SyncModeFlag.Name))
 }
 
 func TestVirtualCLI_Precedence_Bool(t *testing.T) {
