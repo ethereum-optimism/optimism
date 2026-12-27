@@ -249,6 +249,46 @@ func TestLargePreimageUploader_UploadPreimage_EdgeCases(t *testing.T) {
 		require.Equal(t, data.GetPreimageWithoutSize(), contract.addData, "Did not upload correct data")
 		require.Equal(t, 2, contract.addCalls, "Should not need additional transactions")
 	})
+
+	// Data that ends with a full chunk. The padding then goes in a separate finalizing call.
+	alignedInput := make([]byte, 2*MaxChunkSize)
+	for i := range alignedInput {
+		alignedInput[i] = byte(i)
+	}
+
+	t.Run("StoragePartAtEndOfChunkAlignedData", func(t *testing.T) {
+		// Offsets include the 8 byte length prefix, so the 32 bytes to store stop one byte short of the end
+		// of the data at -25 and start at its last byte at 7.
+		for offsetFromEnd := -25; offsetFromEnd <= 7; offsetFromEnd++ {
+			t.Run(fmt.Sprintf("offsetFromEnd=%d", offsetFromEnd), func(t *testing.T) {
+				oracle, _, _, contract := newTestLargePreimageUploader(t)
+				data := makePreimageData(alignedInput, uint32(len(alignedInput)+offsetFromEnd))
+				err := oracle.UploadPreimage(context.Background(), 0, data)
+				require.ErrorIs(t, err, ErrChallengePeriodNotOver, "Data uploaded but can't squeeze yet")
+				require.Equal(t, alignedInput, contract.addData, "Did not upload correct data")
+				require.Equal(t, 3, contract.addCalls, "Should not need additional transactions")
+			})
+		}
+	})
+
+	t.Run("ResumeWithStoragePartAtEndOfChunkAlignedData", func(t *testing.T) {
+		oracle, _, _, contract := newTestLargePreimageUploader(t)
+		data := makePreimageData(alignedInput, uint32(len(alignedInput)-24))
+		uuid := NewUUID(oracle.txSender.From(), data)
+		_, err := contract.InitLargePreimage(uuid, data.OracleOffset, uint32(len(alignedInput)))
+		require.NoError(t, err)
+		// Add only the first chunk
+		call, err := matrix.NewStateMatrix().AbsorbUpTo(bytes.NewReader(alignedInput), MaxChunkSize)
+		require.NoError(t, err)
+		_, err = contract.AddLeaves(uuid, big.NewInt(0), call.Input, call.Commitments, call.Finalize)
+		require.NoError(t, err)
+
+		// Then start the upload process again
+		err = oracle.UploadPreimage(context.Background(), 0, data)
+		require.ErrorIs(t, err, ErrChallengePeriodNotOver, "Data uploaded but can't squeeze yet")
+		require.Equal(t, alignedInput, contract.addData, "Did not upload correct data")
+		require.Equal(t, 3, contract.addCalls, "Should not need additional transactions")
+	})
 }
 
 func mockPreimageOracleData() *types.PreimageOracleData {

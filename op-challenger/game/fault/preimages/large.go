@@ -121,8 +121,9 @@ func (p *LargePreimageUploader) splitCalls(data *types.PreimageOracleData, alrea
 		// Check if the start of the preimage to store is part of the next chunk
 		if offset >= ingestedBytes && offset < ingestedBytes+maxChunkSize {
 			// Check if the 32 bytes being store will extend past the end of the chunk
-			// and that this won't be the last chunk
-			if offset+32 >= ingestedBytes+maxChunkSize && ingestedBytes+maxChunkSize < len(data.GetPreimageWithSize()) {
+			// and that this chunk won't be finalizing. A full chunk never is, even if the data ends with it,
+			// because the padding then goes in a separate finalizing call.
+			if offset+32 >= ingestedBytes+maxChunkSize && ingestedBytes+maxChunkSize <= len(data.GetPreimageWithSize()) {
 				// If so, drop the last block from the chunk
 				// It will be sent as part of the next chunk along with the tail end of the data to store
 				maxChunkSize -= keccakTypes.BlockSize
