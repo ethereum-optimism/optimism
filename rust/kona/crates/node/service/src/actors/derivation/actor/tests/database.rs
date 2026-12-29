@@ -23,14 +23,14 @@ mock! {
 
 fn actor_with_database(
     database: Option<Arc<dyn SafeDb>>,
-) -> DerivationActor<MockDerivationEngineClient, StubPipeline> {
+) -> DerivationActor<MockDerivationEngineClient, StubPipeline, TestChainProvider> {
     actor_with_database_at_genesis(database, l2_block(0).block_info.id())
 }
 
 fn actor_with_database_at_genesis(
     database: Option<Arc<dyn SafeDb>>,
     genesis: BlockNumHash,
-) -> DerivationActor<MockDerivationEngineClient, StubPipeline> {
+) -> DerivationActor<MockDerivationEngineClient, StubPipeline, TestChainProvider> {
     let (_request_sender, request_receiver) = mpsc::channel(1);
     let mut rollup_config = RollupConfig::default();
     rollup_config.genesis.l2 = genesis;
@@ -43,6 +43,7 @@ fn actor_with_database_at_genesis(
             rollup_config: Arc::new(rollup_config),
             step_result: StepResult::StepFailed(PipelineError::Eof.temp()),
         },
+        canonical_l1(),
         database,
         l1_block_zero(),
         watch::channel(None).0,
@@ -70,7 +71,8 @@ fn a_confirmed_block_is_written_directly_to_its_derivation_source() {
 
     actor.settle_derived_attributes(l2_block(DERIVED_HEAD)).unwrap();
 
-    assert_eq!(actor.finalizer.try_finalize_next(l1_block(DERIVED_FROM_L1)), Some(DERIVED_HEAD));
+    actor.finalizer.observe_finalized_l1(l1_block(DERIVED_FROM_L1));
+    assert_eq!(actor.finalizer.next_candidate().unwrap().l2_block_number, DERIVED_HEAD);
 }
 
 #[test]
@@ -87,7 +89,8 @@ fn a_failed_write_is_returned_without_retry_or_finalization() {
     let result = actor.settle_derived_attributes(l2_block(DERIVED_HEAD));
 
     assert!(matches!(result, Err(DerivationError::SafeDbError(SafeDbError::InvalidEntry))));
-    assert!(actor.finalizer.try_finalize_next(l1_block(DERIVED_FROM_L1)).is_none());
+    actor.finalizer.observe_finalized_l1(l1_block(DERIVED_FROM_L1));
+    assert!(actor.finalizer.next_candidate().is_none());
 }
 
 #[rstest]
@@ -165,7 +168,8 @@ fn an_absent_database_skips_writes_and_truncation() {
     actor.settle_derived_attributes(l2_block(DERIVED_HEAD)).unwrap();
     actor.truncate_safe_db(l2_block(RESUME_HEAD), "engine reset").unwrap();
 
-    assert_eq!(actor.finalizer.try_finalize_next(l1_block(DERIVED_FROM_L1)), Some(DERIVED_HEAD));
+    actor.finalizer.observe_finalized_l1(l1_block(DERIVED_FROM_L1));
+    assert_eq!(actor.finalizer.next_candidate().unwrap().l2_block_number, DERIVED_HEAD);
 }
 
 #[rstest]

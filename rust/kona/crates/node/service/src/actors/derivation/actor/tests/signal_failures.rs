@@ -30,5 +30,6 @@ async fn critical_pipeline_reset_failure_cannot_resume_queued_attributes() {
     assert_eq!(node.actor.pipeline.attributes.len(), 1);
     assert!(node.actor.attributes_awaiting_confirmation.is_none());
     assert!(matches!(node.db.last_entry(), Err(SafeDbError::NotFound)));
-    assert!(node.actor.finalizer.try_finalize_next(l1_block(DERIVED_FROM_L1)).is_none());
+    node.actor.finalizer.observe_finalized_l1(l1_block(DERIVED_FROM_L1));
+    assert!(node.actor.finalizer.next_candidate().is_none());
 }
