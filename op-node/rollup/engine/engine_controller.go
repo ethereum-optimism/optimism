@@ -175,6 +175,10 @@ type EngineController struct {
 	// See unsafeDenyGatingActive.
 	unsafeDenyGated bool
 
+	// Engine finalized head fetched at initial EL-sync startup, used by
+	// unsafeDenyGatingActive until the controller loads its own finalized head.
+	elInitialFinalized eth.L2BlockRef
+
 	// crossSafeCache holds the last canonical cross-safe head; consulted by
 	// crossSafeFallback when the verifier is unavailable or returns a reorg
 	// signal, so a transient outage doesn't drop cross-safe to FinalizedHead.
@@ -748,7 +752,8 @@ func (e *EngineController) InsertUnsafePayload(ctx context.Context, envelope *et
 // unsafeDenyGatingActive reports whether unsafe-payload ingestion is blocked
 // by the SuperAuthority deny list: from the moment a block is denied until the
 // finalized head passes the highest denied height, so unsafe sync cannot
-// re-adopt the invalidated branch.
+// re-adopt the invalidated branch. Before localFinalizedHead is loaded, it
+// falls back to elInitialFinalized fetched at EL-sync startup.
 //
 // Both ingestion paths consult it. AddUnsafePayload keeps new arrivals out of
 // the queue; insertUnsafePayload guards the ELSync direct-insert path and the
@@ -768,7 +773,12 @@ func (e *EngineController) unsafeDenyGatingActive() bool {
 		e.log.Error("Failed to read max denied height, allowing unsafe ingestion", "err", err)
 		return false
 	}
-	finalized := e.FinalizedHead()
+	var finalized eth.L2BlockRef
+	if e.localFinalizedHead == (eth.L2BlockRef{}) && e.elInitialFinalized != (eth.L2BlockRef{}) {
+		finalized = e.elInitialFinalized
+	} else {
+		finalized = e.FinalizedHead()
+	}
 	active := ok && maxDenied > finalized.Number
 	if active != e.unsafeDenyGated {
 		e.unsafeDenyGated = active
@@ -787,18 +797,21 @@ func (e *EngineController) insertUnsafePayload(ctx context.Context, envelope *et
 	// Check if there is a finalized head once when doing EL sync. If so, transition to CL sync
 	if e.syncStatus == syncStatusWillStartEL {
 		b, err := e.engine.L2BlockRefByLabel(ctx, eth.Finalized)
-		rollupGenesisIsFinalized := b.Hash == e.rollupCfg.Genesis.L2.Hash
-		if errors.Is(err, ethereum.NotFound) || rollupGenesisIsFinalized || e.syncCfg.SupportsPostFinalizationELSync {
-			e.syncStatus = syncStatusStartedEL
-			e.log.Info("Starting EL sync")
-			e.elStart = e.clock.Now()
-		} else if err == nil {
+		if err != nil && !errors.Is(err, ethereum.NotFound) && (!e.syncCfg.SupportsPostFinalizationELSync || e.superAuthority != nil) {
+			return derive.NewTemporaryError(fmt.Errorf("failed to fetch finalized head: %w", err))
+		}
+		if err == nil && e.localFinalizedHead == (eth.L2BlockRef{}) {
+			e.elInitialFinalized = b
+		}
+		rollupGenesisIsFinalized := err == nil && b.Hash == e.rollupCfg.Genesis.L2.Hash
+		if err == nil && !rollupGenesisIsFinalized && (!e.syncCfg.SupportsPostFinalizationELSync || e.unsafeDenyGatingActive()) {
 			e.syncStatus = syncStatusFinishedEL
 			e.log.Info("Skipping EL sync and going straight to CL sync because there is a finalized block", "id", b.ID())
 			return nil
-		} else {
-			return derive.NewTemporaryError(fmt.Errorf("failed to fetch finalized head: %w", err))
 		}
+		e.syncStatus = syncStatusStartedEL
+		e.log.Info("Starting EL sync")
+		e.elStart = e.clock.Now()
 	}
 	// See unsafeDenyGatingActive: no unsafe ingestion during invalidation recovery.
 	if e.unsafeDenyGatingActive() {
