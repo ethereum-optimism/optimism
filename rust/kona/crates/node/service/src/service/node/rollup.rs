@@ -119,7 +119,7 @@ enum ConfiguredDerivationActor {
     Delegate(
         Box<DelegateDerivationActor<QueuedDerivationEngineClient, HttpClient, AlloyChainProvider>>,
     ),
-    Normal(Box<DerivationActor<QueuedDerivationEngineClient, OnlinePipeline>>),
+    Normal(Box<DerivationActor<QueuedDerivationEngineClient, OnlinePipeline, AlloyChainProvider>>),
 }
 
 #[async_trait::async_trait]
@@ -127,7 +127,7 @@ impl NodeActor for ConfiguredDerivationActor
 where
     DelegateDerivationActor<QueuedDerivationEngineClient, HttpClient, AlloyChainProvider>:
         NodeActor<Error = DerivationError>,
-    DerivationActor<QueuedDerivationEngineClient, OnlinePipeline>:
+    DerivationActor<QueuedDerivationEngineClient, OnlinePipeline, AlloyChainProvider>:
         NodeActor<Error = DerivationError>,
 {
     type Error = DerivationError;
@@ -283,10 +283,12 @@ impl RollupNode {
                 .map_err(|error| format!("Failed to initialize L1 blob provider: {error}"))?;
             let l1_block_zero = self.l1_block_zero().await?;
             Ok(ConfiguredDerivationActor::Normal(Box::new(
-                DerivationActor::<_, OnlinePipeline>::new(
+                DerivationActor::<_, OnlinePipeline, _>::new(
                     QueuedDerivationEngineClient { engine_actor_request_tx },
                     derivation_actor_request_rx,
                     pipeline,
+                    // Without a confirmation depth: finalized L1 blocks must be served.
+                    self.l1_config.provider.clone(),
                     self.safe_db.clone(),
                     l1_block_zero,
                     derivation_origin_tx,

@@ -8,7 +8,7 @@ use alloy_primitives::B256;
 use async_trait::async_trait;
 use kona_derive::{
     ActivationSignal, Pipeline, PipelineError, PipelineErrorKind, PipelineResult, ResetError,
-    Signal, SignalReceiver, StepResult,
+    Signal, SignalReceiver, StepResult, test_utils::TestChainProvider,
 };
 use kona_engine::FinalizeBlockId;
 use kona_genesis::{HardForkConfig, RollupConfig, SystemConfig};
@@ -37,6 +37,7 @@ async fn reset_adopts_safe_head_and_resumes_atomically(#[case] previous_head: u6
             step_result: StepResult::StepFailed(PipelineError::Eof.temp()),
             signal_error: None,
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         watch::channel(None).0,
@@ -206,6 +207,7 @@ async fn test_pipeline_reset_always_resets_engine(#[case] lagoon_time: Option<u6
                 ResetError::ReorgDetected(B256::ZERO, B256::repeat_byte(1)).reset(),
             ),
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         derivation_origin_tx,
@@ -249,6 +251,7 @@ async fn test_origin_is_published(#[case] step_result: StepResult) {
             step_result,
             signal_error: None,
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         derivation_origin_tx,
@@ -295,6 +298,7 @@ async fn test_non_reset_signal_does_not_publish_uninitialized_origin(#[case] sig
             step_result: StepResult::AdvancedOrigin,
             signal_error: None,
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         derivation_origin_tx,
@@ -320,6 +324,7 @@ async fn critical_reset_failure_stops_actor_with_origin_unpublished() {
             signal_error: None,
             step_result: StepResult::AdvancedOrigin,
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         derivation_origin_tx,
@@ -366,6 +371,7 @@ async fn failed_non_reset_signal_keeps_actor_running(#[case] signal: Signal) {
             signal_error: Some(l2_provider_error().temp()),
             step_result: StepResult::AdvancedOrigin,
         },
+        canonical_l1(),
         None,
         l1_block(0).id(),
         derivation_origin_tx,
@@ -465,6 +471,28 @@ fn l1_block(number: u64) -> BlockInfo {
     BlockInfo { hash: B256::with_last_byte(number as u8), number, ..Default::default() }
 }
 
+/// An L1 provider on the chain of [`l1_block`], up to two blocks past [`DERIVED_FROM_L1`].
+fn canonical_l1() -> TestChainProvider {
+    l1_with(|_| true)
+}
+
+/// [`canonical_l1`] without the blocks that `is_served` rejects.
+fn l1_with(is_served: impl Fn(u64) -> bool) -> TestChainProvider {
+    let blocks = (0..=DERIVED_FROM_L1 + 2)
+        .filter(|&number| is_served(number))
+        .map(|number| (number, l1_block(number)))
+        .collect();
+    TestChainProvider { blocks, ..Default::default() }
+}
+
+/// [`canonical_l1`] with a block of another fork at height `number`.
+fn l1_forked_at(number: u64) -> TestChainProvider {
+    let mut provider = l1_with(|served| served != number);
+    let fork = BlockInfo { hash: B256::repeat_byte(0xff), ..l1_block(number) };
+    provider.insert_block(number, fork);
+    provider
+}
+
 fn l2_block(number: u64) -> L2BlockInfo {
     L2BlockInfo {
         block_info: BlockInfo {
@@ -499,7 +527,7 @@ fn engine_client_accepting_attributes() -> MockDerivationEngineClient {
 }
 
 struct RecordingActor {
-    actor: DerivationActor<MockDerivationEngineClient, QueuedPipeline>,
+    actor: DerivationActor<MockDerivationEngineClient, QueuedPipeline, TestChainProvider>,
     db: Arc<SafeDatabase>,
     request_tx: mpsc::Sender<DerivationActorRequest>,
     _dir: TempDir,
@@ -522,6 +550,7 @@ impl RecordingActor {
             engine_client,
             request_rx,
             pipeline,
+            canonical_l1(),
             Some(db.clone()),
             l1_block(0).id(),
             watch::channel(None).0,
@@ -550,6 +579,11 @@ impl RecordingActor {
 
     async fn signal(&mut self, signal: Signal) {
         self.handle(DerivationActorRequest::ProcessEngineSignalRequest(Box::new(signal))).await;
+    }
+
+    async fn update_l1_head(&mut self, number: u64) {
+        self.handle(DerivationActorRequest::ProcessL1HeadUpdateRequest(Box::new(l1_block(number))))
+            .await;
     }
 
     async fn finalize_l1(&mut self, number: u64) {
@@ -741,6 +775,102 @@ async fn an_l1_head_update_does_not_finalize_while_attributes_await_confirmation
         node.actor.derivation_state_machine.current_state(),
         DerivationState::AwaitingSafeHeadConfirmation
     );
+}
+
+/// An engine client that expects `resets` reset requests and one finalization, of [`DERIVED_HEAD`].
+fn engine_client_finalizing_once(resets: usize) -> MockDerivationEngineClient {
+    let mut engine_client = engine_client_accepting_attributes();
+    engine_client.expect_reset_engine_forkchoice().times(resets).returning(|| Ok(()));
+    engine_client
+        .expect_send_finalized_l2_block()
+        .withf(|block| matches!(block, FinalizeBlockId::ByNumber(DERIVED_HEAD)))
+        .times(1)
+        .returning(|_| Ok(()));
+    engine_client
+}
+
+/// A block derived from an L1 block that is not canonical is not finalized, although L1 finality
+/// passed its height. One reset is requested, and the block is finalized once the pipeline was
+/// reset and derived it from the canonical chain.
+#[tokio::test]
+async fn a_block_derived_from_a_non_canonical_l1_block_resets_instead_of_finalizing() {
+    let mut node = RecordingActor::new(engine_client_finalizing_once(1));
+    node.derive_and_confirm_one_block().await;
+    node.actor.l1_provider = l1_forked_at(DERIVED_FROM_L1);
+
+    node.finalize_l1(DERIVED_FROM_L1 + 1).await;
+    assert!(node.actor.is_awaiting_reset());
+    node.update_l1_head(DERIVED_FROM_L1 + 2).await;
+    node.finalize_l1(DERIVED_FROM_L1 + 2).await;
+    assert!(node.actor.finalizer.next_candidate().is_some(), "the block must not be finalized");
+
+    node.actor.l1_provider = canonical_l1();
+    node.reset_to_resume_head().await;
+    node.confirm_safe_head(DERIVED_HEAD).await;
+    node.update_l1_head(DERIVED_FROM_L1 + 2).await;
+    assert!(node.actor.finalizer.next_candidate().is_none());
+}
+
+/// A finalized L1 block that is not canonical finalizes nothing and requests one reset. It is not
+/// used again after the reset: the block derived again waits for the next finalized L1 block.
+#[tokio::test]
+async fn a_non_canonical_finalized_l1_block_resets_instead_of_finalizing() {
+    let mut node = RecordingActor::new(engine_client_finalizing_once(1));
+    node.derive_and_confirm_one_block().await;
+    node.actor.l1_provider = l1_forked_at(DERIVED_FROM_L1 + 1);
+
+    node.finalize_l1(DERIVED_FROM_L1 + 1).await;
+    assert!(node.actor.is_awaiting_reset());
+
+    node.reset_to_resume_head().await;
+    node.confirm_safe_head(DERIVED_HEAD).await;
+    node.update_l1_head(DERIVED_FROM_L1 + 2).await;
+    assert!(!node.actor.is_awaiting_reset());
+
+    node.finalize_l1(DERIVED_FROM_L1 + 2).await;
+    assert!(node.actor.finalizer.next_candidate().is_none());
+}
+
+/// A mismatch found while derivation is idle on an L1 head update holds derivation for the reset.
+#[tokio::test]
+async fn a_mismatch_on_an_l1_head_update_holds_derivation_for_the_reset() {
+    let mut engine_client = engine_client_accepting_attributes();
+    engine_client.expect_reset_engine_forkchoice().times(1).returning(|| Ok(()));
+    engine_client.expect_send_finalized_l2_block().times(0);
+    let mut node = RecordingActor::new(engine_client);
+    node.complete_el_sync_at(RESUME_HEAD).await;
+    node.finalize_l1(DERIVED_FROM_L1).await;
+    node.confirm_safe_head(DERIVED_HEAD).await;
+    node.actor.l1_provider = l1_forked_at(DERIVED_FROM_L1);
+
+    for l1_head in [DERIVED_FROM_L1 + 1, DERIVED_FROM_L1 + 2] {
+        node.update_l1_head(l1_head).await;
+        assert!(node.actor.is_awaiting_reset());
+        assert_eq!(
+            node.actor.derivation_state_machine.current_state(),
+            DerivationState::AwaitingL1Data
+        );
+    }
+}
+
+/// A failed lookup of either L1 block neither finalizes nor resets, and the next L1 head update
+/// tries again.
+#[rstest]
+#[case::finalized_l1_block(DERIVED_FROM_L1 + 1)]
+#[case::l1_block_derived_from(DERIVED_FROM_L1)]
+#[tokio::test]
+async fn a_failed_l1_lookup_is_retried_on_the_next_l1_head(#[case] unavailable: u64) {
+    let mut node = RecordingActor::new(engine_client_finalizing_once(0));
+    node.derive_and_confirm_one_block().await;
+    node.actor.l1_provider = l1_with(|number| number != unavailable);
+
+    node.finalize_l1(DERIVED_FROM_L1 + 1).await;
+    assert!(!node.actor.is_awaiting_reset());
+    assert!(node.actor.finalizer.next_candidate().is_some());
+
+    node.actor.l1_provider = canonical_l1();
+    node.update_l1_head(DERIVED_FROM_L1 + 2).await;
+    assert!(node.actor.finalizer.next_candidate().is_none());
 }
 
 mod database;

@@ -8,8 +8,8 @@ use crate::{
 use alloy_eips::BlockNumHash;
 use async_trait::async_trait;
 use kona_derive::{
-    ActivationSignal, Pipeline, PipelineError, PipelineErrorKind, ResetError, ResetSignal, Signal,
-    SignalReceiver, StepResult,
+    ActivationSignal, ChainProvider, Pipeline, PipelineError, PipelineErrorKind, ResetError,
+    ResetSignal, Signal, SignalReceiver, StepResult,
 };
 use kona_engine::FinalizeBlockId;
 use kona_protocol::{BlockInfo, L2BlockInfo, OpAttributesWithParent};
@@ -27,10 +27,11 @@ use tokio::{
 /// derivation pipeline forward to produce new payload attributes. The actor then sends the payload
 /// to the [`NodeActor`] responsible for the execution sub-routine.
 #[derive(Debug)]
-pub struct DerivationActor<DerivationEngineClient_, PipelineSignalReceiver>
+pub struct DerivationActor<DerivationEngineClient_, PipelineSignalReceiver, L1Provider>
 where
     DerivationEngineClient_: DerivationEngineClient,
     PipelineSignalReceiver: Pipeline + SignalReceiver,
+    L1Provider: ChainProvider,
 {
     /// The channel on which all inbound requests are received by the [`DerivationActor`].
     inbound_request_rx: mpsc::Receiver<DerivationActorRequest>,
@@ -45,6 +46,8 @@ where
     pub(super) derivation_state_machine: DerivationStateMachine,
     /// The [`L2Finalizer`] tracks derived L2 blocks awaiting finalization.
     pub(crate) finalizer: L2Finalizer,
+    /// L1 provider to check that L1 blocks are canonical before an L2 block is finalized.
+    pub(super) l1_provider: L1Provider,
     /// Records the safe head reached as of each locally derived L1 block.
     safe_db: Option<Arc<dyn SafeDb>>,
     /// Genesis is safe from L1 block zero, even when the configured L1 genesis is later.
@@ -58,7 +61,8 @@ where
 /// A pipeline reset that has not yet succeeded.
 #[derive(Debug)]
 enum PendingReset {
-    /// The reset head was reorged out of the L2 chain, so the engine was asked for a fresh one.
+    /// The engine was asked for a reset head: the last one was reorged out of the L2 chain, or an
+    /// L1 block that finalization depends on is not canonical.
     AwaitingFreshHead,
     /// The reset signal failed temporarily and is retried with backoff.
     Retry(ScheduledRetry),
@@ -96,17 +100,19 @@ impl ScheduledRetry {
     }
 }
 
-impl<DerivationEngineClient_, PipelineSignalReceiver>
-    DerivationActor<DerivationEngineClient_, PipelineSignalReceiver>
+impl<DerivationEngineClient_, PipelineSignalReceiver, L1Provider>
+    DerivationActor<DerivationEngineClient_, PipelineSignalReceiver, L1Provider>
 where
     DerivationEngineClient_: DerivationEngineClient,
     PipelineSignalReceiver: Pipeline + SignalReceiver,
+    L1Provider: ChainProvider + Send,
 {
     /// Creates a new instance of the [`DerivationActor`].
     pub fn new(
         engine_client: DerivationEngineClient_,
         inbound_request_rx: mpsc::Receiver<DerivationActorRequest>,
         pipeline: PipelineSignalReceiver,
+        l1_provider: L1Provider,
         safe_db: Option<Arc<dyn SafeDb>>,
         l1_block_zero: BlockNumHash,
         derivation_origin_tx: watch::Sender<Option<BlockInfo>>,
@@ -118,6 +124,7 @@ where
             engine_client,
             derivation_state_machine: DerivationStateMachine::default(),
             finalizer: L2Finalizer::default(),
+            l1_provider,
             safe_db,
             l1_block_zero,
             attributes_awaiting_confirmation: None,
@@ -213,6 +220,13 @@ where
             ?reset,
             "Pipeline reset head is no longer canonical; requesting a fresh engine reset"
         );
+        self.request_engine_reset().await
+    }
+
+    /// Asks the engine for a reset head, and holds derivation until the pipeline was reset to it.
+    async fn request_engine_reset(&mut self) -> Result<(), DerivationError> {
+        // Like op-node, report no origin until the reset sets a new one.
+        self.derivation_origin_tx.send_replace(None);
         self.pending_reset = Some(PendingReset::AwaitingFreshHead);
         metrics::gauge!(Metrics::DERIVATION_PENDING_RESET_ATTEMPTS).set(0.0);
         self.engine_client.reset_engine_forkchoice().await.map_err(|e| {
@@ -343,11 +357,8 @@ where
                 Signal::FlushChannel => self.forward_non_reset_signal(*signal).await,
             },
             DerivationActorRequest::ProcessFinalizedL1Block(finalized_l1_block) => {
-                // Attempt to finalize the block. If successful, notify engine.
-                if let Some(l2_block_number) = self.finalizer.try_finalize_next(*finalized_l1_block)
-                {
-                    self.finalize_l2_block_by_number(l2_block_number).await?;
-                }
+                self.finalizer.observe_finalized_l1(*finalized_l1_block);
+                self.try_finalize().await?;
             }
             DerivationActorRequest::ProcessL1HeadUpdateRequest(l1_head) => {
                 info!(target: "derivation", l1_head = ?*l1_head, "Processing l1 head update");
@@ -359,10 +370,8 @@ where
                 // every L1 head while derivation is idle, unlike op-node, which retries at most
                 // once per 64 L1 blocks of progress. Outside `Deriving` the queue can still hold
                 // blocks from before an engine reset that this actor has not been signaled yet.
-                if self.derivation_state_machine.current_state() == DerivationState::Deriving &&
-                    let Some(l2_block_number) = self.finalizer.try_finalize_against_known_l1()
-                {
-                    self.finalize_l2_block_by_number(l2_block_number).await?;
+                if self.derivation_state_machine.current_state() == DerivationState::Deriving {
+                    self.try_finalize().await?;
                 }
 
                 self.attempt_derivation().await?;
@@ -468,6 +477,51 @@ where
         Ok(())
     }
 
+    /// Finalizes the highest derived L2 block whose L1 inputs are finalized, if there is one.
+    ///
+    /// The [`L2Finalizer`] compares L1 block numbers only, so the finalized L1 block and the L1
+    /// block that the L2 block was derived from are first checked against the canonical L1 chain.
+    /// Like op-node, a mismatch resets the engine and the pipeline instead, and a failed lookup
+    /// does neither: the L2 block stays queued, and the next L1 head or finalized L1 block tries
+    /// again.
+    async fn try_finalize(&mut self) -> Result<(), DerivationError> {
+        let Some(candidate) = self.finalizer.next_candidate() else {
+            return Ok(());
+        };
+        for expected in [candidate.finalized_l1, candidate.derived_from] {
+            let canonical = match self.l1_provider.block_info_by_number(expected.number).await {
+                Ok(block) => block.id(),
+                Err(error) => {
+                    warn!(target: "derivation", %error, l1_block = expected.number, "Failed to check that an L1 block is canonical; retrying finalization later");
+                    return Ok(());
+                }
+            };
+            if canonical == expected {
+                continue;
+            }
+            // The pending reset clears the queue.
+            if self.is_awaiting_reset() {
+                return Ok(());
+            }
+            warn!(target: "derivation", ?expected, ?canonical, ?candidate, "L1 block that finalization depends on is not canonical; requesting an engine reset");
+            if expected == candidate.finalized_l1 {
+                // The queue is derived again after the reset. Checking it against the same L1 block
+                // would reset again on every L1 head until L1 finality moves.
+                self.finalizer.forget_finalized_l1();
+            }
+            return self.request_engine_reset().await;
+        }
+        self.finalize_l2_block_by_number(candidate.l2_block_number).await?;
+        self.finalizer.remove_finalized(&candidate);
+        Ok(())
+    }
+
+    /// Whether a reset was requested, by this actor or the pipeline, and has not yet succeeded.
+    pub(super) fn is_awaiting_reset(&self) -> bool {
+        self.pending_reset.is_some() ||
+            self.derivation_state_machine.current_state() == DerivationState::AwaitingSignal
+    }
+
     /// Asks the engine to finalize the L2 block at `l2_block_number`, the highest derived block
     /// whose L1 inputs are finalized.
     async fn finalize_l2_block_by_number(
@@ -536,11 +590,12 @@ fn attributes_produce(attributes: &OpAttributesWithParent, safe_head: &L2BlockIn
 }
 
 #[async_trait]
-impl<DerivationEngineClient_, PipelineSignalReceiver> NodeActor
-    for DerivationActor<DerivationEngineClient_, PipelineSignalReceiver>
+impl<DerivationEngineClient_, PipelineSignalReceiver, L1Provider> NodeActor
+    for DerivationActor<DerivationEngineClient_, PipelineSignalReceiver, L1Provider>
 where
     DerivationEngineClient_: DerivationEngineClient + 'static,
     PipelineSignalReceiver: Pipeline + SignalReceiver + Send + Sync + 'static,
+    L1Provider: ChainProvider + Send + Sync + 'static,
 {
     type Error = DerivationError;
 
