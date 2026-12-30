@@ -164,9 +164,10 @@ type Interop struct {
 	activationTimestamp uint64 // immutable protocol activation timestamp
 	dependencySet       depset.DependencySet
 
-	// verificationStartTimestamp is the first L2 timestamp the main loop
-	// attempts to verify. Set exactly once during tryInitFromVerifiedDB
-	// (resume path) or by advanceColdStartInit, then immutable.
+	// verificationStartTimestamp is the earliest timestamp the verifier covers
+	// when verifiedDB is empty (used as the fallback by firstVerifiableTimestamp).
+	// Set exactly once during tryInitFromVerifiedDB (resume path) or by
+	// advanceColdStartInit, then immutable.
 	verificationStartTimestamp uint64
 
 	// initialized is set true once verificationStartTimestamp has been
@@ -345,13 +346,15 @@ func (i *Interop) Start(ctx context.Context) error {
 // Wall-clock time is not consulted: chain derivation progress is the only
 // authoritative signal for "where we are" relative to activation.
 func (i *Interop) tryInitFromVerifiedDB() {
-	if lastTS, ok := i.verifiedDB.LastTimestamp(); ok {
-		i.verificationStartTimestamp = lastTS + 1
+	if firstTS, ok := i.verifiedDB.FirstTimestamp(); ok {
+		i.verificationStartTimestamp = firstTS
 		i.initialized.Store(true)
 		i.backfillCompleted.Store(true) // resume skips backfill
 		i.metrics.InteropActivityState.Set(InteropStateRunning)
+		lastTS, _ := i.verifiedDB.LastTimestamp()
 		i.log.Info("interop resuming from verifiedDB",
-			"verificationStartTimestamp", i.verificationStartTimestamp,
+			"firstTimestamp", firstTS,
+			"resumeTimestamp", lastTS+1,
 			"activationTimestamp", i.activationTimestamp)
 		return
 	}
