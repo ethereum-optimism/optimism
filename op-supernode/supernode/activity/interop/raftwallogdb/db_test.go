@@ -2,10 +2,12 @@ package raftwallogdb
 
 import (
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/hashicorp/raft"
+	wal "github.com/hashicorp/raft-wal"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum-optimism/optimism/op-service/eth"
@@ -778,4 +780,92 @@ func requireReadsMarkDatabaseFailure(t *testing.T, db *DB) {
 
 	err = db.Rewind(blockID(1, 0x01))
 	require.ErrorIs(t, err, interop.ErrDatabaseFailure, "Rewind")
+}
+
+type failingWALCodec struct {
+	wal.BinaryCodec
+	failErr error
+}
+
+func (c *failingWALCodec) ID() uint64 { return wal.FirstExternalCodecID }
+
+func (c *failingWALCodec) Encode(l *raft.Log, w io.Writer) error {
+	if c.failErr != nil {
+		return c.failErr
+	}
+	return c.BinaryCodec.Encode(l, w)
+}
+
+func tempDBWithCodec(t *testing.T, codec wal.Codec) *DB {
+	t.Helper()
+	dir := t.TempDir()
+	w, err := wal.Open(dir, wal.WithCodec(codec))
+	require.NoError(t, err)
+	cache, err := openContainsCache(dir, testLogger(t))
+	require.NoError(t, err)
+	db := &DB{w: w, containsCache: cache, chainID: eth.ChainIDFromUInt64(10)}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestSealBlock_StoreFailureClearsPendingLogs(t *testing.T) {
+	t.Run("SubsequentBlockRetry", func(t *testing.T) {
+		codec := &failingWALCodec{}
+		db := tempDBWithCodec(t, codec)
+		parent := blockID(0, 0xA0)
+		require.NoError(t, db.SealBlock(common.Hash{}, parent, 100))
+
+		em := &messages.ExecutingMessage{
+			ChainID:   eth.ChainIDFromUInt64(20),
+			BlockNum:  1,
+			LogIdx:    1,
+			Timestamp: 200,
+			Checksum:  messages.MessageChecksum(hash(0xEE)),
+		}
+		require.NoError(t, db.AddLog(hash(0x01), parent, 0, nil))
+		require.NoError(t, db.AddLog(hash(0x02), parent, 1, em))
+
+		writeErr := errors.New("wal write failed")
+		codec.failErr = writeErr
+		blk1 := blockID(1, 0x11)
+		require.ErrorIs(t, db.SealBlock(parent.Hash, blk1, 200), writeErr)
+
+		latest, ok := db.LatestSealedBlock()
+		require.True(t, ok)
+		require.Equal(t, parent, latest)
+
+		codec.failErr = nil
+		require.NoError(t, db.AddLog(hash(0x01), parent, 0, nil))
+		require.NoError(t, db.AddLog(hash(0x02), parent, 1, em))
+		require.NoError(t, db.SealBlock(parent.Hash, blk1, 200))
+
+		ref, count, msgs, err := db.OpenBlock(1)
+		require.NoError(t, err)
+		require.Equal(t, blk1.Hash, ref.Hash)
+		require.Equal(t, uint32(2), count)
+		require.Equal(t, map[uint32]*messages.ExecutingMessage{1: em}, msgs)
+	})
+
+	t.Run("FirstBlockRetry", func(t *testing.T) {
+		codec := &failingWALCodec{}
+		db := tempDBWithCodec(t, codec)
+		parent := blockID(99, 0x63)
+		blk100 := blockID(100, 0x64)
+
+		require.NoError(t, db.AddLog(hash(0x01), parent, 0, nil))
+		writeErr := errors.New("wal write failed")
+		codec.failErr = writeErr
+		require.ErrorIs(t, db.SealBlock(parent.Hash, blk100, 1000), writeErr)
+
+		_, ok := db.LatestSealedBlock()
+		require.False(t, ok)
+
+		codec.failErr = nil
+		require.NoError(t, db.AddLog(hash(0x01), parent, 0, nil))
+		require.NoError(t, db.SealBlock(parent.Hash, blk100, 1000))
+
+		_, count, _, err := db.OpenBlock(100)
+		require.NoError(t, err)
+		require.Equal(t, uint32(1), count)
+	})
 }
