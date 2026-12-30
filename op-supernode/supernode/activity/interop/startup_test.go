@@ -10,12 +10,14 @@ import (
 
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	cc "github.com/ethereum-optimism/optimism/op-supernode/supernode/chain_container"
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
-// TestFastInit_ResumesFromVerifiedDB asserts a node with any committed entry
-// resumes at LastTimestamp+1 without consulting SafeDB or wall-clock.
+// TestFastInit_ResumesFromVerifiedDB asserts a node with committed entries
+// records FirstTimestamp as verificationStartTimestamp so a subsequent full
+// rewind resumes at FirstTimestamp instead of skipping [FirstTimestamp, LastTimestamp].
 func TestFastInit_ResumesFromVerifiedDB(t *testing.T) {
 
 	dataDir := t.TempDir()
@@ -26,16 +28,41 @@ func TestFastInit_ResumesFromVerifiedDB(t *testing.T) {
 		L1Inclusion: eth.BlockID{Number: 1},
 		L2Heads:     map[eth.ChainID]eth.BlockID{eth.ChainIDFromUInt64(10): {Number: 50}},
 	}))
+	require.NoError(t, db.Commit(VerifiedResult{
+		Timestamp:   501,
+		L1Inclusion: eth.BlockID{Number: 2},
+		L2Heads:     map[eth.ChainID]eth.BlockID{eth.ChainIDFromUInt64(10): {Number: 51}},
+	}))
 	require.NoError(t, db.Close())
 
 	interop, err := New(testLogger(), 100, nil, nil, dataDir, nil, 0, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, interop.Stop(context.Background())) }()
+	interop.ctx = context.Background()
+	interop.l1Checker = noopL1Checker{}
 
 	interop.tryInitFromVerifiedDB()
 	require.True(t, interop.initialized.Load())
 	require.False(t, interop.waitingForSync)
-	require.Equal(t, uint64(501), interop.verificationStartTimestamp)
+	require.Equal(t, uint64(500), interop.verificationStartTimestamp)
+
+	// After a full rewind empties verifiedDB, firstVerifiableTimestamp and
+	// observeRound must resume at 500 rather than jumping to 502.
+	_, err = interop.verifiedDB.Rewind(500)
+	require.NoError(t, err)
+	first, err := interop.firstVerifiableTimestamp()
+	require.NoError(t, err)
+	require.Equal(t, uint64(500), first)
+	obs, err := interop.observeRound()
+	require.NoError(t, err)
+	require.Equal(t, uint64(500), obs.NextTimestamp)
+	for _, ts := range []uint64{500, 501} {
+		verified, err := interop.VerifiedAtTimestamp(ts)
+		require.NoError(t, err)
+		require.False(t, verified)
+		_, _, vrErr := interop.VerifiedResultAtTimestamp(ts)
+		require.ErrorIs(t, vrErr, ethereum.NotFound)
+	}
 }
 
 // TestFastInit_ResumeBelowActivationIsAllowed exercises the property that a
@@ -60,8 +87,8 @@ func TestFastInit_ResumeBelowActivationIsAllowed(t *testing.T) {
 
 	interop.tryInitFromVerifiedDB()
 	require.True(t, interop.initialized.Load())
-	require.Equal(t, uint64(51), interop.verificationStartTimestamp,
-		"resume always uses LastTimestamp+1, never clamps to activation")
+	require.Equal(t, uint64(50), interop.verificationStartTimestamp,
+		"resume always uses FirstTimestamp, never clamps to activation")
 }
 
 // TestFastInit_ColdStartDefersToLoop confirms that with no verifiedDB entry
@@ -544,10 +571,10 @@ func TestFirstVerifiableTimestamp_PrefersVerifiedDB(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, interop.Stop(context.Background())) }()
 
-	// Resume picks verificationStart=201, but RPC accessor returns 200
+	// Resume records verificationStart=200 and RPC accessor returns 200
 	// (the first committed timestamp) for the firstVerifiable boundary.
 	interop.tryInitFromVerifiedDB()
-	require.Equal(t, uint64(201), interop.verificationStartTimestamp)
+	require.Equal(t, uint64(200), interop.verificationStartTimestamp)
 
 	got, err := interop.firstVerifiableTimestamp()
 	require.NoError(t, err)
