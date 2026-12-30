@@ -3407,6 +3407,39 @@ func TestFreezeAllBeforeRewind(t *testing.T) {
 			require.NotEqual(t, "Resume", e.method, "no Resume calls expected when all chains are invalidated")
 		}
 	})
+
+	t.Run("aborts and resumes frozen chains when PauseAndStopVN fails", func(t *testing.T) {
+		h := newInteropTestHarness(t).
+			WithChain(10, func(m *mockChainContainer) {
+				m.pauseAndStopVNErr = errors.New("freeze timeout")
+			}).
+			WithChain(8453, nil).
+			Build()
+
+		chain10 := eth.ChainIDFromUInt64(10)
+		invalidResult := Result{
+			Timestamp:   1001,
+			L1Inclusion: eth.BlockID{Number: 100, Hash: common.HexToHash("0xL1")},
+			L2Heads: map[eth.ChainID]eth.BlockID{
+				chain10: {Number: 500, Hash: common.HexToHash("0xL2-10")},
+			},
+			InvalidHeads: map[eth.ChainID]InvalidHead{
+				chain10: {BlockID: eth.BlockID{Number: 500, Hash: common.HexToHash("0xBAD")}},
+			},
+		}
+		pending, err := h.interop.buildPendingTransition(
+			StepOutput{Decision: DecisionInvalidate, Result: invalidResult},
+			RoundObservation{},
+		)
+		require.NoError(t, err)
+		require.NoError(t, h.interop.verifiedDB.SetPendingTransition(pending))
+
+		_, err = h.interop.applyPendingTransition(pending)
+		require.ErrorContains(t, err, "freeze timeout")
+		require.Empty(t, h.Mock(10).invalidateBlockCalls, "must not invalidate when freeze fails")
+		require.Equal(t, 1, h.Mock(10).resumeCalls, "failing chain must be resumed when ctx is still active")
+		require.Equal(t, h.Mock(8453).pauseAndStopVNCalls, h.Mock(8453).resumeCalls, "already-frozen peer must be resumed")
+	})
 }
 
 // TestInterop_ProgressAndRecord_L1InconsistencyRewindsWhenChainsNotReady checks

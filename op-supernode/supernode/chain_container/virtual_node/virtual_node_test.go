@@ -794,3 +794,99 @@ func TestVirtualNode_SyncStatusDuringShutdown(t *testing.T) {
 		t.Fatal("Start() did not return after inner.Stop() completed")
 	}
 }
+
+func TestVirtualNode_StopWaitsForInnerDrain(t *testing.T) {
+	t.Parallel()
+
+	mock := newMockInnerNode()
+	mock.startFunc = func(ctx context.Context) {
+		<-ctx.Done()
+	}
+	mock.stopCh = nil
+
+	stopStarted := make(chan struct{})
+	stopRelease := make(chan struct{})
+	blocking := &blockingStopMock{
+		mockInnerNode: mock,
+		stopStarted:   stopStarted,
+		stopRelease:   stopRelease,
+	}
+
+	vn := NewVirtualNode(createTestConfig(), createTestLogger(), &rollupNode.InitializationOverrides{}, "test")
+	vn.innerNodeFactory = func(ctx context.Context, cfg *opnodecfg.Config,
+		log oplog.Logger, appVersion string, m *opmetrics.Metrics,
+		initOverload *rollupNode.InitializationOverrides) (innerNode, error) {
+		return blocking, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- vn.Start(ctx)
+	}()
+
+	require.Eventually(t, func() bool {
+		return vn.State() == VNStateRunning
+	}, 2*time.Second, 5*time.Millisecond)
+
+	stopReturned := make(chan error, 1)
+	go func() {
+		stopReturned <- vn.Stop(context.Background())
+	}()
+
+	select {
+	case <-stopStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("inner.Stop() was never entered")
+	}
+
+	var returnedEarly bool
+	select {
+	case err := <-stopReturned:
+		require.NoError(t, err)
+		returnedEarly = true
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(stopRelease)
+	<-startDone
+	if !returnedEarly {
+		require.NoError(t, <-stopReturned)
+	}
+	require.False(t, returnedEarly, "simpleVirtualNode.Stop returned while inner.Stop was still draining")
+}
+
+func TestVirtualNode_StopBeforeStartPreventsLaunch(t *testing.T) {
+	t.Parallel()
+
+	mock := newMockInnerNode()
+	mock.startFunc = func(ctx context.Context) {
+		<-ctx.Done()
+	}
+
+	vn := NewVirtualNode(createTestConfig(), createTestLogger(), &rollupNode.InitializationOverrides{}, "test")
+	vn.innerNodeFactory = createMockFactory(mock)
+	require.Equal(t, VNStateNotStarted, vn.State())
+
+	require.NoError(t, vn.Stop(context.Background()))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- vn.Start(ctx)
+	}()
+
+	var innerLaunched bool
+	select {
+	case <-mock.startCh:
+		innerLaunched = true
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	err := <-startDone
+
+	require.False(t, innerLaunched, "inner node Start() ran after Stop() was called in VNStateNotStarted")
+	require.ErrorIs(t, err, ErrVirtualNodeCantStart)
+}

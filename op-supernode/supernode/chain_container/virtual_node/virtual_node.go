@@ -77,9 +77,10 @@ type simpleVirtualNode struct {
 	initOverload     *rollupNode.InitializationOverrides // Shared resources which are overridden by the supernode
 	innerNodeFactory innerNodeFactory                    // Factory function to create inner node (overloadable for testing)
 
-	mu     sync.Mutex   // Coordinates Start/Stop transitions and protects cancel.
+	mu     sync.Mutex   // Coordinates Start/Stop transitions and protects cancel and done.
 	state  atomic.Int32 // Current lifecycle state; stores VNState values.
 	cancel context.CancelFunc
+	done   chan struct{} // Non-nil once Start begins; closed after inner node Stop completes.
 }
 
 func generateVirtualNodeID() string {
@@ -114,6 +115,10 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 		return ErrVirtualNodeConfigNil
 	}
 
+	done := make(chan struct{})
+	v.done = done
+	defer close(done)
+
 	runCtx, cancel := context.WithCancel(ctx)
 	v.cancel = cancel
 
@@ -129,7 +134,9 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 	m := opmetrics.NewMetrics("supernode", additionalLabels)
 	n, err := v.innerNodeFactory(runCtx, v.cfg, v.log, v.appVersion, m, v.initOverload)
 	if err != nil {
+		cancel()
 		v.setState(VNStateStopped)
+		v.cancel = nil
 		v.mu.Unlock()
 		return err
 	}
@@ -138,10 +145,23 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 	v.mu.Unlock()
 
 	// Run inner node in goroutine
-	// and await any signal to exit (Stop(), parent ctx, or inner error)
+	// and await any signal to exit (Stop(), parent ctx, or inner error).
+	// Coordinate n.Start with n.Stop so n.Start cannot begin after n.Stop
+	// starts if runCtx is cancelled before the goroutine runs.
+	// innerNode.Start must return promptly without blocking on Stop (matching OpNode.Start).
+	var innerMu sync.Mutex
+	innerStopping := false
+	innerDone := make(chan struct{})
 	var innerErr error = nil
 	go func() {
+		defer close(innerDone)
+		innerMu.Lock()
+		if innerStopping || runCtx.Err() != nil {
+			innerMu.Unlock()
+			return
+		}
 		innerErr = n.Start(runCtx)
+		innerMu.Unlock()
 	}()
 	<-runCtx.Done()
 
@@ -154,6 +174,10 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 	v.cancel = nil
 	v.mu.Unlock()
 
+	innerMu.Lock()
+	innerStopping = true
+	innerMu.Unlock()
+
 	// Stop the inner node outside the lock. Use n which is the local reference
 	// to the inner node created at the top of this function.
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -161,6 +185,7 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 	if err := n.Stop(stopCtx); err != nil {
 		v.log.Error("error stopping inner node", "err", err)
 	}
+	<-innerDone
 
 	// Return inner error if that's what caused the cancellation, otherwise context error
 	if cancelErr != nil {
@@ -181,25 +206,47 @@ func (v *simpleVirtualNode) Start(ctx context.Context) error {
 
 func (v *simpleVirtualNode) Stop(ctx context.Context) error {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	if v.State() != VNStateRunning {
-		return nil // Already stopped or not started
+	state := v.State()
+	if state == VNStateNotStarted {
+		// Transition to VNStateStopped so a later Start() cannot launch the inner
+		// node after Stop() has returned.
+		v.setState(VNStateStopped)
+		v.mu.Unlock()
+		return nil
 	}
+	if state == VNStateRunning {
+		// Keep this setState before the cancel() below; do not reorder them.
+		// The per-chain RPC route gate reads this state to decide readiness, and it
+		// must observe VNStateStopped ("not ready") before the run context starts
+		// unwinding. If the cancel ran first, a request could still be routed to a
+		// chain handler that is already tearing down.
+		v.setState(VNStateStopped)
 
-	// Keep this setState before the cancel() below; do not reorder them.
-	// The per-chain RPC route gate reads this state to decide readiness, and it
-	// must observe VNStateStopped ("not ready") before the run context starts
-	// unwinding. If the cancel ran first, a request could still be routed to a
-	// chain handler that is already tearing down.
-	v.setState(VNStateStopped)
-
-	// Cancel the run context to trigger shutdown
-	if v.cancel != nil {
-		v.cancel()
+		// Cancel the run context to trigger shutdown
+		if v.cancel != nil {
+			v.cancel()
+		}
 	}
+	done := v.done
+	v.mu.Unlock()
 
-	return nil
+	// Wait outside v.mu for Start() to finish draining n.Stop(stopCtx) so
+	// callers cannot proceed while op-node is still shutting down, and
+	// callbacks into SyncStatus during shutdown cannot deadlock.
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // State returns the current state of the virtual node (for testing and monitoring)

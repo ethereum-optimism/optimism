@@ -172,6 +172,7 @@ type simpleChainContainer struct {
 	// on the next method dispatch.
 	vnMu               sync.RWMutex
 	vn                 virtual_node.VirtualNode
+	vnDone             chan struct{} // Non-nil while Start is running the current VN; closed after Stop returns.
 	vncfg              *opnodecfg.Config
 	cfg                config.CLIConfig
 	engine             engine_controller.EngineController
@@ -398,13 +399,23 @@ func (c *simpleChainContainer) Start(ctx context.Context) error {
 		if vn == nil {
 			return virtual_node.ErrVirtualNodeNotRunning
 		}
-		// Install before Start so the RPC gate can observe this VN entering running state.
-		c.setVN(vn)
-		if c.pause.Load() {
+		// Publish vn and sample pause/stop atomically under vnMu so PauseAndStopVN
+		// and RewindEngine cannot miss this VN or race with vn.Start while paused.
+		c.vnMu.Lock()
+		c.vn = vn
+		paused := c.pause.Load()
+		stopped := c.stop.Load()
+		var vnDone chan struct{}
+		if !paused && !stopped {
+			vnDone = make(chan struct{})
+			c.vnDone = vnDone
+		}
+		c.vnMu.Unlock()
+		if paused {
 			// Check for stop/cancellation even while paused, so teardown doesn't hang.
 			// Without this, a stuck pause (e.g. from RewindEngine exiting before Resume)
 			// causes this loop to spin forever, blocking wg.Wait() in Supernode.Stop().
-			if c.stop.Load() || ctx.Err() != nil {
+			if stopped || ctx.Err() != nil {
 				c.log.Info("chain container stop requested while paused, stopping restart loop")
 				break
 			}
@@ -412,7 +423,7 @@ func (c *simpleChainContainer) Start(ctx context.Context) error {
 			time.Sleep(1 * time.Second)
 			continue
 		}
-		if c.stop.Load() {
+		if stopped {
 			break
 		}
 
@@ -433,6 +444,12 @@ func (c *simpleChainContainer) Start(ctx context.Context) error {
 		}
 
 		cancel()
+		c.vnMu.Lock()
+		if c.vnDone == vnDone {
+			c.vnDone = nil
+		}
+		close(vnDone)
+		c.vnMu.Unlock()
 		if ctx.Err() != nil {
 			c.log.Info("chain container context cancelled, stopping restart loop", "ctx_err", ctx.Err())
 			break
@@ -442,6 +459,10 @@ func (c *simpleChainContainer) Start(ctx context.Context) error {
 		if c.stop.Load() {
 			c.log.Info("chain container stop requested, stopping restart loop")
 			break
+		}
+
+		if c.pause.Load() {
+			continue
 		}
 
 		c.metrics.VNRestarts.WithLabelValues(c.chainID.String()).Inc()
@@ -491,12 +512,16 @@ func (c *simpleChainContainer) Stop(ctx context.Context) error {
 }
 
 func (c *simpleChainContainer) Pause(ctx context.Context) error {
+	c.vnMu.Lock()
 	c.pause.Store(true)
+	c.vnMu.Unlock()
 	return nil
 }
 
 func (c *simpleChainContainer) Resume(ctx context.Context) error {
+	c.vnMu.Lock()
 	c.pause.Store(false)
+	c.vnMu.Unlock()
 	return nil
 }
 
@@ -775,31 +800,36 @@ func (c *simpleChainContainer) RewindEngine(ctx context.Context, target *eth.Exe
 	}
 	defer c.resetting.Store(false)
 
-	vn := c.getVN()
-	if vn == nil {
-		recordFailure("setup")
-		return fmt.Errorf("virtual node not initialized")
-	}
 	if c.engine == nil {
 		recordFailure("setup")
 		return fmt.Errorf("engine not initialized")
 	}
 
-	// Pause the container to stop it restarting the vn when we kill it
-	err := c.Pause(ctx)
-	if err != nil {
-		recordFailure("pause")
-		return err
+	// Pause and snapshot vn/vnDone atomically under vnMu so a concurrent Start()
+	// iteration cannot install and launch a replacement VN between getVN and Pause.
+	c.vnMu.Lock()
+	vn := c.vn
+	vnDone := c.vnDone
+	if vn == nil {
+		c.vnMu.Unlock()
+		recordFailure("setup")
+		return fmt.Errorf("virtual node not initialized")
 	}
+	c.pause.Store(true)
+	c.vnMu.Unlock()
 	// Always resume the container on return, even if we exit early due to context cancellation
 	// or an error mid-rewind. Without this, a cancelled ctx leaves pause=true permanently,
 	// causing the Start() loop to spin forever and block Supernode.Stop()'s wg.Wait().
 	defer c.Resume(context.Background()) //nolint:errcheck
 	c.log.Info("chain_container/RewindEngine: paused container")
 
-	// stop the vn
-	err = vn.Stop(ctx)
+	// stop the vn and wait for its Start/Stop lifecycle to finish draining
+	err := vn.Stop(ctx)
 	if err != nil {
+		recordFailure("stop_vn")
+		return err
+	}
+	if err := waitVNDone(ctx, vnDone); err != nil {
 		recordFailure("stop_vn")
 		return err
 	}
@@ -865,14 +895,34 @@ retryLoop:
 // issuing forkchoice updates that race with the rewind operation.
 // RewindEngine's own Pause+Stop calls are idempotent when called after this.
 func (c *simpleChainContainer) PauseAndStopVN(ctx context.Context) error {
-	if err := c.Pause(ctx); err != nil {
-		return err
+	c.vnMu.Lock()
+	c.pause.Store(true)
+	vn := c.vn
+	vnDone := c.vnDone
+	c.vnMu.Unlock()
+	if vn != nil {
+		if err := vn.Stop(ctx); err != nil {
+			return err
+		}
 	}
-	vn := c.getVN()
-	if vn == nil {
+	return waitVNDone(ctx, vnDone)
+}
+
+func waitVNDone(ctx context.Context, done <-chan struct{}) error {
+	if done == nil {
 		return nil
 	}
-	return vn.Stop(ctx)
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // SetResetCallback sets a callback that is invoked when the chain resets.
