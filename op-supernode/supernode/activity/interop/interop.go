@@ -841,10 +841,23 @@ func (i *Interop) applyPendingTransition(pending PendingTransition) (bool, error
 		// This is broader than freezing only invalid chains because transitive invalidation
 		// requires multiple verification rounds — a chain valid in round N may become
 		// invalid in round N+1 after its dependency is replaced.
+		frozen := make([]eth.ChainID, 0, len(i.chains))
 		for chainID, chain := range i.chains {
 			if err := chain.PauseAndStopVN(i.ctx); err != nil {
 				i.log.Error("failed to freeze chain before rewind", "chainID", chainID, "err", err)
+				if i.ctx.Err() == nil {
+					if rerr := chain.Resume(context.Background()); rerr != nil {
+						i.log.Error("failed to resume chain after freeze error", "chainID", chainID, "err", rerr)
+					}
+					for _, prevID := range frozen {
+						if rerr := i.chains[prevID].Resume(context.Background()); rerr != nil {
+							i.log.Error("failed to resume chain after freeze error", "chainID", prevID, "err", rerr)
+						}
+					}
+				}
+				return false, fmt.Errorf("freeze chain %s before rewind: %w", chainID, err)
 			}
+			frozen = append(frozen, chainID)
 		}
 		var failedAny bool
 		// Chains RewindEngine resumed for us; every other chain is resumed below.
