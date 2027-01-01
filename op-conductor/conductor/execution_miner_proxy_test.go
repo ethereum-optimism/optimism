@@ -70,7 +70,11 @@ func testSetMaxDASize(t *testing.T, compliantSequencer bool, sequencerDown bool)
 	// Start the RPC server part of the conductor
 	err = conductor.rpcServer.Start()
 	require.NoError(t, err)
-	defer func() { _ = conductor.rpcServer.Stop() }()
+	defer func() {
+		cons.EXPECT().Shutdown().Return(nil).Once()
+		hmon.EXPECT().Stop().Return(nil).Once()
+		_ = conductor.Stop(ctx)
+	}()
 
 	port, err := conductor.rpcServer.Port()
 	require.NoError(t, err)
