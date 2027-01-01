@@ -415,6 +415,14 @@ func (a *Access) UnmarshalJSON(input []byte) error {
 	return nil
 }
 
+// MaxAccessesPerTx is the maximum number of executing-message accesses
+// permitted in one transaction, counting repeated accesses.
+const MaxAccessesPerTx = 64
+
+// MaxEntriesPerAccess is the maximum number of storage-key entries
+// needed to encode one access, including a chain ID extension.
+const MaxEntriesPerAccess = 3
+
 const (
 	PrefixLookup           = 1
 	PrefixChainIDExtension = 2

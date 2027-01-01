@@ -15,48 +15,23 @@
 // NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-use crate::interop_filter::CROSS_L2_INBOX_ADDRESS;
-use alloy_eips::eip2930::AccessListItem;
 use alloy_primitives::B256;
+use op_alloy_consensus::interop::{MAX_ACCESSES_PER_TX, MAX_ENTRIES_PER_ACCESS};
 use std::collections::HashSet;
-
-/// Most accesses (executing messages) one transaction may declare, repeats included. Matches
-/// op-interop-filter's default `--max-access-entries`.
-pub const MAX_ACCESS_ENTRIES: usize = 64;
 
 /// First byte of the inbox entry that ends an access.
 const CHECKSUM_ENTRY_PREFIX: u8 = 3;
 
-/// Parses [`AccessListItem`]s to inbox entries.
-///
-/// Return flattened iterator with all inbox entries.
-pub fn parse_access_list_items_to_inbox_entries<'a>(
-    access_list_items: impl Iterator<Item = &'a AccessListItem>,
-) -> impl Iterator<Item = &'a B256> {
-    access_list_items.filter_map(parse_access_list_item_to_inbox_entries).flatten()
-}
-
-/// Parse [`AccessListItem`] to inbox entries, if any.
-/// Max 3 inbox entries can exist per [`AccessListItem`] that points to [`CROSS_L2_INBOX_ADDRESS`].
-///
-/// Returns `Vec::new()` if [`AccessListItem`] address doesn't point to [`CROSS_L2_INBOX_ADDRESS`].
-// Access-list contents follow the interop checkAccessList RPC format.
-fn parse_access_list_item_to_inbox_entries(
-    access_list_item: &AccessListItem,
-) -> Option<impl Iterator<Item = &B256>> {
-    (access_list_item.address == CROSS_L2_INBOX_ADDRESS)
-        .then(|| access_list_item.storage_keys.iter())
-}
-
 /// Returns the inbox entries with repeated accesses removed, or `None` if they declare more than
-/// [`MAX_ACCESS_ENTRIES`] accesses.
+/// [`MAX_ACCESSES_PER_TX`] accesses.
 ///
 /// The filter checks each access against its source block, and a transaction it rejects pays
 /// nothing, so repeats only add unpaid work. An access is a run of entries ending in a checksum
 /// entry; entries after the last checksum are forwarded as they are, for the filter to reject.
 pub(crate) fn dedup_inbox_entries(entries: &[B256]) -> Option<Vec<B256>> {
-    // An access spans at most three entries, so this also bounds lists with few checksum entries.
-    if entries.len() > 3 * MAX_ACCESS_ENTRIES {
+    // An access spans at most MAX_ENTRIES_PER_ACCESS entries, so this also bounds lists with few
+    // checksum entries.
+    if entries.len() > MAX_ACCESSES_PER_TX * MAX_ENTRIES_PER_ACCESS {
         return None;
     }
     let mut seen = HashSet::new();
@@ -68,7 +43,7 @@ pub(crate) fn dedup_inbox_entries(entries: &[B256]) -> Option<Vec<B256>> {
             continue;
         }
         accesses += 1;
-        if accesses > MAX_ACCESS_ENTRIES {
+        if accesses > MAX_ACCESSES_PER_TX {
             return None;
         }
         let access = &entries[start..=i];
@@ -148,19 +123,19 @@ mod tests {
 
     #[test]
     fn cap_counts_repeats() {
-        let at_cap = access(1).repeat(MAX_ACCESS_ENTRIES);
+        let at_cap = access(1).repeat(MAX_ACCESSES_PER_TX);
         assert_eq!(dedup_inbox_entries(&at_cap), Some(access(1).to_vec()));
 
-        let over_cap = access(1).repeat(MAX_ACCESS_ENTRIES + 1);
+        let over_cap = access(1).repeat(MAX_ACCESSES_PER_TX + 1);
         assert_eq!(dedup_inbox_entries(&over_cap), None);
     }
 
     #[test]
     fn cap_bounds_entries_without_checksums() {
-        let at_bound = vec![entry(1, 1); 3 * MAX_ACCESS_ENTRIES];
+        let at_bound = vec![entry(1, 1); MAX_ACCESSES_PER_TX * MAX_ENTRIES_PER_ACCESS];
         assert_eq!(dedup_inbox_entries(&at_bound), Some(at_bound.clone()));
 
-        let over_bound = vec![entry(1, 1); 3 * MAX_ACCESS_ENTRIES + 1];
+        let over_bound = vec![entry(1, 1); MAX_ACCESSES_PER_TX * MAX_ENTRIES_PER_ACCESS + 1];
         assert_eq!(dedup_inbox_entries(&over_bound), None);
     }
 }

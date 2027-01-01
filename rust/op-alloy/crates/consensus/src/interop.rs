@@ -1,12 +1,46 @@
 //! Commonly used types for interop.
 
 use alloc::string::{String, ToString};
-use alloy_primitives::{Address, address};
+use alloy_eips::eip2930::AccessListItem;
+use alloy_primitives::{Address, B256, address};
 use core::str::FromStr;
 use derive_more::Display;
 
 /// The address of the L2 cross chain inbox predeploy proxy.
 pub const CROSS_L2_INBOX_ADDRESS: Address = address!("0x4200000000000000000000000000000000000022");
+
+/// Maximum number of executing-message accesses permitted in one transaction, counting repeated
+/// accesses. Matches `op-core/interop/messages.MaxAccessesPerTx`.
+pub const MAX_ACCESSES_PER_TX: usize = 64;
+
+/// Maximum number of storage-key entries needed to encode one access, including a chain ID
+/// extension. Matches `op-core/interop/messages.MaxEntriesPerAccess`.
+pub const MAX_ENTRIES_PER_ACCESS: usize = 3;
+
+/// Parses [`AccessListItem`]s to inbox entries.
+///
+/// See [`parse_access_list_item_to_inbox_entries`] for more details. Returns a flattened iterator
+/// with all inbox entries.
+pub fn parse_access_list_items_to_inbox_entries<'a>(
+    access_list_items: impl Iterator<Item = &'a AccessListItem>,
+) -> impl Iterator<Item = &'a B256> {
+    access_list_items.filter_map(parse_access_list_item_to_inbox_entries).flatten()
+}
+
+/// Parses an [`AccessListItem`] to inbox entries, if any.
+///
+/// At most [`MAX_ENTRIES_PER_ACCESS`] inbox entries can exist per access encoded in storage keys
+/// targeting [`CROSS_L2_INBOX_ADDRESS`].
+///
+/// Returns `None` if [`AccessListItem`] address doesn't point to [`CROSS_L2_INBOX_ADDRESS`].
+///
+/// See: <https://github.com/ethereum-optimism/specs/blob/main/specs/interop/predeploys.md#access-list>
+pub fn parse_access_list_item_to_inbox_entries(
+    access_list_item: &AccessListItem,
+) -> Option<impl Iterator<Item = &B256>> {
+    (access_list_item.address == CROSS_L2_INBOX_ADDRESS)
+        .then(|| access_list_item.storage_keys.iter())
+}
 
 /// The safety level of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
@@ -91,5 +125,13 @@ mod tests {
         assert!(SafetyLevel::from_str("123").is_err());
         assert!(SafetyLevel::from_str("").is_err());
         assert!(SafetyLevel::from_str("safe ").is_err());
+    }
+
+    /// Pins the shared interop access-list limits to match `TestAccessListLimits` in
+    /// `op-core/interop/messages/messages_test.go`.
+    #[test]
+    fn test_access_list_limits() {
+        assert_eq!(MAX_ACCESSES_PER_TX, 64);
+        assert_eq!(MAX_ENTRIES_PER_ACCESS, 3);
     }
 }

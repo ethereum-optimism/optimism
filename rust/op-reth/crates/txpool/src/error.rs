@@ -15,8 +15,8 @@ pub enum InvalidCrossTx {
     #[error("interop failsafe is active")]
     FailsafeEnabled,
     /// Declares more accesses than
-    /// [`MAX_ACCESS_ENTRIES`](crate::interop_filter::MAX_ACCESS_ENTRIES).
-    #[error("more than {} interop access entries", crate::interop_filter::MAX_ACCESS_ENTRIES)]
+    /// [`MAX_ACCESSES_PER_TX`](crate::interop_filter::MAX_ACCESSES_PER_TX).
+    #[error("more than {} interop access entries", crate::interop_filter::MAX_ACCESSES_PER_TX)]
     TooManyAccessEntries,
 }
 

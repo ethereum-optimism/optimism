@@ -1250,7 +1250,7 @@ mod tests {
         let access = [B256::with_last_byte(1), checksum];
         let access_list = AccessList(vec![AccessListItem {
             address: CROSS_L2_INBOX_ADDRESS,
-            storage_keys: access.repeat(crate::interop_filter::MAX_ACCESS_ENTRIES + 1),
+            storage_keys: access.repeat(crate::interop_filter::MAX_ACCESSES_PER_TX + 1),
         }]);
 
         let outcome =

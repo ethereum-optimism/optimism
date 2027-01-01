@@ -40,7 +40,8 @@ pub use op_alloy_consensus::interop::SafetyLevel;
 
 mod access_list;
 pub use access_list::{
-    parse_access_list_item_to_inbox_entries, parse_access_list_items_to_inbox_entries,
+    MAX_ACCESSES_PER_TX, MAX_ENTRIES_PER_ACCESS, parse_access_list_item_to_inbox_entries,
+    parse_access_list_items_to_inbox_entries,
 };
 
 mod constants;

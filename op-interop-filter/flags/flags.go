@@ -7,6 +7,7 @@ import (
 
 	"github.com/urfave/cli/v2"
 
+	"github.com/ethereum-optimism/optimism/op-core/interop/messages"
 	"github.com/ethereum-optimism/optimism/op-node/chaincfg"
 	opservice "github.com/ethereum-optimism/optimism/op-service"
 	"github.com/ethereum-optimism/optimism/op-service/log/logcli"
@@ -20,7 +21,7 @@ const (
 	DefaultFetchConcurrency = 64
 	// DefaultMaxAccessEntries bounds the work of one checkAccessList request: a rejected request
 	// costs its sender nothing, and each entry can cost a read of a whole source block.
-	DefaultMaxAccessEntries = 64
+	DefaultMaxAccessEntries = messages.MaxAccessesPerTx
 )
 
 func prefixEnvVars(name string) []string {
@@ -148,7 +149,7 @@ var (
 	}
 	MaxAccessEntriesFlag = &cli.IntFlag{
 		Name:    "max-access-entries",
-		Usage:   "Maximum number of access entries (executing messages) in one checkAccessList request, counting repeats. Larger requests are rejected. op-reth applies its own fixed limit of 64 before it calls the filter, so a higher value does not admit larger transactions through op-reth.",
+		Usage:   "Maximum number of access entries (executing messages) in one checkAccessList request, counting repeats. Larger requests are rejected. op-reth enforces the shared default limit before calling the filter, so raising this value alone does not admit larger transactions through op-reth.",
 		EnvVars: prefixEnvVars("MAX_ACCESS_ENTRIES"),
 		Value:   DefaultMaxAccessEntries,
 	}
