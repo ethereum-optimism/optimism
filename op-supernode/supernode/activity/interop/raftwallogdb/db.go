@@ -459,7 +459,9 @@ func (d *DB) SealBlock(parentHash common.Hash, block eth.BlockID, timestamp uint
 		Index: indexFor(block.Number),
 		Data:  data,
 	}
-	if err := d.w.StoreLog(entry); err != nil {
+	err := d.w.StoreLog(entry)
+	d.clearPendingLocked()
+	if err != nil {
 		return fmt.Errorf("failed to commit block seal: %w", err)
 	}
 
@@ -469,9 +471,6 @@ func (d *DB) SealBlock(parentHash common.Hash, block eth.BlockID, timestamp uint
 	d.latest = block
 	d.latestTS = timestamp
 	d.hasBlocks = true
-	d.pendingLogs = d.pendingLogs[:0]
-	d.hasPending = false
-	d.pendingParent = eth.BlockID{}
 	return nil
 }
 
@@ -504,9 +503,7 @@ func (d *DB) Rewind(newHead eth.BlockID) error {
 
 	d.latest = newHead
 	d.latestTS = rec.Timestamp
-	d.pendingLogs = d.pendingLogs[:0]
-	d.hasPending = false
-	d.pendingParent = eth.BlockID{}
+	d.clearPendingLocked()
 	return nil
 }
 
@@ -514,6 +511,13 @@ func (d *DB) Clear() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.clearLocked()
+}
+
+func (d *DB) clearPendingLocked() {
+	clear(d.pendingLogs)
+	d.pendingLogs = d.pendingLogs[:0]
+	d.hasPending = false
+	d.pendingParent = eth.BlockID{}
 }
 
 func (d *DB) clearLocked() error {
@@ -527,9 +531,7 @@ func (d *DB) clearLocked() error {
 	d.latest = eth.BlockID{}
 	d.latestTS = 0
 	d.firstBlock = 0
-	d.pendingLogs = d.pendingLogs[:0]
-	d.hasPending = false
-	d.pendingParent = eth.BlockID{}
+	d.clearPendingLocked()
 	return nil
 }
 
