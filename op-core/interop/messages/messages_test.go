@@ -683,3 +683,9 @@ func TestAccessListGroupingGoldenVector(t *testing.T) {
 	require.Equal(t, accesses[1], accesses[3])
 	require.NotEqual(t, accesses[0], accesses[1])
 }
+
+// TestAccessListLimits pins the interop access-list limits shared with the Rust implementation.
+func TestAccessListLimits(t *testing.T) {
+	require.Equal(t, 64, MaxAccessesPerTx)
+	require.Equal(t, 3, MaxEntriesPerAccess)
+}
