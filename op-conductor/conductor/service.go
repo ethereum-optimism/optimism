@@ -177,6 +177,7 @@ func (c *OpConductor) initSequencerControl(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create execution rpc client: %w", err)
 	}
+	c.closers = append(c.closers, ec.Close)
 	execCfg := sources.DefaultEthClientConfig(flags.DefaultExecutionHeaderCacheSize)
 	execCfg.TrustRPC = true
 	if c.cfg.ExecutionHeaderCacheSize != 0 {
@@ -192,6 +193,7 @@ func (c *OpConductor) initSequencerControl(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create node rpc client: %w", err)
 	}
+	c.closers = append(c.closers, nc.Close)
 	node := sources.NewRollupClient(nc)
 	c.ctrl = client.NewSequencerControl(exec, node)
 
@@ -259,6 +261,7 @@ func (c *OpConductor) initHealthMonitor(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create node rpc client: %w", err)
 	}
+	c.closers = append(c.closers, nc.Close)
 	node := sources.NewRollupClient(nc)
 
 	// Create rollup-boost health checker (either standard or next, mutually exclusive)
@@ -279,6 +282,7 @@ func (c *OpConductor) initHealthMonitor(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to create execution rpc client out of the el p2p rpc url %s: %w", c.cfg.HealthCheck.ExecutionP2pRPCUrl, err)
 		}
+		c.closers = append(c.closers, execClient.Close)
 		switch c.cfg.HealthCheck.ExecutionP2pCheckApi {
 		case "net":
 			elP2p = client.NewElP2PClientNet(execClient)
@@ -340,6 +344,7 @@ func (oc *OpConductor) initRPCServer(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to create execution rpc client: %w", err)
 		}
+		oc.closers = append(oc.closers, execClient.Close)
 		executionProxy := conductorrpc.NewExecutionProxyBackend(oc.log, oc, execClient)
 		server.AddAPI(rpc.API{
 			Namespace: conductorrpc.ExecutionRPCNamespace,
@@ -355,6 +360,7 @@ func (oc *OpConductor) initRPCServer(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to create node rpc client: %w", err)
 		}
+		oc.closers = append(oc.closers, nodeClient.Close)
 		nodeProxy := conductorrpc.NewNodeProxyBackend(oc.log, oc, nodeClient)
 		server.AddAPI(rpc.API{
 			Namespace: conductorrpc.NodeRPCNamespace,
@@ -454,6 +460,7 @@ type OpConductor struct {
 
 	rpcServer     *oprpc.Server
 	metricsServer *httputil.HTTPServer
+	closers       []func()
 
 	retryBackoff func() time.Duration
 
@@ -575,6 +582,11 @@ func (oc *OpConductor) Stop(ctx context.Context) error {
 			result = errors.Join(result, fmt.Errorf("failed to stop metrics server: %w", err))
 		}
 	}
+
+	for _, closeFn := range oc.closers {
+		closeFn()
+	}
+	oc.closers = nil
 
 	if result != nil {
 		oc.log.Error("failed to stop OpConductor", "err", result)
